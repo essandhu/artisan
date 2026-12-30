@@ -1,0 +1,139 @@
+# Stage 1: one verified run
+
+Stage 1 takes one brief to one verified pull request, using one agent, with a live view of the run.
+
+**Done when**
+
+- An issue in the sample app's repo becomes a pull request.
+- A run that goes over budget stops.
+- No real key is found in the sandbox.
+
+Status: not started.
+
+## Scope
+
+| In stage 1 | Left for later |
+| --- | --- |
+| Brief from text, image, file or GitHub issue | Splitting work across agents (stage 4) |
+| One task per run, on one branch | Resuming the agent after its sandbox dies (stage 2) |
+| One check command per repo, stored in its settings | Workflow file, presets and review step (stage 3) |
+| Checks in a clean sandbox | Locked tests (stage 3) |
+| Live run and app preview; steer, pause, stop | Replay timeline (stage 2) |
+| Limits per run and per month | Presence and repo map (stage 5) |
+| Control plane on localhost, one user | Sign-in, needed before anything is hosted |
+
+## Planned layout
+
+```text
+apps/web              Next.js app
+apps/control-plane    Node service: API, workflows, integrator
+packages/core         Event schemas, interfaces, run states
+packages/db           Tables, migrations, event log
+packages/sandbox      Sandbox providers and egress proxy
+packages/runner       Agent runners, fake and real
+```
+
+The sample app lives in its own repo, because the harness needs to open pull requests against it.
+
+## Tasks
+
+Each task is one session and one pull request. "Needs" lists the tasks that must be merged first. **Plan first** means agreeing the approach with the user before writing code.
+
+### Foundations
+
+- [ ] **1. Workspace and checks.** Set up the pnpm workspace, strict TypeScript, Vitest, linting, and Postgres through Docker Compose.
+  - Needs: nothing
+  - Done when: one command runs tests, lint and type checks, GitHub Actions runs the same on every pull request, and `CLAUDE.md` lists the real commands.
+
+- [ ] **2. Events and interfaces. Plan first.** Define the event types with schemas, the run states and allowed moves between them, and the three interfaces in the [design](../design.md#interfaces).
+  - Needs: 1
+  - Done when: tests reject an invalid event and an illegal state change, and the user has reviewed every event type. All later tasks build on these.
+
+- [ ] **3. Database and event log. Plan first.** Add tables for repo, brief, run, task, attempt, check result and event, plus one function that writes a state change and its event together.
+  - Needs: 2
+  - Done when: tests against real Postgres show that a failed write leaves neither behind, and that parallel writers produce `seq` values with no gaps or repeats.
+
+- [ ] **4. Fake agent and fake sandbox.** Build in-memory versions of both interfaces. The fake agent plays a recorded run at normal or full speed. Write the first recording by hand, along with one failing and one over-budget recording.
+  - Needs: 2
+  - Done when: the same shared test suite that later providers must pass runs against the fake sandbox.
+
+### A run without tokens
+
+- [ ] **5. Run workflow and budgets. Plan first.** Use DBOS to take a run from approved brief to finished checks, with pause, stop, and budget reserved before each attempt.
+  - Needs: 3, 4
+  - Done when: a fake run finishes, an over-budget run pauses without starting anything new, the monthly limit blocks a new run, and a restarted server continues from the last finished step.
+
+- [ ] **6. API and live events.** Add HTTP commands for creating, approving, steering, pausing and stopping a run, plus an event stream that continues from the last `seq` seen.
+  - Needs: 5
+  - Done when: a client that disconnects mid-run receives every event exactly once after reconnecting.
+
+- [ ] **7. Live run view. Plan first.** Show the run's phase, agent activity, changed files, check results and spend against the limit, with steer, pause and stop. Build it on the recordings, then connect it to the API.
+  - Needs: 4 for the view, 6 to connect it
+  - Done when: a fake run can be followed and stopped in the browser, by mouse or keyboard, and the user has approved the look.
+
+### Real sandboxes and a real agent
+
+- [ ] **8. Docker sandbox.** Implement the sandbox interface on local Docker, with CPU, memory and time limits.
+  - Needs: 4
+  - Done when: it passes the shared suite from task 4, including reattaching to a running command and returning the same sandbox for a repeated create.
+
+- [ ] **9. Egress proxy. Plan first.** Give sandboxes no direct network access. A proxy outside them allows only listed hosts and adds the model key to matching requests.
+  - Needs: 8
+  - Done when: a test finds no key in the sandbox's environment, files or processes, an unlisted host is refused, and a direct IP address is refused.
+
+- [ ] **10. Sample app, in its own repo.** Build a small React app with a fast test suite, one planted bug, and issues for a few features, some overlapping on purpose.
+  - Needs: nothing
+  - Done when: its tests run in under 30 seconds, and the planted bug is described in an issue but not caught by the tests.
+
+- [ ] **11. Claude agent. Plan first.** Run the Claude Agent SDK inside the sandbox behind the runner interface, with steering, stopping and a spending limit. Save real runs as recordings.
+  - Needs: 9, 10
+  - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, and an attempt that reaches its limit stops.
+  - Spends tokens: agree an amount first.
+
+### Brief to pull request
+
+- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts.
+  - Needs: 7, 11
+  - Done when: each input type produces a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
+  - Spends tokens.
+
+- [ ] **13. Integrator. Plan first.** Take committed changes out of the sandbox, run the check command in a clean sandbox, push a branch and open a pull request through a GitHub App.
+  - Needs: 9, 10
+  - Done when: failing checks block the pull request, a retry finds the existing one instead of opening another, and a push to main is refused.
+
+- [ ] **14. App preview.** Show the sandbox's running app inside the live view, in a sandboxed frame on a separate origin.
+  - Needs: 7, 8
+  - Done when: the preview updates as the agent edits, and its page cannot reach the web app's session or API.
+
+### Finish
+
+- [ ] **15. Full run.** Turn a real issue in the sample app into a pull request and check all three "done when" items for the stage.
+  - Needs: 11, 12, 13, 14
+  - Done when: the evidence is saved in the repo with private content removed, and measured costs replace the estimates in the design.
+  - Spends tokens.
+
+- [ ] **16. Provider trial.** Run the same small job on Vercel Sandbox and E2B, comparing the points listed in the [design](../design.md#stages).
+  - Needs: 15
+  - Done when: a new decision file names the choice, with the measurements behind it.
+  - May cost money: agree an amount first.
+
+## What can run side by side
+
+Work through tasks 1 to 4 one at a time, because everything else depends on them. After that, two sessions can run together:
+
+| Harness | Interface and sample app |
+| --- | --- |
+| 5, then 6 | 7 on recordings, or 10 |
+| 8, then 9 | 7 connected to the API |
+| 11, then 13 | 14 |
+
+Tasks 12, 15 and 16 are best done alone.
+
+## Checked before planning
+
+These were confirmed in the published packages on December 30, 2026. They have not been tried in code.
+
+- The Claude Agent SDK has a spending limit (`maxBudgetUsd`), `resume`, `interrupt()` and `streamInput()`. Its reported cost is an estimate, so the harness also needs its own record.
+- The SDK reads `ANTHROPIC_BASE_URL`, which could send model calls through the proxy. Task 9 must prove it.
+- DBOS has a Postgres data source with `runTransaction`. Task 3 must prove that our tables and events can share that transaction.
+- Docker containers run in Claude Code's cloud sessions once `dockerd` is started, so tasks 8 and 9 can be built there.
