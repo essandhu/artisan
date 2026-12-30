@@ -45,7 +45,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: nothing
   - Done when: one command runs tests, lint and type checks, GitHub Actions runs the same on every pull request, and `CLAUDE.md` lists the real commands.
 
-- [ ] **2. Events and interfaces. Plan first.** Define the event types with schemas, the run states and allowed moves between them, and the three interfaces in the [design](../design.md#interfaces).
+- [x] **2. Events and interfaces. Plan first.** Define the event types with schemas, the run states and allowed moves between them, and the three interfaces in the [design](../design.md#interfaces).
   - Needs: 1
   - Done when: tests reject an invalid event and an illegal state change, and the user has reviewed every event type. All later tasks build on these.
 

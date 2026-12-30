@@ -1,0 +1,121 @@
+import { z } from "zod";
+
+import type { SandboxRef } from "./sandbox.ts";
+import {
+  artifactRefSchema,
+  id,
+  microUsd,
+  positive,
+  text,
+  tokenCountsSchema,
+  type ArtifactRef,
+  type TranscriptRef,
+} from "./values.ts";
+
+/** Which agent runs. Its events come from inside a sandbox, so they are untrusted. */
+export interface AgentRunner {
+  /** A retry with the same key returns the same agent. */
+  start(work: AgentWork, sandbox: SandboxRef): Promise<AgentRef>;
+  /** Streams events after `afterSeq`, ending with `finished`. Check each with `agentEventSchema`. */
+  events(ref: AgentRef, afterSeq: number): AsyncIterable<AgentEvent>;
+  /** Delivers a message once, however often the same id is sent. */
+  steer(ref: AgentRef, message: SteerMessage): Promise<void>;
+  /** Does nothing if the agent has already finished. */
+  stop(ref: AgentRef, reason: StopReason): Promise<void>;
+}
+
+export const agentRoleSchema = z.enum([
+  "brief-writer",
+  "planner",
+  "test-author",
+  "implementer",
+  "reviewer",
+]);
+export type AgentRole = z.infer<typeof agentRoleSchema>;
+
+export interface AgentWork {
+  idempotencyKey: string;
+  role: AgentRole;
+  model: string;
+  instructions: string;
+  acceptanceCriteria: Criterion[];
+  references: ArtifactRef[];
+  editablePaths: string[];
+  resumeFrom?: TranscriptRef;
+  limits: { microUsd: number; minutes: number };
+}
+
+export interface Criterion {
+  id: string;
+  text: string;
+}
+
+export interface AgentRef {
+  runner: string;
+  id: string;
+}
+
+export interface SteerMessage {
+  id: string;
+  text: string;
+}
+
+export type StopReason = "pause" | "stop" | "limit_reached";
+
+export const actionKindSchema = z.enum(["read", "edit", "command", "search", "other"]);
+export type ActionKind = z.infer<typeof actionKindSchema>;
+
+export const actionOutcomeSchema = z.enum(["ok", "error"]);
+
+export const attemptOutcomeSchema = z.enum([
+  "completed",
+  "needs_input",
+  "limit_reached",
+  "interrupted",
+  "failed",
+]);
+export type AttemptOutcome = z.infer<typeof attemptOutcomeSchema>;
+
+/** An attempt asks a question exactly when it needs input. */
+export const asksWhenInputNeeded = (value: {
+  outcome: AttemptOutcome;
+  question?: string;
+}): boolean => (value.outcome === "needs_input") === (value.question !== undefined);
+export const QUESTION_RULE = "a question is required exactly when the outcome is needs_input";
+
+const seq = positive;
+
+export const agentEventSchema = z.discriminatedUnion("type", [
+  z.strictObject({ seq, type: z.literal("text"), text: text(20_000) }),
+  z.strictObject({
+    seq,
+    type: z.literal("action_started"),
+    actionId: id,
+    kind: actionKindSchema,
+    summary: text(500),
+  }),
+  z.strictObject({
+    seq,
+    type: z.literal("action_finished"),
+    actionId: id,
+    outcome: actionOutcomeSchema,
+  }),
+  z.strictObject({ seq, type: z.literal("steer_received"), messageId: id }),
+  z.strictObject({
+    seq,
+    type: z.literal("usage"),
+    /** The attempt's cost so far, not the increase since the last report. */
+    totalMicroUsd: microUsd,
+    tokens: tokenCountsSchema,
+  }),
+  z
+    .strictObject({
+      seq,
+      type: z.literal("finished"),
+      outcome: attemptOutcomeSchema,
+      transcript: z.exactOptional(artifactRefSchema),
+      question: z.exactOptional(text(5000)),
+    })
+    .refine(asksWhenInputNeeded, QUESTION_RULE),
+]);
+export type AgentEvent = z.infer<typeof agentEventSchema>;
