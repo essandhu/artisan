@@ -4,7 +4,7 @@ Artisan is a cloud harness that turns a brief into a pull request by running cod
 
 A planning agent decides how to divide the work, and the harness checks that choice, enforces limits and records the result. People watch, steer and approve through a visual interface.
 
-**Status:** design finished, stage 1 not started. There is no code to run yet. "Artisan" is a working title.
+**Status:** design finished, stage 1 in progress. The workspace is set up, but there is no app to run yet. "Artisan" is a working title.
 
 - [Design](docs/design.md)
 - [Stage 1 plan](docs/plans/stage-1.md)

@@ -10,5 +10,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [4](0004-harness-runs-checks.md) | The harness runs every check |
 | [5](0005-measure-from-real-use.md) | Measure the harness from real use |
 | [6](0006-low-cost-development.md) | Keep development nearly free |
+| [7](0007-workspace-tooling.md) | Run TypeScript source directly, with one set of checks |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.
