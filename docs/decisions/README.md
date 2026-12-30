@@ -1,0 +1,14 @@
+# Decisions
+
+Each file records one choice that later work depends on. To change one, add a new file that replaces it and link the two.
+
+| # | Decision |
+| --- | --- |
+| [1](0001-fresh-build.md) | Build fresh in TypeScript on Postgres |
+| [2](0002-agent-splits-work.md) | An agent divides the work, and code enforces the limits |
+| [3](0003-flexible-input.md) | Accept flexible input instead of generating mockups |
+| [4](0004-harness-runs-checks.md) | The harness runs every check |
+| [5](0005-measure-from-real-use.md) | Measure the harness from real use |
+| [6](0006-low-cost-development.md) | Keep development nearly free |
+
+New files use the next number and these headings: Choice, Why, Rejected, Revisit when.
