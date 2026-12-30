@@ -59,7 +59,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 ### A run without tokens
 
-- [ ] **5. Run workflow and budgets. Plan first.** Use DBOS to take a run from approved brief to finished checks, with pause, stop, and budget reserved before each attempt.
+- [ ] **5. Run workflow and budgets. Plan first.** Use DBOS to take a run from approved brief to finished checks, with pause, stop, and budget reserved before each attempt. End the agent before recording a pause or stop, because `applyRunEvent` cannot check that ([decision 8](../decisions/0008-events-and-run-states.md)).
   - Needs: 3, 4
   - Done when: a fake run finishes, an over-budget run pauses without starting anything new, the monthly limit blocks a new run, and a restarted server continues from the last finished step.
 

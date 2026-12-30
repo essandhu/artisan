@@ -7,6 +7,8 @@
 - There is no "failed" state. An unexpected error pauses the run with a reason.
 - Every model cost belongs to an attempt, including drafting the brief. Money is whole millionths of a dollar, and an attempt's cost is recorded as a running total.
 - Streamed agent text is not a run event. It is stored apart, with its own position.
+- `applyRunEvent` sees the run and not its attempts. The workflow must end the agent before it records a pause or stop.
+- Schemas also refuse contradictions: a check passes exactly when its exit code is 0, and an attempt includes a question exactly when it needs input. Text containing a null character is refused, because Postgres cannot store it.
 - Once runs have been recorded, changing an event's payload means adding a new version of it.
 
 **Why:** The stored state and a replay come from the same function, so they cannot disagree. "Paused" can be trusted to mean that nothing is spending. The Claude Agent SDK already requires Zod 4.
