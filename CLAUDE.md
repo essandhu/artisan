@@ -2,7 +2,24 @@
 
 A harness that turns a brief into a verified pull request by running coding agents in isolated sandboxes.
 
-There is no code yet. Stage 1, task 1 creates the workspace and must add the real commands to this file.
+The workspace and its checks are in place. The features are being built in stage 1.
+
+## Commands
+
+Needs Node 22.18 or later, pnpm and Docker.
+
+| Command | What it does |
+| --- | --- |
+| `pnpm install` | Install dependencies |
+| `pnpm db:up` | Start Postgres and wait until it is ready. Run this before the tests |
+| `pnpm check` | Every check: formatting, lint, types and tests. CI runs the same command |
+| `pnpm test` | All tests. Add a path to run one file: `pnpm test packages/db/test/postgres.test.ts` |
+| `pnpm lint` | ESLint |
+| `pnpm typecheck` | TypeScript |
+| `pnpm format` | Fix formatting |
+| `pnpm db:down` | Stop Postgres and keep its data. `docker compose down --volumes` also deletes the data |
+
+Tests live in `<package>/test/` and end in `.test.ts`. Packages export `.ts` source with no build step ([decision 7](docs/decisions/0007-workspace-tooling.md)).
 
 ## Read first
 

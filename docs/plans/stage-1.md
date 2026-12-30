@@ -8,7 +8,7 @@ Stage 1 takes one brief to one verified pull request, using one agent, with a li
 - A run that goes over budget stops.
 - No real key is found in the sandbox.
 
-Status: not started.
+Status: in progress.
 
 ## Scope
 
@@ -41,7 +41,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 ### Foundations
 
-- [ ] **1. Workspace and checks.** Set up the pnpm workspace, strict TypeScript, Vitest, linting, and Postgres through Docker Compose.
+- [x] **1. Workspace and checks.** Set up the pnpm workspace, strict TypeScript, Vitest, linting, and Postgres through Docker Compose.
   - Needs: nothing
   - Done when: one command runs tests, lint and type checks, GitHub Actions runs the same on every pull request, and `CLAUDE.md` lists the real commands.
 
