@@ -113,8 +113,9 @@ const PREFIXED = [
 ];
 
 const PATTERNS = [
-  // Private keys. One that was cut off has no end, so whatever looks like key data goes too.
-  String.raw`-----BEGIN ${KEY_WORDS}(?:(?:[^-]|-(?!----(?:BEGIN|END) ))*-----END ${KEY_WORDS}|(?:(?:\s|\\[nr])*[A-Za-z0-9+/=]{16,})*)`,
+  // Private keys. One that was cut off has no end, so whatever looks like key data goes too, with
+  // the lines such as `Version: …` before it.
+  String.raw`-----BEGIN ${KEY_WORDS}(?:(?:[^-]|-(?!----(?:BEGIN|END) ))*-----END ${KEY_WORDS}|(?:(?:(?:\s|\\[nr]){1,4}[A-Za-z-]{1,30}: [^\r\n\\]{0,200}){1,5}(?=(?:\s|\\[nr])*[A-Za-z0-9+/=]{16}))?(?:(?:\s|\\[nr])*[A-Za-z0-9+/=]{16,})*)`,
   // GitHub.
   String.raw`${WORD}ghs_${WITH_DIGIT}[\w.-]{36,}`,
   String.raw`gh[oprsu]_[A-Za-z0-9]{36,}`,
@@ -222,14 +223,28 @@ const MAX_SECRET = 100_000;
 /** A private key that has begun and not ended. It is the only kind of secret with many lines. */
 const OPEN_KEY = new RegExp(`-----BEGIN ${KEY_WORDS}(?![^]*-----(?:BEGIN|END) ${KEY_WORDS})`);
 
-const WHOLE_WORD_LAST = /(?:^|\s)(?:[\p{L}'’-]+[.,:;!?)]+)?$/u;
+/**
+ * Where a run of cookies that goes on after this place may have begun: `;` and up to three spaces
+ * join one to the next, also over the end of a line.
+ */
+function startOfCookies(text: string, to: number): number {
+  let at = to;
+  for (;;) {
+    const joint = /;\s{1,3}$/.exec(text.slice(Math.max(0, at - 4), at));
+    if (joint) at -= joint[0].length;
+    else if (at === to) return to;
+    const begunAt = at;
+    while (at > 0 && /\S/.test(text.charAt(at - 1))) at--;
+    if (at === begunAt) return at;
+  }
+}
 
 /**
  * Removes secrets from a text that arrives in pieces, which may split a secret anywhere. What it
  * returns, put together, has the same secrets removed as if `removeSecrets` had the whole text.
  *
- * It returns whole lines, because only a private key goes on after the end of a line, and it holds
- * a key until its end. It returns part of a line or key that gets very long, but never the newest
+ * It returns whole lines, and holds a private key until its end. Cookies can go on after the end of
+ * a line too, but each is recognised by what came before it. It returns part of a line or key that gets very long, but never the newest
  * 16,000 characters.
  */
 export class SecretStream {
@@ -255,15 +270,18 @@ export class SecretStream {
 
   /**
    * Returns the rest, and starts again with a new text. If the text was cut off, the word it ends in
-   * is left out, because it could be the first half of a secret. An ordinary word with a full stop
-   * or the like after it is whole.
+   * is left out, because it could be the first half of a secret. So is all of a key without an end.
    */
   end({ isCutOff = false } = {}): string {
     let to = this.#text.length;
-    if (isCutOff && !WHOLE_WORD_LAST.test(this.#text.slice(-100))) {
+    const key = isCutOff ? (OPEN_KEY.exec(this.#text)?.index ?? -1) : -1;
+    if (key >= 0) {
+      to = key;
+    } else if (isCutOff) {
       while (to > this.#returned && /\S/.test(this.#text.charAt(to - 1))) to--;
     }
-    const rest = this.#take(to);
+    const isKeyNew = key >= this.#returned;
+    const rest = this.#take(to) + (isKeyNew ? REMOVED : "");
     this.#text = "";
     this.#returned = 0;
     return rest;
@@ -272,8 +290,9 @@ export class SecretStream {
   #take(to: number): string {
     if (to <= this.#returned) return "";
     const { cleaned, end, crossing = end } = cleanPart(this.#text, this.#returned, to);
-    // The rest of a secret can only be recognised by its start.
-    const forget = Math.max(0, end - MAX_SECRET, Math.min(end - MAX_BEFORE, crossing));
+    // The rest of a secret can only be recognised by its start, and a cookie by those before it.
+    const cookies = Math.max(end - MAX_HELD, startOfCookies(this.#text, end) - MAX_BEFORE);
+    const forget = Math.max(0, end - MAX_SECRET, Math.min(end - MAX_BEFORE, crossing, cookies));
     this.#text = this.#text.slice(forget);
     this.#returned = end - forget;
     return cleaned;

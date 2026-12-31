@@ -289,7 +289,7 @@ stateDiagram-v2
 - **Late requests:** a stop replaces a pause. A pause is dropped if the draft finishes first. Once the harness has begun pushing the branch, it finishes opening the pull request.
 - **Resuming:** a run returns to the state it paused in. A run paused while checking can also go back to running, so the agent can fix a failure or act on a message. If a message is waiting, it goes back to running unless the person says otherwise, because a check would show the message to nobody.
 - **Failed checks:** the run goes back to running with the failure attached. When a check has failed three times since a person last stepped in, the run pauses instead.
-- **Agents that will not stop:** after 30 seconds the harness takes up to 10 more to read what the agent left, then destroys the sandbox. If it cannot confirm that the sandbox is gone, it keeps trying, and the run goes on showing the request.
+- **Agents that will not stop:** after 30 seconds the harness takes up to 10 more to read what the agent left, or longer if the connection to it fails, then destroys the sandbox. If it cannot confirm that the sandbox is gone, it keeps trying, and the run goes on showing the request.
 - **Late messages:** a message that arrives after the agent has finished goes to a new agent before the checks, as part of its instructions.
 - **Agents that change nothing:** work saved earlier is checked again, because a check can fail for a reason that needs no change. With no work at all, the run pauses.
 

@@ -107,7 +107,6 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Also record `file.changed`, which nothing does yet.
   - End each of the agent's messages with a new line, and report an action only after all of the text before it ([decision 15](../decisions/0015-agent-text.md)).
   - Fix these in the control plane before a real agent runs, each with a failing test first. The last review of task 5 found them, and fake agents do not trigger them:
-    - One dropped connection while reading what an agent left records too little spending ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661564)).
     - An agent that is out of reach for about 30 seconds has its spending ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661454)).
     - An agent that finishes while out of reach has its result or question ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670823)).
     - Slow setup uses up the agent's own time, so a run can keep pausing without getting anywhere ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670744)).

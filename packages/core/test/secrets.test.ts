@@ -388,6 +388,20 @@ describe("removing secrets from text that arrives in pieces", () => {
     expect(inPieces(text.split(/(?<=\n)/))).toBe(removeSecrets(text));
   });
 
+  it.each([
+    ["one long value", `a=${"b".repeat(1800)}`],
+    [
+      "many short ones",
+      Array.from({ length: 45 }, (_, i) => `${"n".repeat(50)}${String(i)}=b`).join("; "),
+    ],
+  ])("recognises a cookie on the line after %s", (_, cookies) => {
+    const text = `Cookie: ${cookies};\nsession=${MARK}hunter2;\n  other=${MARK}hunter3\nMore\n`;
+    expect(removeSecrets(text)).not.toContain(MARK);
+    const returned = inPieces(text.split(/(?<=\n)/));
+    expect(returned).not.toContain(MARK);
+    expect(returned).toMatch(/\nMore\n$/);
+  });
+
   it("does not wait for ever for a line or key to end, and still leaves no part of a secret", () => {
     const [, token = ""] = secrets["a GitHub token"] ?? [];
     // Wherever the long line is cut, one of these is there.
@@ -431,9 +445,34 @@ describe("removing secrets from text that arrives in pieces", () => {
     };
     const [, token = ""] = secrets["a GitHub token"] ?? [];
     expect(cutOff(`One.\nUse ${token.slice(0, 20)}`)).toBe("One.\nUse ");
-    expect(cutOff("One.\nDB_PASSWORD=Xk9f!")).toBe("One.\n");
-    expect(cutOff("One.\nTwo.")).toBe("One.\nTwo.");
+    // A mark at the end does not show that the word is whole.
+    expect(cutOff("The password: Hunter!")).toBe("The password: ");
+    expect(cutOff("DB password: Tr.")).toBe("DB password: ");
     expect(cutOff("One.\n")).toBe("One.\n");
+  });
+
+  it.each([
+    ["PGP PRIVATE KEY BLOCK", "Version: GnuPG v2\n\n"],
+    ["RSA PRIVATE KEY", "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,A1B2\n\n"],
+  ])("leaves out all of a %s that has no end", (kind, header) => {
+    const begin = ["-----BEGIN", `${kind}-----`].join(" ");
+    const lines = `${MARK}${"aB3dE5".repeat(9)}\n`.repeat(5);
+    for (const isCutOff of [true, false]) {
+      const stream = new SecretStream();
+      const text = stream.add(`Key:\n${begin}\n${header}${lines}`) + stream.end({ isCutOff });
+      expect(text.trim()).toBe("Key:\n[removed]");
+    }
+    // Data that no pattern knows goes too when there can be more of it.
+    const stream = new SecretStream();
+    expect(stream.add(`${begin}\n${header}short ${MARK}\n`) + stream.end({ isCutOff: true })).toBe(
+      "[removed]",
+    );
+  });
+
+  it("keeps what follows a sentence that only names the start of a key", () => {
+    const stream = new SecretStream();
+    const text = `${BEGIN} is how it starts.\nNote: it is not a key.\n`;
+    expect(stream.add(text) + stream.end()).toBe(text.replace(BEGIN, "[removed]"));
   });
 
   it("is quick on many short lines", () => {

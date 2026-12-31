@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  SandboxError,
   type AgentEvent,
   type AgentRef,
   type AgentRunner,
@@ -61,6 +62,10 @@ interface Script {
   brokenReads?: number;
   /** After this many events, the first connection to each of its agents is lost. */
   breaksAfter?: number;
+  /** After this many events, every connection to its agents is lost. */
+  alwaysBreaksAfter?: number;
+  /** After this many events, its agents' sandboxes are lost, and the agents with them. */
+  losesSandboxAfter?: number;
   /** How many times in a row its agents cannot be looked up. */
   brokenFinds?: number;
   /** Whether every answer to starting its agents is lost, though they do start. */
@@ -85,10 +90,13 @@ export class World implements AgentRunner {
   readonly #deaf = new Set<string>();
   readonly #brokenReads = new Map<string, number>();
   readonly #breaksAfter = new Map<string, number>();
+  /** Agents whose sandbox is lost. */
+  readonly #lost = new Set<string>();
   readonly #failsOnce = new Set<string>();
   readonly #hangs = new Set<string>();
   readonly #reports = new Map<string, AgentEvent[]>();
   readonly #runnerOf = new Map<string, FakeAgentRunner>();
+  readonly #scriptOf = new Map<string, Script>();
   /** Every distinct piece of work that an agent was started with. */
   readonly started = new Map<string, { work: AgentWork; sandbox: SandboxRef }>();
   ignoresStop = false;
@@ -157,6 +165,7 @@ export class World implements AgentRunner {
     if (script?.reports) this.#reports.set(ref.id, script.reports);
     this.started.set(work.idempotencyKey, { work, sandbox });
     this.#runnerOf.set(ref.id, runner);
+    if (script) this.#scriptOf.set(ref.id, script);
     if (script?.startsUnheard) throw new Error("Timed out");
     return ref;
   }
@@ -169,10 +178,18 @@ export class World implements AgentRunner {
       throw new Error("The connection was lost");
     }
     const runner = this.#runners.get(runId);
-    return (await runner?.find(idempotencyKey)) ?? null;
+    const ref = (await runner?.find(idempotencyKey)) ?? null;
+    if (ref) this.#checkLost(ref);
+    return ref;
+  }
+
+  #checkLost(ref: AgentRef) {
+    if (this.#lost.has(ref.id)) throw new SandboxError("lost", "The sandbox is gone");
   }
 
   async *events(ref: AgentRef, afterSeq: number): AsyncGenerator<AgentEvent> {
+    this.#checkLost(ref);
+    const script = this.#scriptOf.get(ref.id);
     const broken = this.#brokenReads.get(ref.id) ?? 0;
     if (broken > 0) {
       this.#brokenReads.set(ref.id, broken - 1);
@@ -185,7 +202,12 @@ export class World implements AgentRunner {
       this.#breaksAfter.delete(ref.id);
       for await (const event of this.#find(ref).events(ref, afterSeq)) {
         yield event;
-        if (event.seq === breaksAfter) throw new Error("The connection was lost");
+        if (event.seq === script?.losesSandboxAfter) {
+          this.#lost.add(ref.id);
+          this.#checkLost(ref);
+        }
+        if (event.seq === (script?.alwaysBreaksAfter ?? breaksAfter))
+          throw new Error("The connection was lost");
       }
     }
   }

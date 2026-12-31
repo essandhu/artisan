@@ -512,3 +512,67 @@ it("counts what an agent spent if the server restarts while stopping it", async 
   const [ended] = await runs.find("stopping", "attempt.finished");
   expect(ended?.payload).toMatchObject({ outcome: "completed", transcript });
 }, 60_000);
+
+it("keeps what an agent wrote while no server was there, even if it cannot be read to its end", async () => {
+  const world = new World();
+  world.script("unread", {
+    attempts: [
+      agent(
+        { type: "text", text: "First line.\nA sec" },
+        { type: "text", text: "ond line.\nA thi" },
+        [3_600_000, finished()],
+      ),
+    ],
+    speed: "normal",
+    alwaysBreaksAfter: 2,
+  });
+  await draft("unread");
+  const dying = start(world, {
+    approve: "unread",
+    beforeReply: (call) => {
+      if (call === "start") dying.kill("SIGKILL");
+    },
+  });
+  await once(dying, "exit");
+
+  start(world, { version: "v2" });
+  await runs.whyPaused("unread");
+  expect((await words("unread")).map(([, , text]) => text)).toEqual([
+    "First line.\n",
+    "A second line.\n",
+    "A ",
+  ]);
+}, 60_000);
+
+it("reads what an agent left again when the connection drops, and keeps all of it", async () => {
+  const world = new World();
+  world.script("dropped", {
+    attempts: [
+      agent(
+        usage(1000),
+        { type: "text", text: "First line.\nA sec" },
+        { type: "text", text: "ond line.\n" },
+        usage(600_000),
+        [3_600_000, finished()],
+      ),
+    ],
+    speed: "normal",
+    breaksAfter: 2,
+  });
+  await draft("dropped");
+  const dying = start(world, {
+    approve: "dropped",
+    beforeReply: (call) => {
+      if (call === "start") dying.kill("SIGKILL");
+    },
+  });
+  await once(dying, "exit");
+
+  start(world, { version: "v2" });
+  await runs.whyPaused("dropped");
+  expect((await words("dropped")).map(([, , text]) => text)).toEqual([
+    "First line.\n",
+    "A second line.\n",
+  ]);
+  expect((await readRunBudget(database.pool, "dropped")).spentMicroUsd).toBe(600_000);
+}, 60_000);

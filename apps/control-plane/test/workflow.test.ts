@@ -109,6 +109,28 @@ describe("a run", () => {
     ]);
   });
 
+  it("keeps the unfinished line of an agent whose sandbox is lost, up to the word it was in", async () => {
+    world.script("words-lost", {
+      attempts: [
+        agent(
+          { type: "text", text: "First line\nA second li" },
+          usage(1000),
+          { type: "text", text: "ne that nev" },
+          [3_600_000, finished()],
+        ),
+      ],
+      speed: "normal",
+      losesSandboxAfter: 3,
+    });
+    await runs.begin("words-lost");
+    expect(await runs.whyPaused("words-lost")).toMatchObject({ reason: "sandbox_lost" });
+    const feed = await readRunFeed(database.pool, "words-lost", { seq: 0, part: 0 });
+    expect(feed.flatMap((item) => ("text" in item ? [item.text.text] : []))).toEqual([
+      "First line\n",
+      "A second line that ",
+    ]);
+  });
+
   it("gives a failed check's output to the next agent, then checks its work", async () => {
     let checks = 0;
     world.script("fails-once", {
