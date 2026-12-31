@@ -4,6 +4,20 @@ import { activeStatusSchema } from "./events.ts";
 import { runInputSchema } from "./input.ts";
 import { id, limitsSchema, microUsd, positive, text } from "./values.ts";
 
+export const DEFAULT_API_PORT = 4000;
+
+/**
+ * Two names for one server on this machine. A browser opens at most six connections to one name, so
+ * open streams must not share a name with the commands, or they could hold up a stop.
+ */
+export const apiAddresses = (port: number) => ({
+  /** Where to send commands. */
+  url: `http://127.0.0.1:${String(port)}`,
+  /** Where to stream events from. */
+  eventsUrl: `http://localhost:${String(port)}`,
+});
+export type ApiAddresses = ReturnType<typeof apiAddresses>;
+
 /**
  * What the API takes with each command. Who sent it is not here, because the server decides that.
  * Nor are the run and the idempotency key, which are in the address and in a header.

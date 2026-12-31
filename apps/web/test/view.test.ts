@@ -1,25 +1,20 @@
-import type { NewRunEvent, RunEvent } from "@artisan/core";
+import type { AgentTextChunk, NewRunEvent, RunEvent } from "@artisan/core";
 import { recordings, type Recording } from "@artisan/runner";
 import { describe, expect, it } from "vitest";
 
-import { buildRunView, checksOf, type AgentText } from "../src/run/view.ts";
+import { buildRunView, checksOf } from "../src/run/view.ts";
 
-const textsOf = (recording: Recording): AgentText[] =>
+const textsOf = (recording: Recording): AgentTextChunk[] =>
   recording.attempts.flatMap(({ attemptId, timeline }) => {
     const start = recording.run.find(
       (event) => event.type === "attempt.started" && event.attemptId === attemptId,
     );
-    return timeline.flatMap(({ atMs, event }) =>
-      event.type === "text"
-        ? [
-            {
-              attemptId,
-              at: new Date(Date.parse(start?.at ?? "") + atMs).toISOString(),
-              text: event.text,
-            },
-          ]
-        : [],
-    );
+    return timeline.flatMap(({ atMs, event }) => {
+      if (event.type !== "text") return [];
+      const at = new Date(Date.parse(start?.at ?? "") + atMs).toISOString();
+      const afterSeq = recording.run.filter((other) => other.at < at).length;
+      return [{ attemptId, afterSeq, part: 1, at, text: event.text }];
+    });
   });
 
 const at = (recording: Recording, time: string) => {
@@ -153,4 +148,64 @@ it("does not leave an action running when its agent has ended", () => {
     { isRunning: false, outcome: null },
   ]);
   expect(view.usage.workedMs).toBe(10_000 + 5000);
+});
+
+describe("what an agent wrote", () => {
+  const at = "2026-12-30T10:01:10.000Z";
+  const action = (actionId: string) =>
+    ({
+      type: "agent.action_started",
+      actor: { kind: "agent", id: "attempt-2" },
+      payload: { actionId, kind: "command", summary: actionId },
+    }) as const;
+  const chunk = (afterSeq: number, part: number, text: string): AgentTextChunk => ({
+    ...{ attemptId: "attempt-2", at, afterSeq, part, text },
+  });
+  const itemsOf = (events: RunEvent[], texts: AgentTextChunk[]) => {
+    const last = buildRunView(events, texts, now).segments.at(-1);
+    return last?.kind === "attempt"
+      ? last.items.map((item) => (item.kind === "action" ? item.summary : item.text))
+      : [];
+  };
+
+  it("goes by its place among the events, even in the same millisecond", () => {
+    const seq = start.length;
+    const events = log(action("one"), action("two"));
+    expect(itemsOf(events, [chunk(seq, 1, "Before.\n"), chunk(seq + 1, 1, "Between.\n")])).toEqual([
+      "Before.\n",
+      "one",
+      "Between.\n",
+      "two",
+    ]);
+  });
+
+  it("is one text until an action starts, whatever was recorded meanwhile", () => {
+    const seq = start.length;
+    const tokens = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 };
+    const events = log(
+      { type: "spend.recorded", payload: { totalMicroUsd: 1, tokens } },
+      action("one"),
+    );
+    const texts = [
+      ...[chunk(seq, 1, "First line.\n"), chunk(seq, 2, "Second line.\n")],
+      ...[chunk(seq + 1, 1, "Third line.\n"), chunk(seq + 2, 1, "After.\n")],
+    ];
+    expect(itemsOf(events, texts)).toEqual([
+      "First line.\nSecond line.\nThird line.\n",
+      "one",
+      "After.\n",
+    ]);
+  });
+});
+
+it("names the newest brief, which is the one to approve", () => {
+  const ready = recordings.succeeds.run.findIndex(({ type }) => type === "run.brief_ready");
+  const drafted = recordings.succeeds.run.slice(0, ready + 1);
+  expect(buildRunView(drafted, [], now).briefVersion).toBe(1);
+  const edit = {
+    ...{ type: "brief.edited", version: 1, runId: "recorded-succeeds" },
+    ...{ actor: { kind: "user", id: "sam" }, payload: { version: 2, replaces: 1 } },
+    ...{ seq: drafted.length + 1, at: "2026-12-30T10:00:20.000Z" },
+  } as RunEvent;
+  expect(buildRunView([...drafted, edit], [], now).briefVersion).toBe(2);
 });

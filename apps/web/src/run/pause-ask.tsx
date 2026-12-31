@@ -3,10 +3,9 @@
 import type { Limits } from "@artisan/core";
 
 import { buttonClass } from "../ui/button.ts";
-import { newKey } from "./new-key.ts";
 import { LimitsForm } from "./limits-form.tsx";
 import styles from "./pause-ask.module.css";
-import type { RunCommand } from "./source.ts";
+import type { Ask } from "./command-keys.ts";
 import { workAhead, type RunView } from "./view.ts";
 import { needsOf, type PauseAsk } from "./words.ts";
 
@@ -14,13 +13,12 @@ import { needsOf, type PauseAsk } from "./words.ts";
 export function PauseAskPanel(props: {
   ask: PauseAsk;
   view: RunView;
-  send: (...commands: RunCommand[]) => Promise<void>;
+  send: (...asks: Ask[]) => Promise<void>;
 }) {
   const { ask, view, send } = props;
   const resume = (limits: Limits | null) => {
-    void send(...(limits ? [{ type: "change_limits", key: newKey(), limits } as const] : []), {
+    void send(...(limits ? [{ type: "change_limits", limits } as const] : []), {
       type: "resume",
-      key: newKey(),
     });
   };
 

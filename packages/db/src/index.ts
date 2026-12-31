@@ -20,6 +20,6 @@ export { inTransaction, joinTransaction, type Queryable, type Transaction } from
 const LOCAL_DATABASE_URL = "postgres://artisan:artisan@127.0.0.1:54329/artisan";
 
 /** Returns `DATABASE_URL`, or the local Compose database when it is unset or empty. */
-export function databaseUrl(env: { DATABASE_URL?: string | undefined } = process.env): string {
-  return env.DATABASE_URL || LOCAL_DATABASE_URL;
+export function databaseUrl(env: Record<string, string | undefined> = process.env): string {
+  return env["DATABASE_URL"] || LOCAL_DATABASE_URL;
 }
