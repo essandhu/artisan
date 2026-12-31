@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  SandboxError,
   type AgentEvent,
   type AgentRef,
   type AgentRunner,
@@ -59,6 +60,14 @@ interface Script {
   whileLoading?: () => Promise<void>;
   /** How many times in a row its agents' events cannot be read. */
   brokenReads?: number;
+  /** After this many events, the first connection to each of its agents is lost. */
+  breaksAfter?: number;
+  /** Whether every connection after that one stays silent. */
+  isSilentAfterBreak?: boolean;
+  /** After this many events, every connection to its agents is lost. */
+  alwaysBreaksAfter?: number;
+  /** After this many events, its agents' sandboxes are lost, and the agents with them. */
+  losesSandboxAfter?: number;
   /** How many times in a row its agents cannot be looked up. */
   brokenFinds?: number;
   /** Whether every answer to starting its agents is lost, though they do start. */
@@ -82,10 +91,14 @@ export class World implements AgentRunner {
   readonly #runners = new Map<string, FakeAgentRunner>();
   readonly #deaf = new Set<string>();
   readonly #brokenReads = new Map<string, number>();
+  readonly #breaksAfter = new Map<string, number>();
+  /** Agents whose sandbox is lost. */
+  readonly #lost = new Set<string>();
   readonly #failsOnce = new Set<string>();
   readonly #hangs = new Set<string>();
   readonly #reports = new Map<string, AgentEvent[]>();
   readonly #runnerOf = new Map<string, FakeAgentRunner>();
+  readonly #scriptOf = new Map<string, Script>();
   /** Every distinct piece of work that an agent was started with. */
   readonly started = new Map<string, { work: AgentWork; sandbox: SandboxRef }>();
   ignoresStop = false;
@@ -146,6 +159,7 @@ export class World implements AgentRunner {
     const ref = await runner.start({ ...work, limits: script?.obeys ?? work.limits });
     if (script?.losesMessages) this.#deaf.add(ref.id);
     if (script?.brokenReads) this.#brokenReads.set(ref.id, script.brokenReads);
+    if (script?.breaksAfter) this.#breaksAfter.set(ref.id, script.breaksAfter);
     if (script?.failsFirstCalls) {
       this.#failsOnce.add(`steer ${ref.id}`).add(`stop ${ref.id}`);
     }
@@ -153,6 +167,7 @@ export class World implements AgentRunner {
     if (script?.reports) this.#reports.set(ref.id, script.reports);
     this.started.set(work.idempotencyKey, { work, sandbox });
     this.#runnerOf.set(ref.id, runner);
+    if (script) this.#scriptOf.set(ref.id, script);
     if (script?.startsUnheard) throw new Error("Timed out");
     return ref;
   }
@@ -165,10 +180,18 @@ export class World implements AgentRunner {
       throw new Error("The connection was lost");
     }
     const runner = this.#runners.get(runId);
-    return (await runner?.find(idempotencyKey)) ?? null;
+    const ref = (await runner?.find(idempotencyKey)) ?? null;
+    if (ref) this.#checkLost(ref);
+    return ref;
+  }
+
+  #checkLost(ref: AgentRef) {
+    if (this.#lost.has(ref.id)) throw new SandboxError("lost", "The sandbox is gone");
   }
 
   async *events(ref: AgentRef, afterSeq: number): AsyncGenerator<AgentEvent> {
+    this.#checkLost(ref);
+    const script = this.#scriptOf.get(ref.id);
     const broken = this.#brokenReads.get(ref.id) ?? 0;
     if (broken > 0) {
       this.#brokenReads.set(ref.id, broken - 1);
@@ -176,7 +199,22 @@ export class World implements AgentRunner {
     }
     const reports = this.#reports.get(ref.id);
     if (reports) yield* reports.filter((event) => event.seq > afterSeq);
-    else yield* this.#find(ref).events(ref, afterSeq);
+    else {
+      const breaksAfter = this.#breaksAfter.get(ref.id);
+      this.#breaksAfter.delete(ref.id);
+      if (script?.isSilentAfterBreak && breaksAfter === undefined) {
+        await new Promise(() => undefined);
+      }
+      for await (const event of this.#find(ref).events(ref, afterSeq)) {
+        yield event;
+        if (event.seq === script?.losesSandboxAfter) {
+          this.#lost.add(ref.id);
+          this.#checkLost(ref);
+        }
+        if (event.seq === (script?.alwaysBreaksAfter ?? breaksAfter))
+          throw new Error("The connection was lost");
+      }
+    }
   }
 
   steer(ref: AgentRef, message: SteerMessage): Promise<void> {

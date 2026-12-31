@@ -793,7 +793,7 @@
           "event": {
             "seq": 4,
             "type": "text",
-            "text": "The library is used in 14 files. The brief will keep every date looking the same."
+            "text": "The library is used in 14 files. The brief will keep every date looking the same.\n"
           }
         },
         {
@@ -937,7 +937,7 @@
           "event": {
             "seq": 11,
             "type": "text",
-            "text": "23 tests fail because the new library names its formats differently. I'll fix them file by file."
+            "text": "23 tests fail because the new library names its formats differently. I'll fix them file by file.\n"
           }
         },
         {

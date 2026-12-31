@@ -1,10 +1,13 @@
 import {
+  agentTextChunkSchema,
   applyRunEvent,
   hasSecret,
   newRunEventSchema,
+  removeSecrets,
   removeSecretsFromJson,
   runEventSchema,
   type ActiveStatus,
+  type AgentTextChunk,
   type NewRunEvent,
   type RunEvent,
   type RunState,
@@ -143,19 +146,96 @@ export async function readRunEvents(
     "select * from event where run_id = $1 and seq > $2 order by seq",
     [runId, afterSeq],
   );
-  return rows.map((row) =>
-    runEventSchema.parse({
-      runId: row.run_id,
-      seq: row.seq,
-      at: row.at.toISOString(),
-      actor: { kind: row.actor_kind, id: row.actor_id },
-      ...(row.task_id !== null && { taskId: row.task_id }),
-      ...(row.attempt_id !== null && { attemptId: row.attempt_id }),
-      type: row.type,
-      version: row.version,
-      payload: row.payload,
-    }),
+  return rows.map(toEvent);
+}
+
+const toEvent = (row: EventRow): RunEvent =>
+  runEventSchema.parse({
+    runId: row.run_id,
+    seq: row.seq,
+    at: row.at.toISOString(),
+    actor: { kind: row.actor_kind, id: row.actor_id },
+    ...(row.task_id !== null && { taskId: row.task_id }),
+    ...(row.attempt_id !== null && { attemptId: row.attempt_id }),
+    type: row.type,
+    version: row.version,
+    payload: row.payload,
+  });
+
+/**
+ * Stores some of what an agent wrote, after the newest event of the run. Storing a chunk with the
+ * same number again changes nothing. Known kinds of secret are removed first, but the caller must
+ * have looked for those that are split between chunks, with `SecretStream`.
+ */
+export async function recordAgentText(
+  transaction: Transaction,
+  runId: string,
+  { attemptId, number, text }: { attemptId: string; number: number; text: string },
+): Promise<void> {
+  await transaction.takeTurn(async (client) => {
+    // Taking turns with whoever writes events gives each chunk a fixed place among them.
+    await lockRun(client, runId);
+    await client.query(
+      `insert into agent_text (run_id, after_seq, part, attempt_id, number, at, text)
+       select $1, last_seq, 1 + (
+           select coalesce(max(part), 0) from agent_text where run_id = $1 and after_seq = last_seq
+         ), $2, $3, clock_timestamp(), $4
+       from run where id = $1
+       on conflict (run_id, attempt_id, number) do nothing`,
+      [runId, attemptId, number, removeSecrets(text)],
+    );
+  });
+}
+
+/** A place in a run's feed: after this event, and after this many of the chunks that follow it. */
+export interface FeedPosition {
+  seq: number;
+  part: number;
+}
+
+export type FeedItem = { event: RunEvent } | { text: AgentTextChunk };
+
+/**
+ * Returns a run's events and what its agents wrote, in order, from after this position. Nothing can
+ * turn up later at a position before one that was returned.
+ */
+export async function readRunFeed(
+  database: Queryable,
+  runId: string,
+  { seq, part }: FeedPosition,
+): Promise<FeedItem[]> {
+  // One query, because two would see the run at two moments, and miss what was written in between.
+  const { rows } = await database.query<(EventRow & { text: null }) | TextRow>(
+    `select run_id, seq, 0 as part, at, actor_kind, actor_id, task_id, attempt_id, type, version,
+       payload, null as text
+     from event where run_id = $1 and seq > $2
+     union all
+     select run_id, after_seq, part, at, null, null, null, attempt_id, null, null, null, text
+     from agent_text where run_id = $1 and (after_seq, part) > ($2, $3)
+     order by seq, part`,
+    [runId, seq, part],
   );
+  return rows.map((row) =>
+    row.text === null
+      ? { event: toEvent(row) }
+      : {
+          text: agentTextChunkSchema.parse({
+            attemptId: row.attempt_id,
+            afterSeq: row.seq,
+            part: row.part,
+            at: row.at.toISOString(),
+            text: row.text,
+          }),
+        },
+  );
+}
+
+interface TextRow {
+  seq: number;
+  at: Date;
+  part: number;
+  attempt_id: string;
+  text: string;
 }
 
 interface EventRow {

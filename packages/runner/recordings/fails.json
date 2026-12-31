@@ -864,7 +864,7 @@
           "event": {
             "seq": 4,
             "type": "text",
-            "text": "The issue asks for a lock after five failed logins, but not how long it lasts. The brief will suggest 15 minutes."
+            "text": "The issue asks for a lock after five failed logins, but not how long it lasts. The brief will suggest 15 minutes.\n"
           }
         },
         {
@@ -1008,7 +1008,7 @@
           "event": {
             "seq": 11,
             "type": "text",
-            "text": "Accounts now lock for 15 minutes after five failed logins, and the login tests pass."
+            "text": "Accounts now lock for 15 minutes after five failed logins, and the login tests pass.\n"
           }
         },
         {
@@ -1034,7 +1034,7 @@
           "event": {
             "seq": 1,
             "type": "text",
-            "text": "The checks failed in the password reset tests, which I had not run. A reset should clear the count."
+            "text": "The checks failed in the password reset tests, which I had not run. A reset should clear the count.\n"
           }
         },
         {

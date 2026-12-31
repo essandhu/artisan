@@ -21,6 +21,7 @@ import {
   readMessagesBefore,
   readWaitingMessages,
   readWork,
+  recordAgentText,
   recordRunEvent,
   wasWarned,
   type Money,
@@ -271,7 +272,12 @@ export async function recordProgress(
   let waitingMessages = await readWaitingMessages(tx, runId);
   let spent = 0;
 
-  for (const { event, durationMs } of seen) {
+  for (const item of seen) {
+    if ("words" in item) {
+      await recordAgentText(tx, runId, { attemptId: attempt.attemptId, ...item.words });
+      continue;
+    }
+    const { event, durationMs } = item;
     switch (event.type) {
       case "action_started": {
         const { actionId, kind, summary } = event;
@@ -572,18 +578,19 @@ export async function readWorkToClose(
 }
 
 /**
- * Records what an agent spent, and which messages it had, while no workflow was following it. Does
- * nothing if its attempt has ended.
+ * Records what an agent wrote and spent, and which messages it had, while no workflow was following
+ * it. Does nothing if its attempt has ended.
  */
 export async function recordLeft(
   tx: Transaction,
   runId: string,
   attemptId: string,
-  { usage, confirmed }: LeftByAgent,
+  { usage, confirmed, words }: LeftByAgent,
 ): Promise<void> {
   await lockRun(tx, runId);
   const { attempts } = await readUnfinishedWork(tx, runId);
   if (!attempts.some(({ id }) => id === attemptId)) return;
+  for (const chunk of words) await recordAgentText(tx, runId, { attemptId, ...chunk });
   const record = recorder(tx, runId);
   const had = [...(await readMessagesBefore(tx, runId, attemptId)), ...confirmed];
   // An agent may only confirm a message that was really sent, and only once.

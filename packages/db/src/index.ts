@@ -2,12 +2,16 @@ export * from "./budget.ts";
 export { migrate } from "./migrate.ts";
 export {
   readRunEvents,
+  readRunFeed,
+  recordAgentText,
   recordRunEvent,
   refuseSecretIds,
   saveBrief,
   SecretInIdError,
   StaleBriefError,
   UnfinishedWorkError,
+  type FeedItem,
+  type FeedPosition,
 } from "./run-log.ts";
 export * from "./run-view.ts";
 export { inTransaction, joinTransaction, type Queryable, type Transaction } from "./transaction.ts";

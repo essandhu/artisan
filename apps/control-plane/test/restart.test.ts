@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 
 import { DEFAULT_LIMITS, type ControlPlane } from "@artisan/control-plane";
-import { inTransaction, readRunBudget, recordRunEvent, saveBrief } from "@artisan/db";
+import { inTransaction, readRunBudget, readRunFeed, recordRunEvent, saveBrief } from "@artisan/db";
 import { afterEach, expect, it } from "vitest";
 
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
@@ -74,11 +74,21 @@ const draft = async (runId: string) => {
   });
 };
 
+/** What the run's agents wrote, each with its place among the events. */
+const words = async (runId: string) =>
+  (await readRunFeed(database.pool, runId, { seq: 0, part: 0 })).flatMap((item) =>
+    "text" in item ? [[item.text.afterSeq, item.text.part, item.text.text]] : [],
+  );
+
 const attempts = () => [
   agent(
+    { type: "text", text: "First line.\nI will ed" },
+    { type: "text", text: "it a file." },
     { type: "action_started", actionId: "a", kind: "edit", summary: "Edit a file" },
     [100, { type: "action_finished", actionId: "a", outcome: "ok" }],
     [200, usage(1000)],
+    [200, { type: "text", text: "Half of a l" }],
+    [250, { type: "text", text: "ine.\nDone." }],
     [300, finished()],
   ),
   agent(usage(2000), finished()),
@@ -133,6 +143,11 @@ it("continues from the last finished step, wherever the server was killed", asyn
 
   expect(left).toEqual([]);
   expect(await story("broken")).toEqual(await story("unbroken"));
+  const written = await words("unbroken");
+  expect(written.map(([, , text]) => text).join("|")).toBe(
+    "First line.\n|I will edit a file.|Half of a line.\n|Done.",
+  );
+  expect(await words("broken")).toEqual(written);
   expect(world.workOf("broken")).toHaveLength(2);
 }, 120_000);
 
@@ -140,7 +155,9 @@ it("pauses a run that began with other code, after ending its work", async () =>
   const world = new World();
   const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
   const interrupted = agent(
+    { type: "text", text: "Seen.\nHalf a l" },
     usage(1000),
+    [1400, { type: "text", text: "ine.\nThen cut o" }],
     [1500, usage(700_000)],
     [3_600_000, { type: "finished", outcome: "completed", transcript }],
   );
@@ -164,7 +181,12 @@ it("pauses a run that began with other code, after ending its work", async () =>
   expect(why).toMatchObject({ reason: "internal_error", resumeTo: "running" });
   expect(why.explanation).toContain("different code");
   await expect(world.sandboxes.snapshot(world.sandboxOf("updated"))).rejects.toThrow("gone");
-  // What it spent is counted, and what it did is kept.
+  // What it wrote is kept, up to the word it was in. What it spent is counted, and what it did is kept.
+  expect((await words("updated")).map(([, , text]) => text)).toEqual([
+    "Seen.\n",
+    "Half a line.\n",
+    "Then cut ",
+  ]);
   expect((await runs.find("updated", "spend.recorded")).at(-1)?.payload.totalMicroUsd).toBe(
     700_000,
   );
@@ -490,4 +512,93 @@ it("counts what an agent spent if the server restarts while stopping it", async 
   expect((await readRunBudget(database.pool, "stopping")).spentMicroUsd).toBe(400_000);
   const [ended] = await runs.find("stopping", "attempt.finished");
   expect(ended?.payload).toMatchObject({ outcome: "completed", transcript });
+}, 60_000);
+
+it("keeps what an agent wrote while no server was there, even if it cannot be read to its end", async () => {
+  const world = new World();
+  world.script("unread", {
+    attempts: [
+      agent(
+        { type: "text", text: "First line.\nA sec" },
+        { type: "text", text: "ond line.\nA thi" },
+        [3_600_000, finished()],
+      ),
+    ],
+    speed: "normal",
+    alwaysBreaksAfter: 2,
+  });
+  await draft("unread");
+  const dying = start(world, {
+    approve: "unread",
+    beforeReply: (call) => {
+      if (call === "start") dying.kill("SIGKILL");
+    },
+  });
+  await once(dying, "exit");
+
+  start(world, { version: "v2" });
+  await runs.whyPaused("unread");
+  expect((await words("unread")).map(([, , text]) => text)).toEqual([
+    "First line.\n",
+    "A second line.\n",
+    "A ",
+  ]);
+}, 60_000);
+
+it("reads what an agent left again when the connection drops, and keeps all of it", async () => {
+  const world = new World();
+  world.script("dropped", {
+    attempts: [
+      agent(
+        usage(1000),
+        { type: "text", text: "First line.\nA sec" },
+        { type: "text", text: "ond line.\n" },
+        usage(600_000),
+        [3_600_000, finished()],
+      ),
+    ],
+    speed: "normal",
+    breaksAfter: 2,
+  });
+  await draft("dropped");
+  const dying = start(world, {
+    approve: "dropped",
+    beforeReply: (call) => {
+      if (call === "start") dying.kill("SIGKILL");
+    },
+  });
+  await once(dying, "exit");
+
+  start(world, { version: "v2" });
+  await runs.whyPaused("dropped");
+  expect((await words("dropped")).map(([, , text]) => text)).toEqual([
+    "First line.\n",
+    "A second line.\n",
+  ]);
+  expect((await readRunBudget(database.pool, "dropped")).spentMicroUsd).toBe(600_000);
+}, 60_000);
+
+it("keeps what one connection to an agent gave when the next stays silent", async () => {
+  const world = new World();
+  world.script("silent", {
+    attempts: [
+      agent({ type: "text", text: "First line.\nA sec" }, usage(600_000), [3_600_000, finished()]),
+    ],
+    speed: "normal",
+    breaksAfter: 2,
+    isSilentAfterBreak: true,
+  });
+  await draft("silent");
+  const dying = start(world, {
+    approve: "silent",
+    beforeReply: (call) => {
+      if (call === "start") dying.kill("SIGKILL");
+    },
+  });
+  await once(dying, "exit");
+
+  start(world, { version: "v2" });
+  await runs.whyPaused("silent");
+  expect((await words("silent")).map(([, , text]) => text)).toEqual(["First line.\n", "A "]);
+  expect((await readRunBudget(database.pool, "silent")).spentMicroUsd).toBe(600_000);
 }, 60_000);

@@ -106,6 +106,12 @@ export const FAILURE_RULE = "a failure is required exactly when the outcome is f
 const seq = positive;
 
 export const agentEventSchema = z.discriminatedUnion("type", [
+  /**
+   * The next piece of what the agent writes. A piece may end anywhere, even within a word, so those
+   * that follow each other are read as one text. Only the start of an action, or the end of the
+   * agent, ends that text. A line is stored and shown once it is whole, so end each message with a
+   * new line, and report an action only after all of the text before it.
+   */
   z.strictObject({ seq, type: z.literal("text"), text: text(20_000) }),
   z.strictObject({
     seq,
@@ -141,3 +147,19 @@ export const agentEventSchema = z.discriminatedUnion("type", [
     .refine(explainsFailure, FAILURE_RULE),
 ]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;
+
+export const MAX_TEXT_CHUNK = 2000;
+
+/**
+ * Some of what an agent wrote, as it is stored and sent to the browser. It is not a run event, but
+ * it has a place among them: after the event `afterSeq`, and after the chunks with a lower `part`
+ * there. Go by that and not by `at`, because two things can happen in one millisecond.
+ */
+export const agentTextChunkSchema = z.strictObject({
+  attemptId: id,
+  afterSeq: positive,
+  part: positive,
+  at: z.iso.datetime(),
+  text: text(MAX_TEXT_CHUNK),
+});
+export type AgentTextChunk = z.infer<typeof agentTextChunkSchema>;

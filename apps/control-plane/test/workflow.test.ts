@@ -1,5 +1,11 @@
 import { DEFAULT_LIMITS, startControlPlane, type ControlPlane } from "@artisan/control-plane";
-import { inTransaction, readArtifact, readRunBudget, recordRunEvent } from "@artisan/db";
+import {
+  inTransaction,
+  readArtifact,
+  readRunBudget,
+  readRunFeed,
+  recordRunEvent,
+} from "@artisan/db";
 import { recordings } from "@artisan/runner";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -65,6 +71,64 @@ describe("a run", () => {
         .map(({ type, payload }) => ({ type, ...payload, durationMs: undefined }));
     const recorded = recordings.succeeds.run.filter((event) => event.attemptId === "attempt-2");
     expect(actions(await runs.events("succeeds"))).toEqual(actions(recorded));
+    // Its words are apart from the log, in the same places.
+    const feed = await readRunFeed(database.pool, "succeeds", { seq: 0, part: 0 });
+    const order = feed.flatMap((item) => {
+      if ("text" in item) return [item.text.text];
+      return item.event.type === "agent.action_started" ? [item.event.payload.summary] : [];
+    });
+    expect(order).toEqual(
+      succeeding[0]?.timeline.flatMap(({ event }) => {
+        if (event.type === "text") return [event.text];
+        return event.type === "action_started" ? [event.summary] : [];
+      }),
+    );
+  });
+
+  it("keeps an agent's words once each when reading them fails half way", async () => {
+    world.script("words-cut", {
+      attempts: [
+        agent(
+          { type: "text", text: "First line\nand the st" },
+          usage(1000),
+          [300, { type: "text", text: "art of another" }],
+          [400, { type: "text", text: "\nLast" }],
+          [500, finished()],
+        ),
+      ],
+      speed: "normal",
+      breaksAfter: 2,
+    });
+    await runs.begin("words-cut");
+    await runs.untilPassed("words-cut");
+    const feed = await readRunFeed(database.pool, "words-cut", { seq: 0, part: 0 });
+    expect(feed.flatMap((item) => ("text" in item ? [item.text.text] : []))).toEqual([
+      "First line\n",
+      "and the start of another\n",
+      "Last",
+    ]);
+  });
+
+  it("keeps the unfinished line of an agent whose sandbox is lost, up to the word it was in", async () => {
+    world.script("words-lost", {
+      attempts: [
+        agent(
+          { type: "text", text: "First line\nA second li" },
+          usage(1000),
+          { type: "text", text: "ne that nev" },
+          [3_600_000, finished()],
+        ),
+      ],
+      speed: "normal",
+      losesSandboxAfter: 3,
+    });
+    await runs.begin("words-lost");
+    expect(await runs.whyPaused("words-lost")).toMatchObject({ reason: "sandbox_lost" });
+    const feed = await readRunFeed(database.pool, "words-lost", { seq: 0, part: 0 });
+    expect(feed.flatMap((item) => ("text" in item ? [item.text.text] : []))).toEqual([
+      "First line\n",
+      "A second line that ",
+    ]);
   });
 
   it("gives credentials to the sandboxes of agents, and never to those of checks", async () => {
@@ -164,7 +228,9 @@ describe("a run", () => {
     world.script("drops-often", {
       attempts: [works()],
       check: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+        // Much longer than what must be counted below. The writes between the steps that follow a
+        // check are not counted, and they take longer on a busy machine.
+        await new Promise((resolve) => setTimeout(resolve, 3000));
         return 0;
       },
     });
