@@ -1,4 +1,4 @@
-# 19. Reach the Claude API with short-lived tokens where possible
+# 20. Reach the Claude API with short-lived tokens where possible
 
 **Choice:**
 

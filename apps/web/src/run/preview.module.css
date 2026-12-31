@@ -1,0 +1,55 @@
+.empty {
+  max-width: 60ch;
+  padding: 16px 0;
+  color: var(--muted);
+}
+
+.stage {
+  height: var(--preview-height, 600px);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+/* Apps expect a white page behind them, also when this one is dark. */
+.frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0 auto;
+  border: 0;
+  background: #fff;
+  color-scheme: light;
+}
+
+.frame[data-phone="true"] {
+  max-width: 390px;
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+}
+
+.tools button {
+  width: 44px;
+  padding: 0;
+}
+
+.tools button[aria-pressed="true"] {
+  background: var(--accent-tint);
+  color: var(--ink);
+}
+
+/* A phone has only one width, and nothing beside the preview to make room. */
+@media (max-width: 640px) {
+  .stage {
+    height: 440px;
+  }
+
+  /* A window made narrow at full size still needs the way back. */
+  .tools:not([data-full="true"]) {
+    display: none;
+  }
+}

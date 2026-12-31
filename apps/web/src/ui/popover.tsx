@@ -29,9 +29,15 @@ export function Popover(props: {
     const closeOutside = (event: Event) => {
       if (event.target instanceof Node && !root.current?.contains(event.target)) setIsOpen(false);
     };
+    // A click in the app preview is not seen here. All that shows is that its frame has the focus.
+    const closeForFrame = () => {
+      if (document.activeElement instanceof HTMLIFrameElement) setIsOpen(false);
+    };
+    window.addEventListener("blur", closeForFrame);
     document.addEventListener("pointerdown", closeOutside);
     document.addEventListener("focusin", closeOutside);
     return () => {
+      window.removeEventListener("blur", closeForFrame);
       document.removeEventListener("pointerdown", closeOutside);
       document.removeEventListener("focusin", closeOutside);
       // The panel took the focus with it, unless something else already has it.

@@ -1,4 +1,4 @@
-# 18. Count model use in the egress proxy, and allow only requests whose cost is known
+# 19. Count model use in the egress proxy, and allow only requests whose cost is known
 
 **Choice:**
 - The proxy reads each request to the model before it sends it, and writes it anew. So the API gets exactly what was checked.

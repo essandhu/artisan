@@ -403,3 +403,10 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
 /** A run that can still be paused, stopped or steered into doing something else. */
 export const isActive = (status: RunStatus): status is ActiveStatus =>
   status === "drafting" || status === "running" || status === "checking";
+
+/** The agent that is changing the app right now. */
+export function workingAgent(view: RunView): string | null {
+  const last = view.segments.at(-1);
+  const isWorking = last?.kind === "attempt" && last.isOpen && last.role !== "brief-writer";
+  return isWorking ? last.id : null;
+}

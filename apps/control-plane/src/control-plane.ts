@@ -28,6 +28,7 @@ import { NodePostgresDataSource } from "@dbos-inc/node-pg-datasource";
 import { Pool } from "pg";
 
 import { Outside, type OutsideOptions, type Timing } from "./outside.ts";
+import { Previews, type OpenPreview } from "./previews.ts";
 import { dollars, LEAST_ATTEMPT_MICRO_USD, system } from "./records.ts";
 import { RunWorkflow } from "./run-workflow.ts";
 import type { Transact } from "./transact.ts";
@@ -107,6 +108,11 @@ export interface ControlPlane {
    * whether any more can follow.
    */
   readFeed(runId: string, after: FeedPosition): Promise<{ items: FeedItem[]; isOver: boolean }>;
+  /**
+   * Starts the app in the sandbox of the agent at work, if it is not running there yet, and says
+   * how far it is. Returns soon, so ask again until it is ready, and now and then after that.
+   */
+  openPreview(runId: string): Promise<OpenPreview>;
   shutdown(): Promise<void>;
 }
 
@@ -136,7 +142,9 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
   const source = new NodePostgresDataSource("artisan", { connectionString: databaseUrl });
   const transact: Transact = (name, work) =>
     source.runTransaction(() => joinTransaction(source.client, work), { name });
-  const run = new RunWorkflow(new Outside({ ...options, timing }, pool), transact, {
+  const outside = new Outside({ ...options, timing }, pool);
+  const previews = new Previews(options.sandboxes, outside, pool, timing);
+  const run = new RunWorkflow(outside, transact, {
     model,
     stopGraceMs: timing.stopGraceMs,
     retryMs: timing.retryMs,
@@ -399,7 +407,9 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
       }
       return { items: await readRunFeed(pool, runId, after), isOver };
     },
+    openPreview: (runId) => previews.open(runId),
     async shutdown() {
+      previews.close();
       await DBOS.shutdown();
       await pool.end();
     },

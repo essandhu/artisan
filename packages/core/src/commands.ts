@@ -18,6 +18,18 @@ export const apiAddresses = (port: number) => ({
 });
 export type ApiAddresses = ReturnType<typeof apiAddresses>;
 
+/** What there is to see of a run's app right now. */
+export type PreviewState =
+  /** The repo's settings do not say how to start its app. */
+  | { state: "none" }
+  /** No agent is working, so there is no sandbox to run the app in. */
+  | { state: "off" }
+  | { state: "starting" }
+  /** The app's command ended or could not start. It is tried again for as long as someone asks. */
+  | { state: "failed" }
+  /** The address stays the same for as long as the agent's sandbox and the control plane do. */
+  | { state: "ready"; url: string };
+
 /**
  * What the API takes with each command. Who sent it is not here, because the server decides that.
  * Nor are the run and the idempotency key, which are in the address and in a header.
