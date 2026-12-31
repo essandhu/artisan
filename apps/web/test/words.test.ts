@@ -74,6 +74,25 @@ describe("a paused run", () => {
     );
   });
 
+  it("asks for a bigger budget when the harness measured more than the agent reported", () => {
+    const { run } = overBudget;
+    const measured = run.map((event) =>
+      event.type === "spend.recorded"
+        ? { ...event, payload: { ...event.payload, totalMicroUsd: 0 } }
+        : event.type === "run.paused"
+          ? { ...event, payload: { ...event.payload, usedMicroUsd: 990_000 } }
+          : event,
+    );
+    const limits = { microUsd: 1_000_000, minutes: 60, sandboxes: 8 };
+    const view = buildRunView(measured, [], Date.parse("2026-12-30T12:01:45Z"));
+    const usage = { ...view.usage, limits };
+    const ask = pauseAskOf({ ...view, usage });
+    expect(usage.spentMicroUsd).toBe(990_000);
+    expect(ask?.shortfall.money).toBe(true);
+    expect(ask?.limits?.microUsd).toBe(2_000_000);
+    expect(problemWith(limits, usage, needsOf("agent"))).toBe("Enter a budget of at least $1.04.");
+  });
+
   it("can check only the limits that someone changed", () => {
     const { usage } = at(succeeds, "10:01:58");
     const more = { ...usage.limits, microUsd: 2_000_000 };

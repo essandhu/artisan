@@ -13,6 +13,7 @@ it("applies each migration once, even when two servers start together", async ()
     "0003_budgets.sql",
     "0004_agent_text.sql",
     "0005_preview.sql",
+    "0006_model_requests.sql",
   ]);
   expect(await migrate(database.pool)).toEqual([]);
 
@@ -27,6 +28,7 @@ it("applies each migration once, even when two servers start together", async ()
     "brief",
     "check_result",
     "event",
+    "model_request",
     "month_limit",
     "repo",
     "run",

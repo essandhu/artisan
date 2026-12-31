@@ -9,6 +9,7 @@ import {
   type AgentRunner,
   type AgentWork,
   type CodeTransfer,
+  type CredentialRef,
   type ExecRef,
   type OutputChunk,
   type SandboxProvider,
@@ -43,7 +44,11 @@ export interface OutsideOptions {
   /** What each new sandbox is made from. */
   sandbox: Pick<SandboxSpec, "source" | "resources">;
   /** What an agent's sandbox can reach, and the credentials the egress proxy adds for it. */
-  agentNetwork: SandboxSpec["network"];
+  agentNetwork: {
+    allowedHosts: string[];
+    /** Each attempt pays for what it uses of them. */
+    injectedCredentials: Omit<CredentialRef, "chargedTo">[];
+  };
   /**
    * What the sandbox of a check can reach. It gets no credentials, because it runs code that an
    * agent wrote, and there is no attempt that its spending could count towards.
@@ -143,17 +148,27 @@ export class Outside {
   }
 
   createSandbox(
-    idempotencyKey: string,
-    purpose: SandboxUse["purpose"],
+    runId: string,
+    { purpose, workId }: SandboxUse,
     minutes: number,
   ): Promise<SandboxRef> {
     const { sandboxes, sandbox, agentNetwork, checkNetwork } = this.#options;
     const { allowedHosts } = checkNetwork;
+    const chargedTo = { runId, attemptId: workId };
     return sandboxes.create({
       ...sandbox,
       // Named one by one, because a list of credentials given by mistake would still be passed on.
-      network: purpose === "agent" ? agentNetwork : { allowedHosts, injectedCredentials: [] },
-      idempotencyKey,
+      network:
+        purpose === "agent"
+          ? {
+              allowedHosts: agentNetwork.allowedHosts,
+              injectedCredentials: agentNetwork.injectedCredentials.map((credential) => ({
+                ...credential,
+                chargedTo,
+              })),
+            }
+          : { allowedHosts, injectedCredentials: [] },
+      idempotencyKey: `${runId}/${workId}/sandbox`,
       maxMinutes: Math.ceil(minutes) + SPARE_MINUTES,
     });
   }

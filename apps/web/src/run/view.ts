@@ -76,6 +76,7 @@ export interface ChangedFile {
 }
 
 export interface Usage {
+  /** What agents reported, or what the harness counted when the run last paused if that is more. */
   spentMicroUsd: number;
   workedMs: number;
   sandboxes: number;
@@ -171,6 +172,9 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
   const actions = new Map<string, Action>();
   const messages = new Map<string, Message>();
   const costs = new Map<string, number>();
+  const reported = () => [...costs.values()].reduce((sum, cost) => sum + cost, 0);
+  /** What the harness had counted by the last pause, and agents had not reported. */
+  let unreported = 0;
   const worked = new Map<string, number>();
   const files = new Map<string, ChangedFile["change"]>();
   /** Where each item of an attempt belongs: after which event, and after how many texts there. */
@@ -216,6 +220,7 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
         break;
       case "run.paused":
         pause = event.payload;
+        unreported = Math.max(0, (event.payload.usedMicroUsd ?? 0) - reported());
         wait("pause", event, at);
         break;
       case "run.resumed":
@@ -385,7 +390,7 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
     segments,
     files: [...files].map(([path, change]) => ({ path, change })),
     usage: {
-      spentMicroUsd: [...costs.values()].reduce((sum, cost) => sum + cost, 0),
+      spentMicroUsd: reported() + unreported,
       workedMs,
       sandboxes,
       limits,

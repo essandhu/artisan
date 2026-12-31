@@ -22,5 +22,7 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [16](0016-egress-proxy.md) | Run the egress proxy in the harness, and pass connections to it out of a sandbox without a network |
 | [17](0017-live-run-from-the-api.md) | Read a live run with `fetch`, and let hidden pages go |
 | [18](0018-app-preview.md) | Show the app through a gate of its own, and run it only while someone looks |
+| [19](0019-model-use.md) | Count model use in the egress proxy, and allow only requests whose cost is known |
+| [20](0020-claude-api-sign-in.md) | Reach the Claude API with short-lived tokens where possible |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.

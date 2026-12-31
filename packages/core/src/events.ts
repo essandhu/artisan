@@ -102,6 +102,11 @@ export const newRunEventSchema = z.discriminatedUnion("type", [
       reason: pauseReasonSchema,
       explanation: text(5000),
       resumeTo: activeStatusSchema,
+      /**
+       * How much of the run's limit is used up. It can be more than agents reported, because it also
+       * counts what was measured outside their sandboxes, and requests with an unknown cost.
+       */
+      usedMicroUsd: z.exactOptional(microUsd),
     }),
   ),
   event("run.resumed", ["user"], z.strictObject({ to: activeStatusSchema })),

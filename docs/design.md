@@ -209,14 +209,14 @@ interface RunEvent {
 
 Stage 1 has 28 event types, defined with their schemas in `packages/core/src/events.ts`. An event with a missing, unknown or invalid field is rejected.
 
-Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, artifact, applied command and agent text, in `packages/db/migrations`. The other records arrive with the features that need them.
+Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, artifact, applied command, agent text and model request, in `packages/db/migrations`. The other records arrive with the features that need them.
 
 - **One way to write:** `recordRunEvent` in `packages/db` locks the run, applies the event, updates the tables and adds the event to the log. The caller's transaction commits all of it or none.
 - **Order:** the lock makes writers to one run take turns, so `seq` has no gaps or repeats and times follow the same order.
 - **Fixed history:** the database refuses to change or delete an event or a brief version. Editing a brief adds a version, and an approval or edit based on an older version is refused.
 - **State changes:** only an event can change a run's state, through `applyRunEvent` in `packages/core`. A replay therefore always reaches the stored state.
 - **Authority:** each type names who may record it. Approving, editing, steering, resuming, stopping and raising limits need a user, so hidden instructions cannot approve a run.
-- **Money:** amounts are whole millionths of a dollar. An attempt's cost is recorded as a running total, so a repeated report cannot count twice.
+- **Money:** amounts are whole millionths of a dollar. An attempt's cost is recorded as a running total, so a repeated report cannot count twice. The egress proxy measures each request to a model as well, in a table of its own ([decision 19](decisions/0019-model-use.md)).
 - **Live updates:** the browser streams a run's events from the first one and builds the current state from them. After a dropped connection it asks for what it missed, by the id of the last thing it has. Until it is connected again, the page says that it may be out of date. A page that nobody can see closes its stream, because browsers allow only a few.
 - **Replay:** the timeline applies the same events in order, so a recorded run plays in the browser with no backend.
 - **Agent text:** streamed words are grouped into short chunks of whole lines, and stored apart from the main log. Each has a fixed place among the events ([decision 15](decisions/0015-agent-text.md)). Full transcripts go to object storage.
@@ -318,7 +318,7 @@ The times and limits above are starting values to tune during stage 2.
 
 Every run has limits on money, time and number of sandboxes. The defaults are $1, 60 minutes and 8 sandboxes per run, and $20 per calendar month (UTC) across all runs, including tests of the harness itself. Reaching the monthly limit blocks new runs until someone raises it. The orchestrator reserves an attempt's budget before starting it, so parallel tasks cannot overspend together. Drafting the brief is an attempt too, so its cost is reserved and counted the same way. It warns at 80% and starts nothing new once the remaining budget is reserved. Any attempt that reaches its own limit saves and stops.
 
-In stage 1 a run has one task, so an attempt reserves all that is left of the run's limit, or of the month's if that is less. What it does not spend is released when it ends. Minutes count agents and checks at work, not time spent waiting for a person. A cost is known only after it is spent, so an attempt can end slightly over its limit.
+In stage 1 a run has one task, so an attempt reserves all that is left of the run's limit, or of the month's if that is less. What it does not spend is released when it ends. Minutes count agents and checks at work, not time spent waiting for a person. A cost is known only after it is spent, so an attempt can end slightly over its limit. Budgets count what the egress proxy measured, even if an agent reports nothing. A request that never ended counts as the most it could have cost.
 
 ### Models and cost
 
@@ -491,6 +491,7 @@ The harness treats everything inside a sandbox as untrusted, including the repo'
 
 - **GitHub access:** a GitHub App installed only on chosen repos. Sandboxes get read access to one repo; the integrator gets write access.
 - **Sign-in:** GitHub login with an allowlist of accounts.
+- **Claude API:** short-lived tokens where possible, from a CLI sign-in on a person's own computer and from Workload Identity Federation once hosted ([decision 20](decisions/0020-claude-api-sign-in.md)). For now it is an API key.
 - **Test secrets:** a repo's tests may need values inside the sandbox. Only low-value test credentials belong there.
 - **Snapshots:** taken only after credentials are confirmed absent, so a restored sandbox cannot bring one back.
 

@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import { makeCertificate } from "./certificate.ts";
 import { docker, removeSnapshots, TEST_IMAGE } from "./docker.ts";
+import { MemoryLedger } from "./ledger.ts";
 
 // What a real sandbox can reach, and what it can find out. The rules that the proxy decides by are
 // tested in egress-proxy.test.ts.
@@ -24,12 +25,18 @@ const LISTED = "registry.example.com";
 const LARGE = 20_000_000;
 const NETWORK = {
   allowedHosts: [LISTED],
-  injectedCredentials: [{ name: "model", host: "api.anthropic.com" }],
+  injectedCredentials: [
+    {
+      ...{ name: "model", host: "api.anthropic.com" },
+      chargedTo: { runId: "run-1", attemptId: "attempt-1" },
+    },
+  ],
 };
 
 /** Stands in for the internet, and remembers the key of each request. */
 let outside: Server;
 const keys: unknown[] = [];
+const ledger = new MemoryLedger();
 let cert: string;
 let makeProxy: () => EgressProxy;
 let provider: DockerSandboxProvider;
@@ -54,12 +61,14 @@ beforeAll(async () => {
   makeProxy = () =>
     new EgressProxy({
       credentials: { model: anthropicKey(KEY) },
+      ledger,
       outside: { lookup, port, ca: cert },
     });
   provider = new DockerSandboxProvider(makeProxy());
 });
 afterEach(async () => {
   keys.length = 0;
+  ledger.requests.clear();
   await Promise.all(created.splice(0).map((ref) => provider.destroy(ref)));
 });
 afterAll(async () => {
@@ -113,7 +122,9 @@ const giveCertificate = (ref: SandboxRef) =>
 const ASK_MODEL = `
   const url = process.env.ANTHROPIC_BASE_URL + "/v1/messages";
   const headers = { "x-api-key": process.env.ANTHROPIC_API_KEY };
-  const response = await fetch(url, { method: "POST", headers, body: "{}" });
+  const messages = [{ role: "user", content: "hi" }];
+  const body = JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 100, messages });
+  const response = await fetch(url, { method: "POST", headers, body });
   return response.status + " " + await response.text();`;
 
 it("reaches a listed host, and nothing else", async () => {
@@ -149,6 +160,9 @@ it("reaches the model with a key that is nowhere in the sandbox", async () => {
   const ref = await create();
   expect(await node(ref, ASK_MODEL)).toBe("200 reached /v1/messages");
   expect(keys).toEqual([KEY]);
+  // The sandbox reported nothing. The proxy knows all the same.
+  const [measured] = [...ledger.requests.values()];
+  expect(measured).toMatchObject({ chargedTo: { runId: "run-1", attemptId: "attempt-1" } });
 
   // As root and with every right, which is more than any command in the sandbox has.
   const search = async (secret: string) => {

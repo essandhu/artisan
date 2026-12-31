@@ -8,7 +8,10 @@ const MONTH_LOCK = 7_203_119;
 export interface Money {
   limitMicroUsd: number;
   spentMicroUsd: number;
-  /** Reserved by unfinished attempts and not spent yet. */
+  /**
+   * Reserved by unfinished attempts and not spent yet. Also the most that requests to a model can
+   * cost if they have not ended, because their harness may have been killed.
+   */
   heldMicroUsd: number;
 }
 
@@ -27,10 +30,22 @@ export interface RunBudget extends Money {
 export const moneyLeft = (money: Money): number =>
   Math.max(0, money.limitMicroUsd - money.spentMicroUsd - money.heldMicroUsd);
 
+/**
+ * An attempt has spent what was measured outside its sandbox, or what its agent reported if that is
+ * more. So an agent that reports nothing is counted all the same.
+ */
 const MONEY = `
-  coalesce(sum(spent_micro_usd), 0)::float8 as spent,
-  coalesce(sum(greatest(reserved_micro_usd - spent_micro_usd, 0))
-    filter (where finished_at is null), 0)::float8 as held`;
+  coalesce(sum(spent), 0)::float8 as spent,
+  coalesce(sum(greatest(unended,
+    case when finished_at is null then reserved_micro_usd - spent else 0 end)), 0)::float8 as held`;
+const ATTEMPTS = `
+  (select attempt.*, greatest(spent_micro_usd, measured) as spent, unended
+   from attempt, lateral (
+     select coalesce(sum(micro_usd), 0) as measured,
+       coalesce(sum(max_micro_usd) filter (where ended_at is null), 0) as unended
+     from model_request
+     where model_request.run_id = attempt.run_id and attempt_id = attempt.id
+   ) model_use) attempt`;
 
 /**
  * Makes everyone else who creates a run or reserves money wait until the transaction ends, so that
@@ -44,7 +59,7 @@ export async function lockMonth(transaction: Transaction): Promise<void> {
 export async function readMonthBudget(database: Queryable): Promise<Money> {
   const { rows } = await database.query<{ limit: number; spent: number; held: number }>(
     `select (select micro_usd::float8 from month_limit order by id desc limit 1) as limit, ${MONEY}
-     from attempt
+     from ${ATTEMPTS}
      where started_at >= date_trunc('month', clock_timestamp(), 'UTC')`,
   );
   const [row] = rows;
@@ -72,7 +87,7 @@ export async function readRunBudget(database: Queryable, runId: string): Promise
        ) as worked_ms,
        (select count(*)::float8 from event
           where run_id = $1 and type = 'sandbox.created') as sandboxes
-     from run, (select ${MONEY} from attempt where run_id = $1) money
+     from run, (select ${MONEY} from ${ATTEMPTS} where run_id = $1) money
      where run.id = $1`,
     [runId],
   );

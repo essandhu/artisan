@@ -12,3 +12,12 @@ export const SETUP = {
   },
   checkNetwork: { allowedHosts: ["checks.example.com"] },
 };
+
+/** What an agent's sandbox can reach, and which attempt pays for it. */
+export const paidBy = (runId: string, attemptId: string) => ({
+  ...SETUP.agentNetwork,
+  injectedCredentials: SETUP.agentNetwork.injectedCredentials.map((credential) => ({
+    ...credential,
+    chargedTo: { runId, attemptId },
+  })),
+});

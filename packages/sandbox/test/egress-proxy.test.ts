@@ -3,23 +3,29 @@ import { once } from "node:events";
 import http, { type IncomingMessage, type RequestOptions } from "node:http";
 import { connect as connectHttp2, type ClientHttp2Session } from "node:http2";
 import https from "node:https";
-import type { AddressInfo, LookupFunction } from "node:net";
-import { duplexPair, type Duplex } from "node:stream";
+import { createServer, type AddressInfo, type LookupFunction } from "node:net";
+import { duplexPair, Readable, type Duplex } from "node:stream";
 import { text } from "node:stream/consumers";
 import { connect as connectTls } from "node:tls";
 
 import { removeSecrets, type SandboxSpec } from "@artisan/core";
 import { anthropicKey, EgressProxy } from "@artisan/sandbox";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import { asBytes, isPublic, onlyPublic } from "../src/egress-proxy.ts";
 import { makeCertificate } from "./certificate.ts";
+import { MemoryLedger } from "./ledger.ts";
 
 // How the proxy decides, with a server of the test's own as the internet. What a real sandbox can
 // reach is tested in docker-provider.test.ts.
 
 const KEY = `not-real-${randomBytes(16).toString("hex")}`;
-const MODEL = { name: "model", host: "api.anthropic.com" };
+const chargedTo = { runId: "run-1", attemptId: "attempt-1" };
+const MODEL = { name: "model", host: "api.anthropic.com", chargedTo };
+const ASK = JSON.stringify({
+  ...{ model: "claude-sonnet-5-6", max_tokens: 1000 },
+  messages: [{ role: "user", content: "hi" }],
+});
 const network = (change: Partial<SandboxSpec["network"]> = {}) => ({
   allowedHosts: ["registry.example.com"],
   injectedCredentials: [MODEL],
@@ -47,12 +53,21 @@ const toOutside: LookupFunction = (host, options, callback) => {
   else callback(null, "127.0.0.1", 4);
 };
 
+const ledger = new MemoryLedger();
+/** What the ledger holds for the only request, once that has ended. */
+const cost = () =>
+  vi.waitFor(() => {
+    const [request, ...others] = [...ledger.requests.values()];
+    if (!request?.end || others.length > 0) throw new Error("Not one request that has ended");
+    return { ...request.end, max: request.maxMicroUsd, chargedTo: request.chargedTo };
+  });
 let proxy: EgressProxy;
 beforeAll(async () => {
   await once(outside.listen(0, "127.0.0.1"), "listening");
   const { port } = outside.address() as AddressInfo;
   proxy = new EgressProxy({
     credentials: { model: anthropicKey(KEY) },
+    ledger,
     outside: { lookup: toOutside, port, ca: cert },
   });
 });
@@ -67,18 +82,24 @@ afterEach(() => {
   for (const session of sessions.splice(0)) session.destroy();
   asked.length = 0;
   lookedUp.length = 0;
+  ledger.requests.clear();
+  vi.restoreAllMocks();
   answer = usualAnswer;
 });
 
 /** Lays a wire as a sandbox would have, and returns what opens a connection through it. */
-function sandbox(given = network()) {
+function sandbox(given = network(), by = proxy) {
   const [inside, wire] = duplexPair();
-  proxy.serve(wire, given);
-  const session = connectHttp2("http://harness", { createConnection: () => inside });
+  by.serve(wire, given);
+  const session = connectHttp2("http://harness", {
+    createConnection: () => inside,
+    // As in docker-helper.ts.
+    maxSessionMemory: 64,
+  });
   sessions.push(session);
   return () => asBytes(session.request({ ":method": "POST" }, { endStream: false }));
 }
-async function send(open: () => Duplex, options: RequestOptions, body = "") {
+async function send(open: () => Duplex, options: RequestOptions, body = ASK) {
   const request = http.request({ createConnection: open, ...options });
   request.end(body);
   const [response] = (await once(request, "response")) as [IncomingMessage];
@@ -97,7 +118,11 @@ it("joins a program to a listed host, without seeing what they say", async () =>
   const servername = "registry.example.com";
   const secured = connectTls({ socket, servername, ca: cert });
   await once(secured, "secureConnect");
-  const { body } = await send(() => secured, { path: "/package", headers: { host: servername } });
+  const { body } = await send(
+    () => secured,
+    { path: "/package", headers: { host: servername } },
+    "",
+  );
   expect(body).toBe("answered");
   expect(asked.map(({ request }) => request.url)).toEqual(["/package"]);
   expect(JSON.stringify(asked[0]?.request.headers)).not.toContain(KEY);
@@ -131,14 +156,14 @@ it("adds the key to a request that needs it, in place of any the sandbox sent", 
   answer = (_, response) => {
     response.writeHead(201, { "request-id": "req_1", "set-cookie": "a=b" }).end("done");
   };
-  const result = await send(sandbox(), { ...messages, headers }, '{"model":"any"}');
+  const result = await send(sandbox(), { ...messages, headers });
   expect(result).toMatchObject({ status: 201, body: "done", headers: { "request-id": "req_1" } });
   expect(result.headers).not.toHaveProperty("set-cookie");
   expect(JSON.stringify(result)).not.toContain(KEY);
 
   const [{ request, body } = {}] = asked;
   expect(request?.url).toBe("/v1/messages?beta=true");
-  expect(body).toBe('{"model":"any"}');
+  expect(body).toBe(ASK);
   expect(request?.headers).toMatchObject({
     host: "api.anthropic.com",
     "x-api-key": KEY,
@@ -153,7 +178,7 @@ it("passes an answer on piece by piece, as it arrives", async () => {
     response.write("first");
     finish = () => response.end("last");
   };
-  const request = http.request({ createConnection: sandbox(), ...messages }).end();
+  const request = http.request({ createConnection: sandbox(), ...messages }).end(ASK);
   const [response] = (await once(request, "response")) as [IncomingMessage];
   const [piece] = (await once(response, "data")) as [Buffer];
   expect(piece.toString()).toBe("first");
@@ -167,7 +192,7 @@ it("ends a request that nobody in the sandbox is waiting for any more", async ()
       response.on("close", resolve).write("first");
     };
   });
-  const request = http.request({ createConnection: sandbox(), ...messages }).end();
+  const request = http.request({ createConnection: sandbox(), ...messages }).end(ASK);
   request.on("error", () => undefined);
   await once(request, "response");
   request.destroy();
@@ -186,7 +211,7 @@ it.each([
   { method: "GET", path: "http://registry.example.com/" },
   { method: "POST", path: "http://api.anthropic.com/v1/messages" },
 ])("does not send $method $path anywhere", async (options) => {
-  expect((await send(sandbox(), options)).status).toBe(403);
+  expect((await send(sandbox(), options, "")).status).toBe(403);
   expect(asked).toEqual([]);
 });
 
@@ -202,7 +227,11 @@ it("says so when a host cannot be reached, and goes on serving", async () => {
   };
   const usual = proxy;
   try {
-    proxy = new EgressProxy({ credentials: { model: anthropicKey(KEY) }, outside: { lookup } });
+    proxy = new EgressProxy({
+      credentials: { model: anthropicKey(KEY) },
+      ledger,
+      outside: { lookup },
+    });
     const open = sandbox();
     expect((await tunnel(open, "registry.example.com:443")).status).toBe(502);
     expect((await send(open, messages)).status).toBe(502);
@@ -232,7 +261,7 @@ it("does not let connections that are not read hold up the others", async () => 
   const open = sandbox();
   const waiting = Array.from({ length: 20 }, async () => {
     const headers = { "x-size": "large" };
-    const request = http.request({ createConnection: open, ...messages, headers }).end();
+    const request = http.request({ createConnection: open, ...messages, headers }).end(ASK);
     await once(request, "response");
   });
   await Promise.all(waiting);
@@ -246,9 +275,10 @@ it("keeps a connection open while hundreds at once are broken off", async () => 
     finish = () => response.end("last");
   };
   const open = sandbox();
-  const request = http.request({ createConnection: open, ...messages }).end();
+  const request = http.request({ createConnection: open, ...messages }).end(ASK);
   const [response] = (await once(request, "response")) as [IncomingMessage];
-  for (let round = 0; round < 20; round++) {
+  // More than the thousand that Node allows by default.
+  for (let round = 0; round < 6; round++) {
     const closed = Array.from({ length: 400 }, async () => {
       const stream = open();
       setImmediate(() => stream.destroy());
@@ -271,6 +301,8 @@ it("refuses a network that is not what it seems", () => {
   }
   const others = [{ name: "other", host: "api.anthropic.com" }];
   expect(check({ injectedCredentials: others })).toThrow('no credential named "other"');
+  const unpaid = [{ name: "model", host: "api.anthropic.com" }];
+  expect(check({ injectedCredentials: unpaid })).toThrow("which attempt pays");
   const elsewhere = [{ name: "model", host: "registry.example.com" }];
   expect(check({ injectedCredentials: elsewhere })).toThrow("is for api.anthropic.com");
   expect(check({ allowedHosts: [MODEL.host] })).toThrow("cannot be an allowed host too");
@@ -347,4 +379,229 @@ it("passes on that a name cannot be looked up", async () => {
     lookup("example.com", { all: true }, resolve);
   });
   expect(await told).toBe(failed);
+});
+
+const USAGE = {
+  ...{ input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000 },
+  ...{ cache_creation: { ephemeral_5m_input_tokens: 60, ephemeral_1h_input_tokens: 40 } },
+  output_tokens: 1,
+};
+const event = (type: string, data: object) =>
+  `event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`;
+const START = event("message_start", { message: { usage: USAGE } });
+const DELTA = event("message_delta", { usage: { output_tokens: 50 } });
+const stream = (response: http.ServerResponse) =>
+  response.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+
+it("saves the most a request can cost before it goes out, and then what it did cost", async () => {
+  let before: unknown;
+  answer = (_, response) => {
+    before = structuredClone([...ledger.requests.values()]);
+    stream(response).end(START + DELTA + event("message_stop", {}));
+  };
+  await send(sandbox(), messages);
+  // At least the cost of all the output it may write, and of what the API adds to the prompt.
+  expect(before).toMatchObject([{ chargedTo, model: "claude-sonnet-5-6" }]);
+  expect(before).not.toHaveProperty("0.end");
+  const { max, ...ended } = await cost();
+  expect(max).toBeGreaterThan(1000 * 10 + 5000 * 4);
+  expect(max).toBeLessThan(2 * (1000 * 10 + 5000 * 4));
+  // 10 x $2, 60 x $2.50, 40 x $4, 1,000 x $0.10 and 50 x $10 for each million.
+  expect(ended).toEqual({
+    chargedTo,
+    microUsd: 20 + 150 + 160 + 100 + 500,
+    tokens: { input: 10, output: 50, cacheRead: 1000, cacheWrite: 100 },
+  });
+});
+
+it("counts an answer that does not stream", async () => {
+  answer = (_, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ type: "message", usage: USAGE }));
+  };
+  await send(sandbox(), messages);
+  expect((await cost()).microUsd).toBe(20 + 150 + 160 + 100 + 10);
+});
+
+it("counts a whole answer as it is, however slowly the sandbox reads it", async () => {
+  // Enough to fill every buffer on the way, so that the end waits after the connection has closed.
+  const words = event("content_block_delta", { text: "a".repeat(1000) }).repeat(300);
+  answer = (_, response) => {
+    stream(response).end(START + words + DELTA + event("message_stop", {}));
+  };
+  const request = http.request({ createConnection: sandbox(), ...messages });
+  request.end(ASK);
+  const [response] = (await once(request, "response")) as [IncomingMessage];
+  await new Promise((done) => setTimeout(done, 200));
+  expect(await text(response)).toContain("message_stop");
+  expect((await cost()).tokens?.output).toBe(50);
+});
+
+it("counts all the output that an answer could have had if it was cut off", async () => {
+  answer = (_, response) => {
+    stream(response).write(START);
+    setTimeout(() => response.destroy(), 50);
+  };
+  const request = http.request({ createConnection: sandbox(), ...messages }).end(ASK);
+  const [response] = (await once(request, "response")) as [IncomingMessage];
+  await expect(text(response)).rejects.toThrow();
+  const { max, tokens, microUsd } = await cost();
+  expect(tokens).toBeUndefined();
+  expect(microUsd).toBe(20 + 150 + 160 + 100 + 1000 * 10);
+  expect(microUsd).toBeLessThan(max);
+});
+
+it("counts the most when nothing says what an answer cost", async () => {
+  answer = (_, response) => {
+    stream(response).end(event("error", { error: { type: "api_error" } }));
+  };
+  await send(sandbox(), messages);
+  const { microUsd, max } = await cost();
+  expect(microUsd).toBe(max);
+});
+
+it("counts the most when the model may have been at work before an error", async () => {
+  answer = (_, response) => {
+    response.writeHead(500).end("{}");
+  };
+  expect((await send(sandbox(), messages)).status).toBe(500);
+  const { microUsd, max } = await cost();
+  expect(microUsd).toBe(max);
+});
+
+it.each([400, 429, 529])("counts nothing for a request that was turned away with %i", async (n) => {
+  answer = (_, response) => {
+    response.writeHead(n).end("{}");
+  };
+  expect((await send(sandbox(), messages)).status).toBe(n);
+  expect((await cost()).microUsd).toBe(0);
+});
+
+it("does not send a request that it could not save first", async () => {
+  vi.spyOn(ledger, "start").mockRejectedValue(new Error("no database"));
+  expect((await send(sandbox(), messages)).status).toBe(503);
+  expect(asked).toEqual([]);
+});
+
+it("refuses requests that nobody pays for, in a sandbox from before that was asked", async () => {
+  const unpaid = { name: MODEL.name, host: MODEL.host };
+  const open = sandbox(network({ injectedCredentials: [unpaid] }));
+  expect((await send(open, messages)).status).toBe(403);
+  expect(asked).toEqual([]);
+});
+
+it("tells the sandbox why it refuses a request, and sends and counts nothing", async () => {
+  const tools = [{ type: "web_search_20260318", name: "web_search" }];
+  const body = JSON.stringify({ ...(JSON.parse(ASK) as object), tools });
+  const refused = await send(sandbox(), messages, body);
+  expect(refused.status).toBe(400);
+  expect(refused.body).toContain("web_search_20260318");
+  expect(asked).toEqual([]);
+  expect(ledger.requests.size).toBe(0);
+});
+
+it("counts tokens without counting a cost, under the same rules", async () => {
+  const path = "/model/v1/messages/count_tokens";
+  const body = { model: "claude-sonnet-5-6", messages: [] };
+  expect((await send(sandbox(), { ...messages, path }, JSON.stringify(body))).status).toBe(200);
+  const remote = { ...body, mcp_servers: [{ type: "url", url: "https://example.com" }] };
+  expect((await send(sandbox(), { ...messages, path }, JSON.stringify(remote))).status).toBe(400);
+  expect(asked).toHaveLength(1);
+  expect(ledger.requests.size).toBe(0);
+});
+
+it("keeps back headers that could charge someone else, or hide the answer", async () => {
+  const headers = {
+    ...{ "anthropic-workspace-id": "other", "anthropic-user-profile-id": "other" },
+    ...{ "anthropic-beta": "effort-2025-11-24", "accept-encoding": "gzip" },
+  };
+  await send(sandbox(), { ...messages, headers });
+  const sent = asked[0]?.request.headers;
+  expect(sent).toMatchObject({
+    "anthropic-beta": "effort-2025-11-24",
+    "accept-encoding": "identity",
+  });
+  expect(JSON.stringify(sent)).not.toContain("other");
+});
+
+it("needs somewhere to keep the cost of a credential", () => {
+  expect(() => new EgressProxy({ credentials: { model: anthropicKey(KEY) } })).toThrow("a ledger");
+});
+
+it("says why a request is too large, after reading what the sandbox still sends", async () => {
+  const refused = await send(sandbox(), messages, "a".repeat(33_000_000));
+  expect(refused.status).toBe(400);
+  expect(refused.body).toContain("too large");
+  expect(ledger.requests.size).toBe(0);
+});
+
+it("does not let one sandbox use up the room for the requests of others", async () => {
+  const greedy = sandbox();
+  const open = Array.from({ length: 5 }, () => {
+    const request = http.request({ createConnection: greedy, ...messages });
+    const pieces = Readable.from(Array.from({ length: 31 }, () => "a".repeat(1_000_000)));
+    pieces.pipe(
+      request.on("error", () => undefined),
+      { end: false },
+    );
+    return request;
+  });
+  const answers = open.map(async (request) => {
+    const [response] = (await once(request, "response")) as [IncomingMessage];
+    return response.statusCode;
+  });
+  // Whichever request is one too many is told to try again later.
+  expect(await Promise.race(answers)).toBe(529);
+  expect((await send(sandbox(), messages)).status).toBe(200);
+  for (const request of open) request.destroy();
+  await Promise.allSettled(answers);
+});
+
+it("holds back large requests until the API has read those before them", async () => {
+  // It accepts connections, and never reads what is sent.
+  const stuck = createServer({ pauseOnConnect: true });
+  await once(stuck.listen(0, "127.0.0.1"), "listening");
+  const { port } = stuck.address() as AddressInfo;
+  const slow = new EgressProxy({
+    credentials: { model: anthropicKey(KEY) },
+    ...{ ledger, outside: { lookup: toOutside, port, ca: cert } },
+  });
+  const open = sandbox(network(), slow);
+  const large = ASK.replace("{", `{"stop_sequences":["${"a".repeat(25_000_000)}"],`);
+  const statuses: (number | undefined)[] = [];
+  const requests = [1, 2, 3].map(() => http.request({ createConnection: open, ...messages }));
+  for (const [index, request] of requests.entries()) {
+    request.on("error", () => undefined);
+    request.on("response", ({ statusCode }) => statuses.push(statusCode));
+    request.end(large);
+    await vi.waitFor(() => {
+      expect(ledger.requests.size + statuses.length).toBe(index + 1);
+    }, 5000);
+  }
+  expect(statuses).toEqual([529]);
+
+  // The room is free again once nobody waits for the first two.
+  for (const request of requests) request.destroy();
+  await vi.waitFor(() => {
+    expect([...ledger.requests.values()].filter(({ end }) => end)).toHaveLength(2);
+  }, 5000);
+  const last = http.request({ createConnection: open, ...messages });
+  last.on("error", () => undefined).end(large);
+  await vi.waitFor(() => {
+    expect(ledger.requests.size).toBe(3);
+  }, 5000);
+  last.destroy();
+  stuck.close();
+});
+
+it("gives up on a request that never arrives in full", async () => {
+  const impatient = new EgressProxy({
+    credentials: { model: anthropicKey(KEY) },
+    ...{ ledger, arrivalMs: 50 },
+  });
+  const request = http.request({ createConnection: sandbox(network(), impatient), ...messages });
+  request.write("{");
+  const [response] = (await once(request, "response")) as [IncomingMessage];
+  expect(response.statusCode).toBe(408);
+  request.destroy();
 });

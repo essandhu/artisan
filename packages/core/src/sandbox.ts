@@ -1,3 +1,5 @@
+import type { ChargedTo } from "./model-use.ts";
+
 /**
  * Where code runs. Everything that comes back from a sandbox is untrusted.
  *
@@ -66,6 +68,8 @@ export interface ImageRef {
 export interface CredentialRef {
   name: string;
   host: string;
+  /** Needed for one that costs money to use. */
+  chargedTo?: ChargedTo;
 }
 
 export interface Command {

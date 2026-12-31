@@ -20,7 +20,7 @@ Status: in progress.
 | Checks in a clean sandbox | Locked tests (stage 3) |
 | Live run and app preview; steer, pause, stop; comments on the preview | Choosing a design before the build (first after stage 1), replay timeline (stage 2) |
 | Limits per run and per month | Presence and repo map (stage 5) |
-| Control plane on localhost, one user | Sign-in, needed before anything is hosted |
+| Control plane on localhost, one user | Sign-in for people, and Workload Identity Federation for the Claude API ([decision 20](../decisions/0020-claude-api-sign-in.md)). Both are needed before anything is hosted |
 
 ## Planned layout
 
@@ -97,13 +97,14 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Give agents and checks separate network settings. A check runs code that an agent wrote and has no attempt to count spend against, so its sandbox gets no model key.
   - Done when: a test finds no key in the sandbox's environment, files or processes, an unlisted host is refused, and a direct IP address is refused.
 
-- [ ] **9b. Count model use.** Measure each attempt's model use in the proxy, because a cost reported from inside the sandbox can be false. The approach was agreed with 9a.
+- [x] **9b. Count model use.** Measure each attempt's model use in the proxy, because a cost reported from inside the sandbox can be false. The approach was agreed with 9a ([decision 19](../decisions/0019-model-use.md)).
   - Needs: 9a
   - Before a request goes out, save the most it could cost under its attempt. Replace that with the real cost when the answer ends. If the harness crashes or the answer is cut off, the highest possible cost stays.
   - Refuse requests that make the model's own servers fetch an address, because that gets around the list of hosts: web search, web fetch, hosted code execution, remote MCP servers, and images or files given as an address. Refuse models with no known price, and options that change the price.
   - Done when: an attempt's model use is counted even when the sandbox reports none, a harness that is killed during a request counts too much rather than too little, each kind of request above is refused, and the real API has been tried as below.
-  - At the end, send a few very short requests to Claude Haiku 5.5 through the proxy, by hand and not in the automated tests. Check that the real API accepts them, and that the measured use matches the tokens it reports.
+  - At the end, send a few very short requests to Claude Haiku 5.5 through the proxy, by hand and not in the automated tests, with `pnpm try:model`. Check that the real API accepts them, and that the measured use matches the tokens it reports.
   - Spends tokens: less than a cent, agreed. The user sets the API key on the machine that runs it. Say so before the run.
+  - Tried on December 31, 2026, on Windows with Node 25.6.1: all nine requests did what they should, and the measured use matched the API's. It cost $0.0043.
 
 - [x] **10. Sample app, in its own repo.** Build a small React app with a fast test suite, one planted bug, and issues for a few features, some overlapping on purpose.
   - Needs: nothing
@@ -113,6 +114,10 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 9b, 10
   - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, an attempt that reaches its limit stops even if it reports no spend, a transcript from another run is refused, and the problems with the preview listed below are fixed, each with a test.
   - Also record `file.changed`, which nothing does yet.
+  - Set `CLAUDE_CODE_MAX_OUTPUT_TOKENS` lower. The SDK asks for up to 128,000 tokens of output, which could cost $1.41 with Sonnet. That is more than a run's usual limit, so one request that is cut off would end the run ([decision 19](../decisions/0019-model-use.md)).
+  - Before any sandbox gets a key, limit what one request can use up. A request that is broken off counts as the most it could cost, which can be $23.23, more than the usual limit for a month. Allow only the models that the attempt was given, refuse requests once its limit is used up, and agree how to lower the highest cost of ordinary requests, which is often several times the real one ([decision 19](../decisions/0019-model-use.md)).
+  - Give the control plane an `EgressProxy` with the real key and `modelLedger`. Nothing outside the tests makes one yet.
+  - Let the proxy use a sign-in with the `ant` CLI, and renew its short-lived token during a run. An API key stays possible. Use a separate Claude workspace with its own spending limit ([decision 20](../decisions/0020-claude-api-sign-in.md)).
   - End each of the agent's messages with a new line, and report an action only after all of the text before it ([decision 15](../decisions/0015-agent-text.md)).
   - Fix these as part of this task, before the preview shows a real agent's app ([decision 18](../decisions/0018-app-preview.md), "Limits"). They came up in task 14, and fake agents do not trigger them:
     - The app's page can take the keyboard focus from the web app for a few seconds after a click in it. Words meant for the agent can then land in the page.

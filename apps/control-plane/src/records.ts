@@ -59,12 +59,15 @@ const recorder =
 
 export const dollars = (microUsd: number): string => `$${(microUsd / 1_000_000).toFixed(2)}`;
 
+/** Also counts requests to a model that never ended, because they may have cost that much. */
+const usedMicroUsd = (run: Money): number => run.spentMicroUsd + run.heldMicroUsd;
+
 /** Says why no more work may start, if so. Without a month, money is not needed. */
 function whyLimited(run: RunBudget, month?: Money): Pause | undefined {
   if (month && moneyLeft(run) < LEAST_ATTEMPT_MICRO_USD) {
     return {
       reason: "run_limit",
-      explanation: `The run has spent ${dollars(run.spentMicroUsd)} of its ${dollars(run.limitMicroUsd)} limit, so nothing more can start. Raise the limit to continue.`,
+      explanation: `The run has spent ${dollars(usedMicroUsd(run))} of its ${dollars(run.limitMicroUsd)} limit, so nothing more can start. Raise the limit to continue.`,
     };
   }
   if (month && moneyLeft(month) < LEAST_ATTEMPT_MICRO_USD) {
@@ -112,7 +115,11 @@ async function pause(
     run.id,
   )({
     type: "run.paused",
-    payload: { reason, explanation: plainText(explanation, 5000), resumeTo },
+    payload: {
+      ...{ reason, explanation: plainText(explanation, 5000), resumeTo },
+      // By now every attempt has ended, so nothing is only reserved.
+      usedMicroUsd: usedMicroUsd(await readRunBudget(tx, run.id)),
+    },
   });
 }
 
@@ -130,7 +137,10 @@ async function settleRequest(tx: Transaction, run: RunView) {
     )({
       type: "run.paused",
       actor,
-      payload: { reason: "requested", explanation: "Paused on request.", resumeTo: status },
+      payload: {
+        ...{ reason: "requested", explanation: "Paused on request.", resumeTo: status },
+        usedMicroUsd: usedMicroUsd(await readRunBudget(tx, run.id)),
+      },
     });
   }
 }
@@ -319,7 +329,8 @@ export async function recordProgress(
       }
     }
   }
-  if (spent > 0) await warnAboutSpend(tx, runId);
+  // Not only after a report of its spending, because the agent may leave that out.
+  if (seen.length > 0) await warnAboutSpend(tx, runId);
   return { requested: run.requested, waitingMessages, overBudget: spent >= attempt.microUsd };
 }
 
@@ -372,6 +383,8 @@ export async function finishBuild(
   workedMs: number,
   sandbox?: EndedSandbox,
 ): Promise<{ carryOn: boolean }> {
+  // The agent's last requests may have ended since anyone looked.
+  await warnAboutSpend(tx, runId);
   const record = recorder(tx, runId);
   const { outcome, transcript, commit } = end;
   await record({
@@ -598,9 +611,10 @@ export async function recordLeft(
     if (!had.includes(messageId)) continue;
     await record({ type: "steer.delivered", attemptId, payload: { messageId } });
   }
-  if (!usage) return;
-  const { totalMicroUsd, tokens } = usage;
-  await record({ type: "spend.recorded", attemptId, payload: { totalMicroUsd, tokens } });
+  if (usage) {
+    const { totalMicroUsd, tokens } = usage;
+    await record({ type: "spend.recorded", attemptId, payload: { totalMicroUsd, tokens } });
+  }
   await warnAboutSpend(tx, runId);
 }
 
@@ -651,6 +665,7 @@ export async function closeUnfinishedWork(
   const record = recorder(tx, runId);
   const { attempts, checks, sandboxes } = await readUnfinishedWork(tx, runId);
   const message = plainText(unexpected ?? "The work was ended early.", 2000);
+  if (attempts.length > 0) await warnAboutSpend(tx, runId);
   for (const { id, taskId } of attempts) {
     const { commit, transcript, workedMs } = kept.find(({ attemptId }) => attemptId === id) ?? {
       workedMs: 0,
