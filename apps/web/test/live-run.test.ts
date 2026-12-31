@@ -461,6 +461,12 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     expect(await problems()).toBe("");
   });
 
+  test("leaves the monthly limit alone in a database that was named", async () => {
+    await offerRun(1);
+    const { rows } = await database.pool.query("select set_by from month_limit");
+    expect(rows).toEqual([{ set_by: "default" }]);
+  });
+
   it("keeps what is typed while a message is being sent", async ({ page }) => {
     await page.goto(await offerRun(1));
     await button(page, "Approve and start").click();

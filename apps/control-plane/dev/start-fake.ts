@@ -18,7 +18,7 @@ const { values } = parseArgs({
     web: { type: "string", default: "http://localhost:3000" },
     port: { type: "string", default: process.env["ARTISAN_API_PORT"] || String(DEFAULT_API_PORT) },
     speed: { type: "string", default: "1" },
-    /** An existing database to use, in place of the one for fake runs. */
+    /** An existing database to use, in place of the one for fake runs. Its monthly limit applies. */
     database: { type: "string" },
   },
 });
@@ -51,8 +51,10 @@ const plane = await startControlPlane({
     network: { allowedHosts: [], injectedCredentials: [] },
   },
 });
-// The money is made up, so it must not run out. The key makes this happen only once.
-await plane.changeMonthLimit("fake-runs", { userId, microUsd: 1_000_000_000_000 });
+if (values.database === undefined) {
+  // Only made-up money is spent there, so it must not run out. The key makes this happen only once.
+  await plane.changeMonthLimit("fake-runs", { userId, microUsd: 1_000_000_000_000 });
+}
 const api = await startApi({ plane, userId, port: Number(values.port), origins: [values.web] });
 
 await offerRun();

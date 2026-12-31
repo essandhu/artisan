@@ -36,6 +36,15 @@ it("lets limits go back to what they were before", () => {
   expect(new Set(used).size).toBe(3);
 });
 
+it("lets limits go back even when the page has not heard of the change", () => {
+  const keys = new CommandKeys();
+  const events = log("run.created");
+  const [first, , third] = [2, 3, 2].map((amount) => keyOf(keys, limitsOf(amount), events));
+  expect(third).not.toBe(first);
+  // Trying the last one again is still a repeat.
+  expect(keyOf(keys, limitsOf(2), events)).toBe(third);
+});
+
 it("takes resuming twice as one command, even when it also changed the limits", () => {
   const keys = new CommandKeys();
   const paused = log("run.created", "run.paused");

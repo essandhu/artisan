@@ -15,7 +15,11 @@ export type Ask = RunCommand extends infer C
  * click or after a lost answer, so that it takes effect once. Later, the same command is a new one.
  */
 export class CommandKeys {
-  readonly #keys = new Map<string, string>();
+  /**
+   * Only the last command of each type. An older one is not a repeat: setting $2, $3 and then $2
+   * again must end at $2, even if the page has heard of none of it yet.
+   */
+  readonly #last = new Map<Ask["type"], { id: string; key: string }>();
 
   addTo(ask: Ask, events: RunEvent[]): RunCommand {
     // A message has an id of its own, because the same words can be meant twice.
@@ -26,8 +30,9 @@ export class CommandKeys {
         type.startsWith("run.") && (type !== "run.limits_changed" || ask.type === "change_limits"),
     );
     const id = `${String(moved?.seq)} ${JSON.stringify(ask)}`;
-    const key = this.#keys.get(id) ?? newKey();
-    this.#keys.set(id, key);
+    const last = this.#last.get(ask.type);
+    const key = last?.id === id ? last.key : newKey();
+    this.#last.set(ask.type, { id, key });
     return { ...ask, key };
   }
 }
