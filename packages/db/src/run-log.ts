@@ -1,6 +1,8 @@
 import {
   applyRunEvent,
+  hasSecret,
   newRunEventSchema,
+  removeSecretsFromJson,
   runEventSchema,
   type ActiveStatus,
   type NewRunEvent,
@@ -22,6 +24,22 @@ export class UnfinishedWorkError extends Error {
   override readonly name = "UnfinishedWorkError";
 }
 
+/** Changing an id would break what refers to it, so one that looks like a secret is refused. */
+export class SecretInIdError extends Error {
+  override readonly name = "SecretInIdError";
+}
+
+/** Throws if an id, or an id in one of these objects, looks like a secret. */
+export function refuseSecretIds(value: unknown, name = "id"): void {
+  if (typeof value === "string" && /^id$|Id$/.test(name) && hasSecret(value)) {
+    throw new SecretInIdError(`The ${name} looks like a secret, so it was refused`);
+  }
+  if (typeof value !== "object" || value === null) return;
+  for (const [key, item] of Object.entries(value)) {
+    refuseSecretIds(item, Array.isArray(value) ? name : key);
+  }
+}
+
 /**
  * Records an event and every change that follows from it. This is the only way to change a run.
  *
@@ -29,13 +47,16 @@ export class UnfinishedWorkError extends Error {
  * workflow, use `joinTransaction` in DBOS's data source: an event written in an ordinary DBOS step
  * can be recorded twice after a crash.
  *
+ * Known kinds of secret are removed from its text first, because an event can never be changed.
+ *
  * If this throws, it has undone its own writes, so the caller may catch the error and carry on.
  */
 export async function recordRunEvent(
   transaction: Transaction,
   input: NewRunEvent,
 ): Promise<RunEvent> {
-  const event = newRunEventSchema.parse(input);
+  refuseSecretIds(input);
+  const event = newRunEventSchema.parse(removeSecretsFromJson(input));
 
   return transaction.takeTurn(async (client) => {
     await client.query("savepoint record_run_event");
@@ -89,13 +110,16 @@ async function writeEvent(client: ClientBase, event: NewRunEvent): Promise<RunEv
 
 /**
  * Saves a brief's content as the run's next version and returns that version. Record
- * `run.brief_ready` or `brief.edited` with it in the same transaction.
+ * `run.brief_ready` or `brief.edited` with it in the same transaction. Known kinds of secret are
+ * removed from it first, because a version can never be changed.
  */
 export async function saveBrief(
   transaction: Transaction,
   runId: string,
   content: Record<string, unknown>,
 ): Promise<number> {
+  // Turned into JSON first, as it will be stored, so that no text is hidden in a date or a class.
+  const cleaned = removeSecretsFromJson(JSON.parse(JSON.stringify(content)));
   return transaction.takeTurn(async (client) => {
     // The lock makes two editors take turns, so the second one's edit is refused as stale.
     await lockRun(client, runId);
@@ -103,7 +127,7 @@ export async function saveBrief(
       `insert into brief (run_id, version, content)
        select $1, coalesce(max(version), 0) + 1, $2 from brief where run_id = $1
        returning version`,
-      [runId, content],
+      [runId, cleaned],
     );
     return only(rows).version;
   });

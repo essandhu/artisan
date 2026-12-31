@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import {
   agentEventSchema,
+  removeSecretsFromJson,
   SandboxError,
   type AgentEvent,
   type AgentRef,
@@ -97,6 +98,8 @@ const MAX_BATCH = 100;
 const GATHER_MS = 50;
 const MAX_GATHER_MS = 500;
 const MAX_LOG_BYTES = 100_000;
+/** Kept before that until it is saved, so that a secret at the cut is seen whole. */
+const LOG_MARGIN_BYTES = 32_000;
 /** How much of a failed check's output the agent is given. */
 const MAX_SHOWN_BYTES = 20_000;
 /** A sandbox outlives its work by this much, so that the work can still be saved. */
@@ -108,7 +111,8 @@ const agentKey = (runId: string, attemptId: string) => `${runId}/${attemptId}`;
  * Every call that leaves the control plane. Each is the body of one DBOS step, so after a crash it
  * may run again: calls with an effect carry an idempotency key, and none of them writes events.
  *
- * DBOS keeps what a step returns, so nothing here returns more of an agent's text than needed.
+ * DBOS keeps what a step returns, so nothing here returns more of an agent's text than needed, and
+ * what it does return has had secrets removed.
  */
 export class Outside {
   readonly #options: OutsideOptions;
@@ -372,7 +376,7 @@ export class Outside {
     const key = `${runId}/${check.checkId}`;
     const open = this.#checks.get(key) ?? {
       reader: new Reader<OutputChunk>(this.#options.sandboxes.output(command, 0)),
-      log: new Tail(MAX_LOG_BYTES),
+      log: new Tail(MAX_LOG_BYTES + LOG_MARGIN_BYTES),
     };
     this.#checks.set(key, open);
     let progress: CheckProgress | undefined;
@@ -403,6 +407,7 @@ export class Outside {
         id: logId(check.checkId),
         mediaType: "text/plain",
         content: log.bytes(),
+        keepLast: MAX_LOG_BYTES,
       });
     let checkedAt = begunAt;
     for (;;) {
@@ -449,7 +454,8 @@ class AgentStream {
     const item = await this.reader.next(ms);
     if (!item) return undefined;
     if (item.done) throw new Error("The agent's events ended before it finished");
-    const event = agentEventSchema.parse(item.value);
+    // Here, because DBOS keeps what is read from an agent before any of it becomes a run event.
+    const event = agentEventSchema.parse(removeSecretsFromJson(item.value));
     if (event.seq !== this.seq + 1) throw new Error("The agent's events are out of order");
     this.seq = event.seq;
     return event;

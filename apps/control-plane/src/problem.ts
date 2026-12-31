@@ -1,4 +1,4 @@
-import { SandboxError, type PauseReason } from "@artisan/core";
+import { removeSecrets, SandboxError, type PauseReason } from "@artisan/core";
 
 /**
  * Something outside the control plane that did not work, as plain data. DBOS stores what a step
@@ -43,6 +43,9 @@ export function toProblem(error: unknown): Problem {
   return { reason: "internal_error", message };
 }
 
-/** Makes any string fit an event: not empty, not too long, and only what Postgres can store. */
+/**
+ * Makes any string fit an event: not empty, not too long, and only what Postgres can store. Secrets
+ * go before it is cut short, because half of one could not be recognised.
+ */
 export const plainText = (value: string, maxLength: number): string =>
-  value.replaceAll("\0", "").slice(0, maxLength).toWellFormed() || "(no details)";
+  removeSecrets(value.replaceAll("\0", "")).slice(0, maxLength).toWellFormed() || "(no details)";

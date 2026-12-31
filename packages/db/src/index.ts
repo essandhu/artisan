@@ -3,7 +3,9 @@ export { migrate } from "./migrate.ts";
 export {
   readRunEvents,
   recordRunEvent,
+  refuseSecretIds,
   saveBrief,
+  SecretInIdError,
   StaleBriefError,
   UnfinishedWorkError,
 } from "./run-log.ts";

@@ -4,7 +4,7 @@
 - `apps/web` is a Next.js app. The live view gets a run through `RunSource`, which gives the events so far and takes commands. A player for recordings is the first source, and the API will be the second.
 - What the screen shows is worked out from the run's events in one function, `buildRunView`, with the state taken from `applyRunEvent`.
 - The player does what a person asks by adding events that the real log would accept. It ends the agent before it records a pause or stop, as the workflow does.
-- The agent's own words are optional, because they are not run events.
+- The agent's own words are optional, because they are not run events. Live runs get them from task 7b.
 - Spending is shown behind a button, and comes forward only when a limit stops the run.
 - Styles are plain CSS modules with a few small components, dark by default. There is no component library.
 - One test file builds the app, starts it and uses it in Chromium, by mouse and by keyboard. It is part of `pnpm check`, and also looks for accessibility problems with axe.
