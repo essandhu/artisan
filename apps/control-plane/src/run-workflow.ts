@@ -49,6 +49,8 @@ export class RunWorkflow {
   readonly #outside: Outside;
   readonly #transact: Transact;
   readonly #options: WorkflowOptions;
+  /** The end of the last close of each run, so that the next can wait for it. */
+  readonly #closing = new Map<string, Promise<void>>();
 
   constructor(outside: Outside, transact: Transact, options: WorkflowOptions) {
     this.#outside = outside;
@@ -72,8 +74,25 @@ export class RunWorkflow {
   /**
    * Ends whatever the log says is unfinished, keeping what it can, then pauses or stops the run.
    * This works from the log alone, because the workflow that began the work may not exist any more.
+   *
+   * A pause, a stop and a recovery may all close one run. They take turns, because one could
+   * otherwise destroy a sandbox while another is still saving the work in it.
    */
   async close(runId: string, stretch: number, unexpected?: string): Promise<void> {
+    const before = this.#closing.get(runId);
+    const closing = (before ?? Promise.resolve()).then(() =>
+      this.#close(runId, stretch, unexpected),
+    );
+    const ended = closing.catch(() => undefined);
+    this.#closing.set(runId, ended);
+    try {
+      await closing;
+    } finally {
+      if (this.#closing.get(runId) === ended) this.#closing.delete(runId);
+    }
+  }
+
+  async #close(runId: string, stretch: number, unexpected?: string): Promise<void> {
     const work = await this.#transact("find-unfinished", (tx) =>
       readWorkToClose(tx, runId, stretch, unexpected !== undefined),
     );
@@ -94,10 +113,12 @@ export class RunWorkflow {
       const saved = await this.#retry("save-code", () =>
         this.#outside.saveCode(runId, { attemptId, branch }, sandbox),
       );
+      // A transcript whose edits were lost would tell the next agent that they are done.
+      if (!saved.ok) continue;
       kept.push({
         attemptId,
         ...(transcript && { transcript }),
-        ...(saved.ok && saved.value !== null && { commit: saved.value }),
+        ...(saved.value !== null && { commit: saved.value }),
       });
     }
     for (const sandbox of work.sandboxes) await this.#destroy(sandbox);
@@ -185,8 +206,11 @@ export class RunWorkflow {
       this.#outside.saveCode(runId, attempt, sandbox),
     );
     if (saved.ok) return { ...end, ...(saved.value !== null && { commit: saved.value }) };
-    // Why the agent failed says more than what followed from it.
-    if (end.outcome === "failed") return end;
+    // Why the agent failed says more than what followed from it. Its transcript is dropped, because
+    // it would tell the next agent that the lost edits are done.
+    if (end.outcome === "failed") {
+      return { outcome: "failed", failure: end.failure, pause: end.pause };
+    }
     const { reason, message } = saved.problem;
     return failed({ reason, message: `The agent's work could not be saved. ${message}` });
   }

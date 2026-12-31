@@ -51,6 +51,8 @@ interface Script {
   check?: FakeProgram;
   /** Whether each attempt changes the code, in order. They all do by default. */
   changes?: boolean[];
+  /** Whether the work of its first attempt can never be saved. */
+  losesFirstSave?: boolean;
   /** Limits its agents obey in place of the ones they are given, as a misbehaving one might. */
   obeys?: AgentWork["limits"];
   /** Runs while code is loaded into each of its sandboxes. */
@@ -93,6 +95,9 @@ export class World implements AgentRunner {
       await this.sandboxes.readFile(sandbox, "commit", 1000);
       const [runId = "", attempt = ""] = idempotencyKey.split("/");
       const index = Number(attempt.replace("attempt-", "")) - 1;
+      if (index === 0 && this.#scripts.get(runId)?.losesFirstSave) {
+        throw new Error("The code store is down");
+      }
       if (this.#scripts.get(runId)?.changes?.[index] === false) return null;
       return createHash("sha1").update(idempotencyKey).digest("hex");
     },

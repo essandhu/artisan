@@ -547,13 +547,16 @@ export async function readWorkToClose(
   return readUnfinishedWork(tx, runId);
 }
 
-/** Records what an agent spent while no workflow was following it. */
+/** Records what an agent spent while no workflow was following it, unless its attempt has ended. */
 export async function recordLeftSpend(
   tx: Transaction,
   runId: string,
   attemptId: string,
   { totalMicroUsd, tokens }: Pick<NonNullable<LeftByAgent["usage"]>, "totalMicroUsd" | "tokens">,
 ): Promise<void> {
+  await lockRun(tx, runId);
+  const { attempts } = await readUnfinishedWork(tx, runId);
+  if (!attempts.some(({ id }) => id === attemptId)) return;
   await recorder(
     tx,
     runId,
@@ -561,13 +564,20 @@ export async function recordLeftSpend(
   await warnAboutSpend(tx, runId);
 }
 
-/** Records a sandbox that was found, and destroyed, only after the server had died creating it. */
+/**
+ * Records a sandbox that was found, and destroyed, only after the server had died creating it. Does
+ * nothing if another recovery already recorded it.
+ */
 export async function recordFoundSandbox(
   tx: Transaction,
   runId: string,
   sandbox: SandboxRef,
   use: SandboxUse,
 ): Promise<void> {
+  await lockRun(tx, runId);
+  const { attempts, checks } = await readUnfinishedWork(tx, runId);
+  const work = (use.purpose === "agent" ? attempts : checks).find(({ id }) => id === use.workId);
+  if (!work || work.sandbox) return;
   await recordSandbox(tx, runId, sandbox, use);
   await recorder(
     tx,

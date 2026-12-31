@@ -22,10 +22,15 @@ const script = fileURLToPath(new URL("server.ts", import.meta.url));
 let server: ChildProcess | undefined;
 const start = (
   world: World,
-  options: { version?: string; approve?: string; beforeReply?: (name: string) => void } = {},
+  options: {
+    version?: string;
+    approve?: string;
+    pause?: string;
+    beforeReply?: (name: string) => void;
+  } = {},
 ) => {
-  const { version = "v1", approve = "", beforeReply } = options;
-  server = spawn(process.execPath, [script, database.url, version, approve], {
+  const { version = "v1", approve = "", pause = "", beforeReply } = options;
+  server = spawn(process.execPath, [script, database.url, version, approve, pause], {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
     serialization: "advanced",
   });
@@ -266,4 +271,79 @@ it("counts and keeps the work of an agent that the server died while starting", 
   const [ended] = await runs.find("just-started", "attempt.finished");
   expect(ended?.payload.commit).toBeDefined();
   expect(world.workOf("just-started")).toHaveLength(1);
+}, 60_000);
+
+it("does not keep the transcript of an attempt whose edits recovery could not save", async () => {
+  const world = new World();
+  const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
+  world.script("unsaved", {
+    attempts: [
+      agent(usage(1000), [3_600_000, { type: "finished", outcome: "completed", transcript }]),
+    ],
+    speed: "normal",
+    losesFirstSave: true,
+  });
+  await draft("unsaved");
+  start(world, { approve: "unsaved" });
+  await runs.untilEvent("unsaved", "spend.recorded");
+  await kill();
+
+  start(world, { version: "v2" });
+  await runs.whyPaused("unsaved");
+  const [ended] = await runs.find("unsaved", "attempt.finished");
+  expect(ended?.payload.commit).toBeUndefined();
+  expect(ended?.payload.transcript).toBeUndefined();
+}, 60_000);
+
+it("recovers a run once, even if the server restarts during its recovery", async () => {
+  const world = new World();
+  world.script("twice", { attempts: [agent(finished())] });
+  await draft("twice");
+  const dieAt = (options: Parameters<typeof start>[1]) => {
+    const dying = start(world, {
+      ...options,
+      beforeReply: (call) => {
+        if (call === "create") dying.kill("SIGKILL");
+      },
+    });
+    return once(dying, "exit");
+  };
+  await dieAt({ approve: "twice" });
+  await dieAt({ version: "v2" });
+
+  start(world, { version: "v2" });
+  await runs.whyPaused("twice");
+  // Anything that is still recovering it would show up by now.
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  const types = await runs.types("twice");
+  for (const type of ["sandbox.created", "sandbox.ended", "attempt.finished", "run.paused"]) {
+    expect(types.filter((each) => each === type)).toHaveLength(1);
+  }
+}, 60_000);
+
+it("saves the work once when a person pauses a run that is being recovered", async () => {
+  const world = new World();
+  world.script("paused-too", {
+    attempts: [agent(usage(1000), [3_600_000, finished()])],
+    speed: "normal",
+  });
+  await draft("paused-too");
+  start(world, { approve: "paused-too" });
+  await runs.untilEvent("paused-too", "spend.recorded");
+  await kill();
+
+  let saves = 0;
+  start(world, {
+    version: "v2",
+    pause: "paused-too",
+    beforeReply: (call) => {
+      if (call === "save") saves++;
+    },
+  });
+  await runs.whyPaused("paused-too");
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+  expect(saves).toBe(1);
+  const ended = await runs.find("paused-too", "attempt.finished");
+  expect(ended).toHaveLength(1);
+  expect(ended[0]?.payload.commit).toBeDefined();
 }, 60_000);

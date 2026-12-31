@@ -543,6 +543,23 @@ describe("a run pauses and says why", () => {
     expect((await readRunBudget(database.pool, "bad-after-spend")).spentMicroUsd).toBe(70_000);
   });
 
+  it("starts fresh after the edits that a transcript describes were lost", async () => {
+    const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
+    const failure = { code: "model_unavailable", message: "Overloaded" } as const;
+    world.script("edits-lost", {
+      attempts: [agent({ type: "finished", outcome: "failed", failure, transcript }), works()],
+      losesFirstSave: true,
+    });
+    await runs.begin("edits-lost");
+    await runs.whyPaused("edits-lost");
+    await runs.resume("edits-lost");
+    await runs.untilPassed("edits-lost");
+    expect(world.workOf("edits-lost").map((work) => work.resumeFrom)).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
   it("starts fresh after a transcript could not be resumed", async () => {
     const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
     const failure = { code: "resume_failed", message: "Too old" } as const;

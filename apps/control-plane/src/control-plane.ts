@@ -296,7 +296,16 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
         .map(({ input }) => (input?.[1] as { runId?: string } | undefined)?.runId),
     );
 
+    // DBOS continues a recovery or a settling that was cut off, so a second one is not needed.
+    const willClose = new Set(
+      unfinished
+        .filter(({ workflowName }) => workflowName === "recover" || workflowName === "settle")
+        .filter(isCurrent)
+        .map(({ input }) => workerId({ id: String(input?.[0]), stretch: Number(input?.[1]) })),
+    );
+
     for (const active of await readActiveRuns(pool)) {
+      if (willClose.has(workerId(active))) continue;
       const worker = await DBOS.getWorkflowStatus(workerId(active));
       if (worker ? isCurrent(worker) && isUnfinished(worker.status) : willStart.has(active.id))
         continue;
