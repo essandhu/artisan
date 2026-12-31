@@ -35,7 +35,7 @@ export function Popover(props: {
       document.removeEventListener("pointerdown", closeOutside);
       document.removeEventListener("focusin", closeOutside);
       // The panel took the focus with it, unless something else already has it.
-      if (document.activeElement === document.body) openedBy?.focus();
+      if (document.activeElement === document.body) openedBy?.focus({ preventScroll: true });
     };
   }, [isOpen]);
 

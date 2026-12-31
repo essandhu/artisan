@@ -177,6 +177,48 @@ describe.concurrent("a recorded run", { timeout: 60_000 }, () => {
     await page.locator("h1:focus", { hasText: "Writing the brief" }).waitFor();
   });
 
+  it("closes a panel without losing the click or moving the page", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 500 });
+    await open(page, "succeeds", 40);
+    await headline(page, "Pull request #12 is open");
+    await button(page, "Usage").click();
+    await page.mouse.wheel(0, 300);
+    await page.waitForFunction(() => scrollY >= 200);
+    const entry = page.getByRole("button", { name: /^Brief writer/ });
+    // A plain mouse click, because Playwright's own would scroll and try again.
+    const box = await entry.boundingBox();
+    if (!box) throw new Error("The entry is not on the page");
+    const before = await page.evaluate(() => scrollY);
+    await page.mouse.click(box.x + 20, box.y + 10);
+    expect(await page.evaluate(() => scrollY)).toBe(before);
+    expect(await entry.getAttribute("aria-expanded")).toBe("true");
+    expect(await page.getByRole("dialog").count()).toBe(0);
+  });
+
+  it("moves the focus to the headline when the run removes a control", async ({ page }) => {
+    await open(page, "succeeds", 10);
+    await button(page, "Pause").focus();
+    // The run waits for approval so briefly here that only the focus is sure to be seen.
+    await page.locator("h1:focus").waitFor();
+
+    await headline(page, "Checking the work");
+    await page.getByRole("textbox").focus();
+    await headline(page, "Pull request #12 is open");
+    await page.locator("h1:focus").waitFor();
+  });
+
+  it("keeps the focus in a panel when the run removes a form from it", async ({ page }) => {
+    await open(page, "succeeds", 10);
+    await headline(page, "Checking the work");
+    await button(page, "Usage").click();
+    await button(page, "Change limits").click();
+    await headline(page, "Pull request #12 is open");
+    await page.locator("[role=dialog]:focus").waitFor();
+    await page.keyboard.press("Escape");
+    expect(await page.getByRole("dialog").count()).toBe(0);
+    expect(await focusedText(page)).toBe("Usage");
+  });
+
   it("follows a run without starting over at each change", async ({ page }) => {
     // Playing sets one timer, so a new one would mean that the page subscribed again.
     await page.addInitScript(() => {

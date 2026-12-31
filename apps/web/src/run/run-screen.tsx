@@ -15,6 +15,7 @@ import { buttonClass } from "../ui/button.ts";
 import { Icon } from "../ui/icon.tsx";
 import { Popover } from "../ui/popover.tsx";
 import { Tabs } from "../ui/tabs.tsx";
+import { useKeptFocus } from "../ui/use-kept-focus.ts";
 import { ThemeButton } from "../ui/theme-button.tsx";
 import { newKey } from "./new-key.ts";
 import { Activity } from "./activity.tsx";
@@ -52,6 +53,7 @@ export function RunScreen(props: {
   useEffect(() => {
     if (takesFocus) heading.current?.focus();
   }, [takesFocus]);
+  useKeptFocus(heading);
 
   const send: Send = async (command) => {
     try {
@@ -67,10 +69,9 @@ export function RunScreen(props: {
       return false;
     }
   };
-  /** For a button that disappears once it has worked, so that keyboard focus is not lost. */
-  const sendAndLeave = async (...commands: RunCommand[]) => {
+  /** Sends each command only if the one before it was accepted. */
+  const sendAll = async (...commands: RunCommand[]) => {
     for (const command of commands) if (!(await send(command))) return;
-    heading.current?.focus();
   };
 
   const { status, requested, pullRequest } = view;
@@ -113,7 +114,7 @@ export function RunScreen(props: {
                 type="button"
                 className={buttonClass("outline")}
                 onClick={() => {
-                  void sendAndLeave({ type: "pause", key: newKey() });
+                  void send({ type: "pause", key: newKey() });
                 }}
               >
                 <Icon name="pause" />
@@ -143,7 +144,7 @@ export function RunScreen(props: {
                         className={buttonClass("danger")}
                         onClick={() => {
                           close();
-                          void sendAndLeave({ type: "stop", key: newKey() });
+                          void send({ type: "stop", key: newKey() });
                         }}
                       >
                         Stop run
@@ -174,7 +175,7 @@ export function RunScreen(props: {
 
         {/* A new pause gets a new form, with limits worked out for it. */}
         {ask && (
-          <PauseAskPanel key={view.segments.at(-1)?.id} ask={ask} view={view} send={sendAndLeave} />
+          <PauseAskPanel key={view.segments.at(-1)?.id} ask={ask} view={view} send={sendAll} />
         )}
         <Chart view={view} />
         <div className={styles.columns}>
