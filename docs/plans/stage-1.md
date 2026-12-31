@@ -97,13 +97,14 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Give agents and checks separate network settings. A check runs code that an agent wrote and has no attempt to count spend against, so its sandbox gets no model key.
   - Done when: a test finds no key in the sandbox's environment, files or processes, an unlisted host is refused, and a direct IP address is refused.
 
-- [ ] **9b. Count model use.** Measure each attempt's model use in the proxy, because a cost reported from inside the sandbox can be false. The approach was agreed with 9a ([decision 19](../decisions/0019-model-use.md)).
+- [x] **9b. Count model use.** Measure each attempt's model use in the proxy, because a cost reported from inside the sandbox can be false. The approach was agreed with 9a ([decision 19](../decisions/0019-model-use.md)).
   - Needs: 9a
   - Before a request goes out, save the most it could cost under its attempt. Replace that with the real cost when the answer ends. If the harness crashes or the answer is cut off, the highest possible cost stays.
   - Refuse requests that make the model's own servers fetch an address, because that gets around the list of hosts: web search, web fetch, hosted code execution, remote MCP servers, and images or files given as an address. Refuse models with no known price, and options that change the price.
   - Done when: an attempt's model use is counted even when the sandbox reports none, a harness that is killed during a request counts too much rather than too little, each kind of request above is refused, and the real API has been tried as below.
   - At the end, send a few very short requests to Claude Haiku 5.5 through the proxy, by hand and not in the automated tests, with `pnpm try:model`. Check that the real API accepts them, and that the measured use matches the tokens it reports.
   - Spends tokens: less than a cent, agreed. The user sets the API key on the machine that runs it. Say so before the run.
+  - Tried on December 31, 2026, on Windows with Node 25.6.1: all nine requests did what they should, and the measured use matched the API's. It cost $0.0043.
 
 - [x] **10. Sample app, in its own repo.** Build a small React app with a fast test suite, one planted bug, and issues for a few features, some overlapping on purpose.
   - Needs: nothing
