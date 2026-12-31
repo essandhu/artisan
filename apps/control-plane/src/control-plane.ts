@@ -1,4 +1,4 @@
-import type { ActiveStatus, Limits, RunInput } from "@artisan/core";
+import type { ActiveStatus, Limits, RunEvent, RunInput } from "@artisan/core";
 import {
   inTransaction,
   joinTransaction,
@@ -9,8 +9,13 @@ import {
   readActiveRuns,
   readMessage,
   readMonthBudget,
+  readRun,
+  readRunEvents,
+  readUnfinishedWork,
   readWaitingMessages,
   recordRunEvent,
+  refuseSecretIds,
+  repoExists,
   setMonthLimit,
   runExists,
   type RunView,
@@ -47,6 +52,10 @@ export interface ControlPlaneOptions extends Omit<OutsideOptions, "timing"> {
 /** The month's money is spent or reserved, so no new run can be created. */
 export class MonthLimitError extends Error {
   override readonly name = "MonthLimitError";
+}
+
+export class UnknownRepoError extends Error {
+  override readonly name = "UnknownRepoError";
 }
 
 /**
@@ -91,6 +100,8 @@ export interface ControlPlane {
     change: { runId: string; userId: string; limits: Limits },
   ): Promise<void>;
   changeMonthLimit(key: string, change: { userId: string; microUsd: number }): Promise<void>;
+  /** Returns a run's events after `afterSeq`, in order, and whether any more can follow them. */
+  readEvents(runId: string, afterSeq: number): Promise<{ events: RunEvent[]; isOver: boolean }>;
   shutdown(): Promise<void>;
 }
 
@@ -178,6 +189,7 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
   const approve = DBOS.registerWorkflow(
     async (key: string, { runId, userId, briefVersion, limits }: Of<"approveRun">) => {
       const stretch = await applyOnce(key, async (tx) => {
+        await lockRun(tx, runId);
         const { seq } = await recordRunEvent(tx, {
           type: "run.approved",
           version: 1,
@@ -255,15 +267,16 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
 
   const changeLimits = DBOS.registerWorkflow(
     async (key: string, { runId, userId, limits }: Of<"changeLimits">) => {
-      await applyOnce(key, (tx) =>
-        recordRunEvent(tx, {
+      await applyOnce(key, async (tx) => {
+        await lockRun(tx, runId);
+        await recordRunEvent(tx, {
           type: "run.limits_changed",
           version: 1,
           runId,
           actor: user(userId),
           payload: { limits },
-        }),
-      );
+        });
+      });
     },
     { name: "change-limits" },
   );
@@ -278,6 +291,8 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
     <T>(name: string, workflow: (key: string, input: T) => Promise<void>) =>
     // The workflow gets a new id each time, because DBOS never runs a cancelled one again.
     async (key: string, input: T) => {
+      // DBOS stores both before the workflow has looked at them.
+      refuseSecretIds({ commandId: key, input });
       const handle = await DBOS.startWorkflow(workflow)(`${name}/${key}`, input);
       await handle.getResult();
     };
@@ -334,6 +349,9 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
       inTransaction(pool, async (tx) => {
         await lockMonth(tx);
         if (await runExists(tx, runId)) return;
+        if (!(await repoExists(tx, repoId))) {
+          throw new UnknownRepoError("There is no repo with this id");
+        }
         const month = await readMonthBudget(tx);
         if (moneyLeft(month) < LEAST_ATTEMPT_MICRO_USD) {
           throw new MonthLimitError(
@@ -366,6 +384,16 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
     resumeRun: command("resume", resume),
     changeLimits: command("change-limits", changeLimits),
     changeMonthLimit: command("change-month-limit", changeMonthLimit),
+    async readEvents(runId, afterSeq) {
+      // Before the events, so that a run which is over by then has all of them in the log.
+      const { status } = await readRun(pool, runId);
+      let isOver = status === "stopped" || status === "pull_request_open";
+      if (isOver) {
+        const { attempts, checks, sandboxes } = await readUnfinishedWork(pool, runId);
+        isOver = attempts.length + checks.length + sandboxes.length === 0;
+      }
+      return { events: await readRunEvents(pool, runId, afterSeq), isOver };
+    },
     async shutdown() {
       await DBOS.shutdown();
       await pool.end();

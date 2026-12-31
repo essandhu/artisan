@@ -1,9 +1,10 @@
-import type {
-  ActiveStatus,
-  AttemptOutcome,
-  RunStatus,
-  SandboxRef,
-  TranscriptRef,
+import {
+  removeSecrets,
+  type ActiveStatus,
+  type AttemptOutcome,
+  type RunStatus,
+  type SandboxRef,
+  type TranscriptRef,
 } from "@artisan/core";
 
 import type { Queryable, Transaction } from "./transaction.ts";
@@ -21,6 +22,10 @@ export interface RunView {
   stretch: number;
 }
 
+export class UnknownRunError extends Error {
+  override readonly name = "UnknownRunError";
+}
+
 const selectRun = async (database: Queryable, runId: string, lock: "" | "for update") => {
   const { rows } = await database.query<{
     repo_id: string;
@@ -29,7 +34,7 @@ const selectRun = async (database: Queryable, runId: string, lock: "" | "for upd
     resume_to: ActiveStatus | null;
   }>(`select repo_id, status, requested, resume_to from run where id = $1 ${lock}`, [runId]);
   const [row] = rows;
-  if (!row) throw new Error(`There is no run ${runId}`);
+  if (!row) throw new UnknownRunError(`There is no run ${runId}`);
 
   // Read after the lock is held, so that it matches the row.
   const events = await database.query<{ stretch: number }>(
@@ -52,6 +57,11 @@ export const readRun = (database: Queryable, runId: string): Promise<RunView> =>
 
 export async function runExists(database: Queryable, runId: string): Promise<boolean> {
   const { rows } = await database.query("select 1 from run where id = $1", [runId]);
+  return rows.length > 0;
+}
+
+export async function repoExists(database: Queryable, repoId: string): Promise<boolean> {
+  const { rows } = await database.query("select 1 from repo where id = $1", [repoId]);
   return rows.length > 0;
 }
 
@@ -368,16 +378,29 @@ export async function noteCommand(transaction: Transaction, key: string): Promis
   return rowCount === 1;
 }
 
-/** Saves content for events to point to. Saving the same id again changes nothing. */
+/**
+ * Saves content for events to point to, without known kinds of secret. Saving the same id again
+ * changes nothing.
+ *
+ * `keepLast` keeps only that many bytes from the end. Leave the cutting to this: give it more than
+ * that where there is more, because it cannot recognise a secret whose start is already gone.
+ */
 export async function saveArtifact(
   database: Queryable,
   runId: string,
-  artifact: { id: string; mediaType: string; content: Uint8Array },
+  artifact: { id: string; mediaType: string; content: Uint8Array; keepLast?: number },
 ): Promise<void> {
+  // In latin1 every byte is one character and back, so content that is not text stays as it is.
+  const text = Buffer.from(artifact.content).toString("latin1");
   await database.query(
     `insert into artifact (run_id, id, media_type, content) values ($1, $2, $3, $4)
      on conflict (run_id, id) do nothing`,
-    [runId, artifact.id, artifact.mediaType, Buffer.from(artifact.content)],
+    [
+      runId,
+      artifact.id,
+      artifact.mediaType,
+      Buffer.from(removeSecrets(text, artifact.keepLast), "latin1"),
+    ],
   );
 }
 
