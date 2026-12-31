@@ -461,6 +461,33 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     expect(await problems()).toBe("");
   });
 
+  it("keeps what is typed while a message is being sent", async ({ page }) => {
+    await page.goto(await offerRun(1));
+    await button(page, "Approve and start").click();
+    await headline(page, "Building");
+    const held: (() => Promise<void>)[] = [];
+    await page.route("**/messages", (route) => {
+      held.push(() => route.continue());
+    });
+    const message = page.getByLabel("Message the agent");
+    const sendWhileTyping = async (sent: string, change: () => Promise<void>) => {
+      await message.fill(sent);
+      await message.press("Enter");
+      await expect.poll(() => held.length).toBe(1);
+      await change();
+      const answered = page.waitForResponse("**/messages");
+      await held.pop()?.();
+      await answered;
+      await page.getByRole("listitem").getByText(sent, { exact: true }).waitFor();
+    };
+    await sendWhileTyping("First.", () => message.pressSequentially(" Second."));
+    expect(await message.inputValue()).toBe("Second.");
+    await sendWhileTyping("Third.", () => message.fill("Something else."));
+    expect(await message.inputValue()).toBe("Something else.");
+    await sendWhileTyping("Fourth.", () => Promise.resolve());
+    expect(await message.inputValue()).toBe("");
+  });
+
   test("says so when the run on screen is gone", async () => {
     const page = await (browser as Browser).newPage();
     page.setDefaultTimeout(20_000);
