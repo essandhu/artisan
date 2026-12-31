@@ -765,6 +765,29 @@ describe("a run pauses and says why", () => {
     }
   });
 
+  it("reads all that an agent reported while the call to stop it hung", async () => {
+    const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
+    const reports = Array.from({ length: 6 }, (_, i) => usage(2000 + i));
+    world.script("stop-unheard", {
+      attempts: [
+        agent(
+          usage(1000),
+          ...reports.map((report, i): [number, typeof report] => [150 + i * 50, report]),
+          [420, { type: "finished", outcome: "completed", transcript }],
+        ),
+      ],
+      speed: "normal",
+      hangs: ["stop"],
+    });
+    await runs.begin("stop-unheard");
+    await runs.untilEvent("stop-unheard", "spend.recorded");
+    await runs.pause("stop-unheard");
+    await runs.whyPaused("stop-unheard");
+    expect((await readRunBudget(database.pool, "stop-unheard")).spentMicroUsd).toBe(2005);
+    const [ended] = await runs.find("stop-unheard", "attempt.finished");
+    expect(ended?.payload).toMatchObject({ outcome: "completed", transcript });
+  });
+
   it("stops an agent in time to keep its transcript even if stopping fails at first", async () => {
     const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
     world.script("restopped", {
