@@ -11,8 +11,9 @@ export function modelLedger(database: Pool): ModelLedger {
     start: ({ id, chargedTo: { runId, attemptId }, model, maxMicroUsd }) =>
       inTransaction(database, async (tx) => {
         // Every change to a run locks it before its attempts. Saving a request needs the run too, so
-        // taking it later could leave both sides waiting for each other.
-        await tx.query("select 1 from run where id = $1 for key share", [runId]);
+        // taking it later could leave both sides waiting for each other. A shared lock would let new
+        // requests in ahead of a change that waits, so a program could hold up a pause.
+        await tx.query("select 1 from run where id = $1 for no key update", [runId]);
         // Requests of one attempt take turns, so that two of them cannot both use the last of it.
         const { rows } = await tx.query<{ model: string; reserved: number; is_over: boolean }>(
           `select model, reserved_micro_usd::float8 as reserved, finished_at is not null as is_over

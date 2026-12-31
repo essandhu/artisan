@@ -8,11 +8,12 @@ import {
   readRunBudget,
   setMonthLimit,
 } from "@artisan/db";
+import pg from "pg";
 import { expect, it, vi } from "vitest";
 
 import { useDatabase } from "./test-database.ts";
 
-const { pool } = useDatabase();
+const { pool, url } = useDatabase();
 
 const addRun = (id: string) =>
   pool.query(
@@ -179,6 +180,31 @@ it("can start a request while the control plane records something about the same
     return { started };
   });
   expect(await starting.started).toEqual({ isAllowed: true });
+});
+
+it("lets the control plane change a run while a program floods the model with requests", async () => {
+  await addRun("flooded");
+  await addAttempt("flooded", "one", { reserved: 1000, spent: 0, start: "clock_timestamp()" });
+  const chargedTo = { runId: "flooded", attemptId: "one" };
+  const flood = new pg.Pool({ connectionString: url, max: 16 });
+  const ledger = modelLedger(flood);
+  const until = performance.now() + 2000;
+  const flooding = Array.from({ length: 16 }, async () => {
+    while (performance.now() < until) {
+      await ledger.start({ id: "flood", chargedTo, model: "other", maxMicroUsd: 1 });
+    }
+  });
+  let longest = 0;
+  while (performance.now() < until) {
+    const begunAt = performance.now();
+    await inTransaction(pool, (tx) =>
+      tx.query("select 1 from run where id = 'flooded' for update"),
+    );
+    longest = Math.max(longest, performance.now() - begunAt);
+  }
+  await Promise.all(flooding);
+  await flood.end();
+  expect(longest).toBeLessThan(1000);
 });
 
 it("lets a request wait for one whose cost is just being saved", async () => {
