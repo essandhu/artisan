@@ -341,6 +341,7 @@ export async function finishBuild(
   runId: string,
   { attemptId, taskId }: StartedAttempt,
   end: AttemptEnd,
+  workedMs: number,
   sandbox?: EndedSandbox,
 ): Promise<{ carryOn: boolean }> {
   const record = recorder(tx, runId);
@@ -355,6 +356,7 @@ export async function finishBuild(
       ...(transcript && { transcript }),
       ...(end.outcome === "needs_input" && { question: end.question }),
       ...(end.outcome === "failed" && { failure: end.failure }),
+      workedMs,
     },
   });
   if (sandbox) {
@@ -588,6 +590,7 @@ export async function recordFoundSandbox(
 /** What could still be saved from an attempt that is being closed. */
 export interface KeptWork {
   attemptId: string;
+  workedMs: number;
   commit?: string;
   transcript?: TranscriptRef;
 }
@@ -611,7 +614,9 @@ export async function closeUnfinishedWork(
   const { attempts, checks, sandboxes } = await readUnfinishedWork(tx, runId);
   const message = plainText(unexpected ?? "The work was ended early.", 2000);
   for (const { id, taskId } of attempts) {
-    const { commit, transcript } = kept.find(({ attemptId }) => attemptId === id) ?? {};
+    const { commit, transcript, workedMs } = kept.find(({ attemptId }) => attemptId === id) ?? {
+      workedMs: 0,
+    };
     await record({
       type: "attempt.finished",
       ...(taskId !== null && { taskId }),
@@ -621,11 +626,13 @@ export async function closeUnfinishedWork(
         failure: { code: "other", message },
         ...(commit !== undefined && { commit }),
         ...(transcript && { transcript }),
+        workedMs,
       },
     });
   }
-  for (const { id, startedAt } of checks) {
-    const durationMs = Math.max(0, Date.now() - startedAt.getTime());
+  for (const { id } of checks) {
+    // Nobody knows how long it ran before the server stopped, so none of it is held against the run.
+    const durationMs = 0;
     await record({
       type: "check.finished",
       payload: { checkId: id, result: "could_not_run", exitCode: null, durationMs },

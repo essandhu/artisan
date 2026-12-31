@@ -63,6 +63,8 @@ interface Script {
   startsUnheard?: boolean;
   /** Whether the first message and the first stop sent to its agents fail to arrive. */
   failsFirstCalls?: boolean;
+  /** Calls that never answer. */
+  hangs?: ("steer" | "stop")[];
   /** Whether messages to its agents vanish, as if the agent never confirmed them. */
   losesMessages?: boolean;
   /** Reported by each agent in place of its recording, exactly as written here. */
@@ -79,6 +81,7 @@ export class World implements AgentRunner {
   readonly #deaf = new Set<string>();
   readonly #brokenReads = new Map<string, number>();
   readonly #failsOnce = new Set<string>();
+  readonly #hangs = new Set<string>();
   readonly #reports = new Map<string, AgentEvent[]>();
   readonly #runnerOf = new Map<string, FakeAgentRunner>();
   /** Every distinct piece of work that an agent was started with. */
@@ -144,6 +147,7 @@ export class World implements AgentRunner {
     if (script?.failsFirstCalls) {
       this.#failsOnce.add(`steer ${ref.id}`).add(`stop ${ref.id}`);
     }
+    for (const call of script?.hangs ?? []) this.#hangs.add(`${call} ${ref.id}`);
     if (script?.reports) this.#reports.set(ref.id, script.reports);
     this.started.set(work.idempotencyKey, { work, sandbox });
     this.#runnerOf.set(ref.id, runner);
@@ -168,11 +172,13 @@ export class World implements AgentRunner {
   }
 
   steer(ref: AgentRef, message: SteerMessage): Promise<void> {
+    if (this.#hangs.has(`steer ${ref.id}`)) return new Promise(() => undefined);
     if (this.#failsOnce.delete(`steer ${ref.id}`)) return Promise.reject(new Error("Timed out"));
     return this.#deaf.has(ref.id) ? Promise.resolve() : this.#find(ref).steer(ref, message);
   }
 
   stop(ref: AgentRef, reason: StopReason): Promise<void> {
+    if (this.#hangs.has(`stop ${ref.id}`)) return new Promise(() => undefined);
     if (this.#failsOnce.delete(`stop ${ref.id}`)) return Promise.reject(new Error("Timed out"));
     return this.ignoresStop ? Promise.resolve() : this.#find(ref).stop(ref, reason);
   }

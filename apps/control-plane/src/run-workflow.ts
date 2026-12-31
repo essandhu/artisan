@@ -2,7 +2,7 @@ import type { AttemptFailure, SandboxRef, TranscriptRef } from "@artisan/core";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 
 import type { AgentBatch, AlreadyKnown, Outside } from "./outside.ts";
-import { plainText, toProblem, type Problem, type Result } from "./problem.ts";
+import { plainText, toProblem, withLimit, type Problem, type Result } from "./problem.ts";
 import {
   closeUnfinishedWork,
   finishBuild,
@@ -35,6 +35,7 @@ export interface WorkflowOptions {
   model: string;
   stopGraceMs: number;
   retryMs: number;
+  callMs: number;
 }
 
 /**
@@ -99,22 +100,20 @@ export class RunWorkflow {
     if (!work) return;
 
     const kept: KeptWork[] = [];
-    for (const { id: attemptId, sandbox, branch } of work.attempts) {
+    for (const { id: attemptId, sandbox, branch, workedMs } of work.attempts) {
+      const keep: KeptWork = { attemptId, workedMs };
+      kept.push(keep);
       if (!sandbox || branch === null) continue;
       const ended = await this.#endAgent(runId, attemptId, sandbox);
       // Without an agent there is no work, and the code may have been only partly loaded.
       if (!ended) continue;
-      const { transcript } = ended;
       const saved = await this.#retry("save-code", () =>
         this.#outside.saveCode(runId, { attemptId, branch }, sandbox),
       );
       // A transcript whose edits were lost would tell the next agent that they are done.
       if (!saved.ok) continue;
-      kept.push({
-        attemptId,
-        ...(transcript && { transcript }),
-        ...(saved.value !== null && { commit: saved.value }),
-      });
+      if (ended.transcript) keep.transcript = ended.transcript;
+      if (saved.value !== null) keep.commit = saved.value;
     }
     for (const sandbox of work.sandboxes) await this.#destroy(sandbox);
 
@@ -159,7 +158,9 @@ export class RunWorkflow {
     );
     const agent = found.ok ? found.value : null;
     if (!agent) return undefined;
-    const left = await this.#retry("end-agent", () => this.#outside.endAgent(agent));
+    const left = await this.#retry("end-agent", () => this.#outside.endAgent(agent), {
+      limitMs: Infinity,
+    });
     const { usage, transcript } = left.ok ? left.value : {};
     if (usage) {
       await this.#transact("record-left-spend", (tx) =>
@@ -179,18 +180,19 @@ export class RunWorkflow {
     const { attemptId: workId, taskId } = attempt;
     const use = { purpose: "agent", workId, taskId } as const;
     const created = await this.#createSandbox(runId, use, attempt.minutes);
-    if (!created.ok) return this.#finishBuild(runId, attempt, failed(created.problem));
+    if (!created.ok) return this.#finishBuild(runId, attempt, failed(created.problem), 0);
     const sandbox = created.value;
 
     const { requested } = await this.#transact("record-sandbox", (tx) =>
       recordSandbox(tx, runId, sandbox, use),
     );
+    const worked = { ms: 0 };
     const end = requested
       ? ({ outcome: "interrupted" } as const)
-      : await this.#runAgent(runId, attempt, sandbox);
+      : await this.#runAgent(runId, attempt, sandbox, worked);
     const lost = end.outcome === "failed" && end.pause.reason === "sandbox_lost";
     await this.#destroy(sandbox);
-    return this.#finishBuild(runId, attempt, end, {
+    return this.#finishBuild(runId, attempt, end, worked.ms, {
       id: sandbox.id,
       reason: lost ? "lost" : "finished",
     });
@@ -200,26 +202,31 @@ export class RunWorkflow {
     runId: string,
     attempt: StartedAttempt,
     end: AttemptEnd,
+    workedMs: number,
     sandbox?: EndedSandbox,
   ): Promise<Next> {
     const { carryOn } = await this.#transact("finish-build", (tx) =>
-      finishBuild(tx, runId, attempt, end, sandbox),
+      finishBuild(tx, runId, attempt, end, workedMs, sandbox),
     );
     return carryOn ? "build" : "nothing";
   }
 
-  /** Runs one agent to its end and saves its work. The caller destroys the sandbox. */
+  /**
+   * Runs one agent to its end and saves its work. The caller destroys the sandbox. Adds the time it
+   * was followed to `worked`.
+   */
   async #runAgent(
     runId: string,
     attempt: StartedAttempt,
     sandbox: SandboxRef,
+    worked: { ms: number },
   ): Promise<AttemptEnd> {
     const loaded = await this.#retry("load-code", () =>
       this.#outside.loadCode(runId, sandbox, attempt.commit),
     );
     if (!loaded.ok) return failed(loaded.problem);
 
-    const end = await this.#followAgent(runId, attempt, sandbox);
+    const end = await this.#followAgent(runId, attempt, sandbox, worked);
     // The sandbox may still hold work worth keeping, however the agent ended.
     const saved = await this.#retry("save-code", () =>
       this.#outside.saveCode(runId, attempt, sandbox),
@@ -238,6 +245,7 @@ export class RunWorkflow {
     runId: string,
     attempt: StartedAttempt,
     sandbox: SandboxRef,
+    worked: { ms: number },
   ): Promise<AttemptEnd> {
     // An agent that cannot be reached may still be working and spending.
     const giveUp = async (problem: Problem): Promise<AttemptEnd> => {
@@ -260,8 +268,10 @@ export class RunWorkflow {
 
     for (;;) {
       const until = stop?.deadline ?? attempt.endsAt;
-      const read = await this.#step("read-agent", () =>
-        this.#outside.readAgent(runId, agent, seq, known, until),
+      const read = await this.#step(
+        "read-agent",
+        () => this.#outside.readAgent(runId, agent, seq, known, until),
+        Infinity,
       );
       if (!read.ok) {
         if (read.problem.reason === "sandbox_lost" || ++failures >= TRIES) {
@@ -273,6 +283,7 @@ export class RunWorkflow {
       failures = 0;
       const batch = read.value;
       seq = batch.seq;
+      worked.ms += batch.workedMs;
 
       const progress = await this.#transact("record-progress", (tx) =>
         recordProgress(tx, runId, attempt, batch.events),
@@ -289,13 +300,15 @@ export class RunWorkflow {
       if (reason && !stop) {
         stop = { reason, deadline: batch.now + this.#options.stopGraceMs };
         // If this fails, the deadline still ends the agent.
-        await this.#retry("stop-agent", () => this.#outside.stopAgent(agent, reason));
+        await this.#step("stop-agent", () => this.#outside.stopAgent(agent, reason), Infinity);
       }
       for (const id of progress.waitingMessages) {
         if (stop || known.messages.includes(id)) continue;
         known.messages.push(id);
         // A message that does not arrive goes to the next agent.
-        await this.#retry("steer-agent", () => this.#outside.steerAgent(runId, agent, id));
+        await this.#step("steer-agent", () => this.#outside.steerAgent(runId, agent, id), Infinity);
+        // Only one for each batch, so that messages that hang cannot hide what the agent spends.
+        break;
       }
       // A message that comes while the agent is stopping is not news, and waits for the next one.
       if (stop) known.messages = progress.waitingMessages;
@@ -331,8 +344,10 @@ export class RunWorkflow {
         this.#outside.startCheck(runId, sandbox, check),
       );
       if (!command.ok) return couldNotRun(command.problem);
-      const followed = await this.#retry("follow-check", () =>
-        this.#outside.followCheck(runId, check, command.value),
+      const followed = await this.#retry(
+        "follow-check",
+        () => this.#outside.followCheck(runId, check, command.value),
+        { limitMs: Infinity },
       );
       if (!followed.ok) return couldNotRun(followed.problem);
 
@@ -345,7 +360,7 @@ export class RunWorkflow {
       if (kind === "timed_out") {
         // It had all the time that the run had left, so this says nothing about the code.
         const explanation =
-          "The check was still running when the run reached its time limit. Raise the limit to run it again.";
+          "The check was still running when the run reached its time limit. If it needs more time, raise the limit. Then resume to run it again.";
         return {
           result: "could_not_run",
           durationMs,
@@ -374,14 +389,24 @@ export class RunWorkflow {
    * The run goes on showing what it was doing, or that a pause or stop was requested.
    */
   async #destroy(sandbox: SandboxRef): Promise<void> {
-    await this.#retry("destroy-sandbox", () => this.#outside.destroySandbox(sandbox), Infinity);
+    await this.#retry("destroy-sandbox", () => this.#outside.destroySandbox(sandbox), {
+      tries: Infinity,
+    });
   }
 
-  #step<T>(name: string, work: () => Promise<T>): Promise<Result<T>> {
+  /** Only a call that limits its own time may go without a limit here. */
+  #step<T>(
+    name: string,
+    work: () => Promise<T>,
+    limitMs = this.#options.callMs,
+  ): Promise<Result<T>> {
     return DBOS.runStep(
       async (): Promise<Result<T>> => {
         try {
-          return { ok: true, value: await work() };
+          return {
+            ok: true,
+            value: await (limitMs === Infinity ? work() : withLimit(work, limitMs)),
+          };
         } catch (error) {
           return { ok: false, problem: toProblem(error) };
         }
@@ -395,9 +420,13 @@ export class RunWorkflow {
    * can safely be repeated, and one that failed may still have had its effect: an agent whose start
    * seemed to fail could be spending.
    */
-  async #retry<T>(name: string, work: () => Promise<T>, tries = TRIES): Promise<Result<T>> {
+  async #retry<T>(
+    name: string,
+    work: () => Promise<T>,
+    { tries = TRIES, limitMs }: { tries?: number; limitMs?: number } = {},
+  ): Promise<Result<T>> {
     for (let failures = 1; ; failures++) {
-      const result = await this.#step(name, work);
+      const result = await this.#step(name, work, limitMs);
       if (result.ok || result.problem.reason === "sandbox_lost" || failures >= tries) return result;
       await DBOS.sleepms(this.#wait(failures));
     }

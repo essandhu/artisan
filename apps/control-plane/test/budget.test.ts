@@ -92,6 +92,19 @@ it("stops an agent that runs out of time, even if it does not stop itself", asyn
   expect(ended?.payload.outcome).toBe("limit_reached");
 });
 
+it("stops an agent that spends too much while a message to it never arrives", async () => {
+  world.script("hanging-steer", {
+    attempts: [agent(usage(1000), [600, usage(70_000)], [3_600_000, finished()])],
+    speed: "normal",
+    obeys: { microUsd: DOLLAR, minutes: 600 },
+    hangs: ["steer"],
+  });
+  await runs.begin("hanging-steer", { ...DEFAULT_LIMITS, microUsd: 60_000 });
+  await runs.untilEvent("hanging-steer", "spend.recorded");
+  await runs.steer("hanging-steer", "message-1");
+  expect(await runs.whyPaused("hanging-steer")).toMatchObject({ reason: "run_limit" });
+});
+
 it("pauses when the run is out of sandboxes, and the check waits for more", async () => {
   world.script("sandboxes", { attempts: [works()] });
   await runs.begin("sandboxes", { ...DEFAULT_LIMITS, sandboxes: 1 });

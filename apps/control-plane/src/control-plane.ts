@@ -29,7 +29,12 @@ import { sourceVersion } from "./version.ts";
 /** Eight sandboxes cover drafting and three rounds of building and checking, with one spare. */
 export const DEFAULT_LIMITS: Limits = { microUsd: 1_000_000, minutes: 60, sandboxes: 8 };
 
-const DEFAULT_TIMING: Timing = { pollMs: 1000, stopGraceMs: 30_000, retryMs: 1000 };
+const DEFAULT_TIMING: Timing = {
+  pollMs: 1000,
+  stopGraceMs: 30_000,
+  retryMs: 1000,
+  callMs: 120_000,
+};
 
 export interface ControlPlaneOptions extends Omit<OutsideOptions, "timing"> {
   databaseUrl: string;
@@ -118,6 +123,7 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
     model,
     stopGraceMs: timing.stopGraceMs,
     retryMs: timing.retryMs,
+    callMs: timing.callMs,
   });
 
   const work = DBOS.registerWorkflow((runId: string, stretch: number) => run.work(runId, stretch), {

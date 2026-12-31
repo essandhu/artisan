@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 
 import { DEFAULT_LIMITS, type ControlPlane } from "@artisan/control-plane";
-import { inTransaction, recordRunEvent, saveBrief } from "@artisan/db";
+import { inTransaction, readRunBudget, recordRunEvent, saveBrief } from "@artisan/db";
 import { afterEach, expect, it } from "vitest";
 
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
@@ -91,7 +91,7 @@ const story = async (runId: string) =>
     attemptId,
     payload: JSON.parse(
       JSON.stringify(payload, (key, value: unknown) =>
-        key === "sandboxId" || key === "durationMs" || key === "commit" ? "any" : value,
+        ["sandboxId", "durationMs", "workedMs", "commit"].includes(key) ? "any" : value,
       ).replaceAll(runId, "the-run"),
     ) as unknown,
   }));
@@ -365,3 +365,36 @@ it("does not save code from a sandbox in which no agent had started", async () =
   const [ended] = await runs.find("half-loaded", "attempt.finished");
   expect(ended?.payload.commit).toBeUndefined();
 }, 60_000);
+
+it.each([
+  ["the same", "v1"],
+  ["different", "v2"],
+])(
+  "does not count the time without a server, which returns with %s code",
+  async (_, version) => {
+    const world = new World();
+    const runId = `outage-${version}`;
+    world.script(runId, { attempts: [agent(usage(1000), [1000, finished()])], speed: "normal" });
+    await draft(runId);
+    start(world, { approve: runId });
+    await runs.untilEvent(runId, "spend.recorded");
+    await kill();
+    // As if the server had been gone for two hours. Events cannot be changed, even by a test.
+    await database.pool.query("alter table event disable trigger all");
+    await database.pool.query("update event set at = at - interval '2 hours' where run_id = $1", [
+      runId,
+    ]);
+    await database.pool.query("alter table event enable trigger all");
+    await database.pool.query(
+      "update attempt set started_at = started_at - interval '2 hours' where run_id = $1",
+      [runId],
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+
+    start(world, { version });
+    if (version === "v1") await runs.untilPassed(runId);
+    else await runs.whyPaused(runId);
+    expect((await readRunBudget(database.pool, runId)).workedMs).toBeLessThan(60_000);
+  },
+  60_000,
+);

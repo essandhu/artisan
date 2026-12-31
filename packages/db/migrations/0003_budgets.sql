@@ -28,5 +28,8 @@ create table applied_command (
   at timestamptz not null default clock_timestamp()
 );
 
+-- How long the harness followed the agent. Null until it ends.
+alter table attempt add column worked_ms bigint;
+
 create index attempt_started_at on attempt (started_at);
 create index event_budget_warned on event (at) where type = 'budget.warned';

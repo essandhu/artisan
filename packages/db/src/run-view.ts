@@ -271,8 +271,10 @@ export interface UnfinishedWork {
     taskId: string | null;
     branch: string | null;
     sandbox: SandboxRef | null;
+    /** From its start to the last that was heard of it. */
+    workedMs: number;
   }[];
-  checks: { id: string; startedAt: Date; sandbox: SandboxRef | null }[];
+  checks: { id: string; sandbox: SandboxRef | null }[];
   /** Every sandbox still open, including those above. */
   sandboxes: SandboxRef[];
 }
@@ -287,14 +289,16 @@ export async function readUnfinishedWork(
   const attempts = await database.query<UnfinishedWork["attempts"][number]>(
     `select attempt.id, task_id as "taskId", task.branch,
        (select ${SANDBOX} from event where run_id = $1 and type = 'sandbox.created'
-          and attempt_id = attempt.id) as sandbox
+          and attempt_id = attempt.id) as sandbox,
+       (select greatest(0, floor(extract(epoch from max(at) - attempt.started_at) * 1000))::float8
+          from event where run_id = $1 and attempt_id = attempt.id) as "workedMs"
      from attempt
      left join task on task.run_id = attempt.run_id and task.id = attempt.task_id
      where attempt.run_id = $1 and finished_at is null`,
     [runId],
   );
   const checks = await database.query<UnfinishedWork["checks"][number]>(
-    `select id, started_at as "startedAt",
+    `select id,
        (select ${SANDBOX} from event where run_id = $1 and type = 'sandbox.created'
           and payload->>'purpose' = 'checks' and at >= check_result.started_at) as sandbox
      from check_result where run_id = $1 and finished_at is null`,

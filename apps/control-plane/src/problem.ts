@@ -11,12 +11,33 @@ export interface Problem {
 
 export type Result<T> = { ok: true; value: T } | { ok: false; problem: Problem };
 
+/** A call that took too long. It may still have its effect later. */
+class NoAnswerError extends Error {}
+
+/** Gives up on a call after `ms`, because one that hangs would hold up the run for good. */
+export async function withLimit<T>(work: () => Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeUp = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new NoAnswerError(`There was no answer within ${String(ms / 1000)} seconds`));
+    }, ms);
+  });
+  try {
+    return await Promise.race([work(), timeUp]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function toProblem(error: unknown): Problem {
   const message = plainText(error instanceof Error ? error.message : String(error), 1000);
   if (error instanceof SandboxError && error.code === "lost") {
     return { reason: "sandbox_lost", message };
   }
-  if (error instanceof SandboxError && error.code === "unavailable") {
+  if (
+    error instanceof NoAnswerError ||
+    (error instanceof SandboxError && error.code === "unavailable")
+  ) {
     return { reason: "service_unavailable", message };
   }
   return { reason: "internal_error", message };

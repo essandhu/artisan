@@ -577,6 +577,40 @@ describe("a run pauses and says why", () => {
     expect(ended?.payload).toMatchObject({ outcome: "failed", transcript });
   });
 
+  it("pauses even if the call to stop the agent never answers", async () => {
+    world.script("hangs", { attempts: [endless()], speed: "normal", hangs: ["stop"] });
+    await runs.begin("hangs");
+    await runs.untilEvent("hangs", "spend.recorded");
+    await runs.pause("hangs");
+    expect(await runs.whyPaused("hangs")).toMatchObject({ reason: "requested" });
+  });
+
+  it("counts what an unreachable agent spent even if it cannot be stopped", async () => {
+    world.script("hangs-unread", {
+      attempts: [agent(usage(500_000), [3_600_000, finished()])],
+      speed: "normal",
+      brokenReads: 5,
+      hangs: ["stop"],
+    });
+    await runs.begin("hangs-unread");
+    await runs.whyPaused("hangs-unread");
+    expect((await readRunBudget(database.pool, "hangs-unread")).spentMicroUsd).toBe(500_000);
+  });
+
+  it("destroys a sandbox even if the first call to do so never answers", async () => {
+    world.script("hangs-destroy", { attempts: [works()] });
+    const { sandboxes } = world;
+    const destroy = sandboxes.destroy.bind(sandboxes);
+    let calls = 0;
+    sandboxes.destroy = (ref) => (calls++ === 0 ? new Promise(() => undefined) : destroy(ref));
+    try {
+      await runs.begin("hangs-destroy");
+      await runs.untilPassed("hangs-destroy");
+    } finally {
+      sandboxes.destroy = destroy;
+    }
+  });
+
   it("stops an agent in time to keep its transcript even if stopping fails at first", async () => {
     const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
     world.script("restopped", {

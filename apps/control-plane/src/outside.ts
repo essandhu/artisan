@@ -1,5 +1,8 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 import {
   agentEventSchema,
+  SandboxError,
   type AgentEvent,
   type AgentRef,
   type AgentRunner,
@@ -25,6 +28,7 @@ import {
   type Queryable,
 } from "@artisan/db";
 
+import { withLimit } from "./problem.ts";
 import { Reader } from "./reader.ts";
 import { logId, type StartedAttempt, type StartedCheck } from "./records.ts";
 
@@ -45,6 +49,8 @@ export interface Timing {
   stopGraceMs: number;
   /** The first wait before trying a failed call again. Each wait is twice the last. */
   retryMs: number;
+  /** How long an outside call may take before it counts as failed. */
+  callMs: number;
 }
 
 export type SeenEvent = {
@@ -58,6 +64,8 @@ export interface AgentBatch {
   finished: Extract<AgentEvent, { type: "finished" }> | null;
   /** The last `seq` read. */
   seq: number;
+  /** How long this batch was waited for. */
+  workedMs: number;
   /** When the batch ended, so that the workflow need not read a clock itself. */
   now: number;
 }
@@ -184,7 +192,8 @@ export class Outside {
   }
 
   async endAgent(agent: AgentRef): Promise<LeftByAgent> {
-    await this.stopAgent(agent, "stop");
+    // What it spent is worth reading even if it will not stop.
+    await this.stopAgent(agent, "stop").catch(() => undefined);
     const until = Date.now() + this.#options.timing.stopGraceMs;
     const stream = new AgentStream(this.#options.runner.events(agent, 0), 0);
     const left: LeftByAgent = {};
@@ -207,12 +216,33 @@ export class Outside {
   }
 
   stopAgent(agent: AgentRef, reason: StopReason): Promise<void> {
-    return this.#options.runner.stop(agent, reason);
+    return this.#insist(() => this.#options.runner.stop(agent, reason));
+  }
+
+  /**
+   * Repeats a call to an agent until it succeeds, but for no longer than an agent gets to stop.
+   * While this waits, nobody is watching what the agent spends.
+   */
+  async #insist(call: () => Promise<void>): Promise<void> {
+    const { stopGraceMs, retryMs } = this.#options.timing;
+    const until = Date.now() + stopGraceMs;
+    for (;;) {
+      try {
+        // One call that hangs must leave time for another.
+        await withLimit(call, Math.max(1, Math.min(stopGraceMs / 3, until - Date.now())));
+        return;
+      } catch (error) {
+        if (error instanceof SandboxError && error.code === "lost") throw error;
+        if (Date.now() + retryMs >= until) throw error;
+        await delay(retryMs);
+      }
+    }
   }
 
   async steerAgent(runId: string, agent: AgentRef, messageId: string): Promise<void> {
     const text = await readMessage(this.#database, runId, messageId);
-    if (text !== undefined) await this.#options.runner.steer(agent, { id: messageId, text });
+    if (text === undefined) return;
+    await this.#insist(() => this.#options.runner.steer(agent, { id: messageId, text }));
   }
 
   /**
@@ -246,6 +276,7 @@ export class Outside {
       events,
       finished,
       seq: stream.seq,
+      workedMs: Date.now() - begunAt,
       now: Date.now(),
     });
 

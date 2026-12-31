@@ -14,7 +14,10 @@ export interface Money {
 
 export interface RunBudget extends Money {
   limits: Limits;
-  /** How long attempts and checks have run. Time spent waiting for a person is not counted. */
+  /**
+   * How long attempts and checks have run. Time spent waiting for a person is not counted, and nor
+   * is time when the server was down, once the work that it interrupted has ended.
+   */
   workedMs: number;
   /** How many sandboxes the run has ever created. */
   sandboxes: number;
@@ -61,11 +64,11 @@ export async function readRunBudget(database: Queryable, runId: string): Promise
   }>(
     `select run.limit_micro_usd::float8 as micro_usd, run.limit_minutes::float8 as minutes,
        run.limit_sandboxes::float8 as sandbox_limit, money.spent, money.held,
-       (select coalesce(sum(extract(epoch from
-            coalesce(finished_at, clock_timestamp()) - started_at) * 1000), 0)::float8
-          from (select started_at, finished_at from attempt where run_id = $1
+       (select coalesce(sum(coalesce(ms, extract(epoch from
+            coalesce(finished_at, clock_timestamp()) - started_at) * 1000)), 0)::float8
+          from (select started_at, finished_at, worked_ms as ms from attempt where run_id = $1
                 union all
-                select started_at, finished_at from check_result where run_id = $1) work
+                select started_at, finished_at, duration_ms from check_result where run_id = $1) work
        ) as worked_ms,
        (select count(*)::float8 from event
           where run_id = $1 and type = 'sandbox.created') as sandboxes
