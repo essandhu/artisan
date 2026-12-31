@@ -1,5 +1,7 @@
 import type { OutputChunk, SandboxError } from "@artisan/core";
 
+import { limitTimer } from "./timer.ts";
+
 type Output = Extract<OutputChunk, { kind: "output" }>;
 type Exit = Extract<OutputChunk, { kind: "exit" }>;
 
@@ -13,7 +15,7 @@ export class FakeCommand {
   #changed = Promise.withResolvers<undefined>();
 
   constructor(maxSeconds: number) {
-    this.#timer = setTimeout(() => {
+    this.#timer = limitTimer(() => {
       this.end({ kind: "exit", code: null, reason: "timed_out" });
     }, maxSeconds * 1000);
   }

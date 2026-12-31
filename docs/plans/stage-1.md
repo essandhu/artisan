@@ -85,13 +85,14 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 ### Real sandboxes and a real agent
 
-- [ ] **8. Docker sandbox.** Implement the sandbox interface on local Docker, with CPU, memory and time limits. Add it to the list at the top of `packages/sandbox/test/provider.test.ts` ([decision 10](../decisions/0010-fakes-and-recordings.md)).
+- [x] **8. Docker sandbox.** Implement the sandbox interface on local Docker, with CPU, memory and time limits. Add it to the list at the top of `packages/sandbox/test/provider.test.ts` ([decision 10](../decisions/0010-fakes-and-recordings.md)).
   - Needs: 4
-  - Also decide on three known gaps in the fake sandbox: `writeFiles` and `cwd` accept a few impossible paths, such as `b.txt/..`; times over about 24 days end at once; and `printenv constructor` prints a value.
+  - The fake sandbox's three known gaps, in odd paths, very long times and `printenv constructor`, are fixed, and the shared suite now tests them ([decision 14](../decisions/0014-docker-sandbox.md)).
   - Done when: it passes the shared suite from task 4, including reattaching to a running command and returning the same sandbox for a repeated create.
 
 - [ ] **9. Egress proxy. Plan first.** Give sandboxes no direct network access. A proxy outside them allows only listed hosts and adds the model key to matching requests. It also measures each attempt's model use, because a cost reported from inside the sandbox can be false.
   - Needs: 8
+  - Until then the Docker sandbox has no network at all, and refuses a spec that lists hosts or credentials ([decision 14](../decisions/0014-docker-sandbox.md)).
   - Also remove the exact keys that the harness holds from everything that is stored, whatever they look like. Patterns alone cannot find a key with no known shape ([decision 12](../decisions/0012-api-and-secret-removal.md)). Do this before task 11, when a real agent first runs.
   - Done when: a test finds no key in the sandbox's environment, files or processes, an unlisted host is refused, a direct IP address is refused, and an attempt's model use is counted even when the sandbox reports none.
   - Give agents and checks separate network settings. A check runs code that an agent wrote and has no attempt to count spend against, so its sandbox gets no model key.

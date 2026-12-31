@@ -17,5 +17,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [11](0011-run-workflow-and-budgets.md) | Give each stretch of work its own workflow, and reserve all the money that is left |
 | [12](0012-api-and-secret-removal.md) | Serve commands and events over plain HTTP, and remove secrets where text is stored |
 | [13](0013-live-run-view.md) | Build the live view on one run source, and show a design before the build |
+| [14](0014-docker-sandbox.md) | Run each Docker sandbox without a network, and watch its commands from inside as root |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.
