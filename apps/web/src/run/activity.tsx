@@ -4,6 +4,7 @@ import { useId, useRef, useState, type ReactNode } from "react";
 
 import { buttonClass } from "../ui/button.ts";
 import { Icon } from "../ui/icon.tsx";
+import { newKey } from "./new-key.ts";
 import styles from "./activity.module.css";
 import type { Send } from "./run-screen.tsx";
 import type { Attempt, AttemptItem, Check, Message, RunView, Segment } from "./view.ts";
@@ -14,8 +15,12 @@ export function Activity({ view, send }: { view: RunView; send: Send }) {
   const latest = view.segments.findLast((segment) => segment.kind === "attempt");
   // Someone's own choice wins over opening only the latest agent.
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
-  const canMessage =
-    view.requested !== "stop" && (view.status === "running" || view.status === "paused");
+  // Kept here, so that a half-written message outlives the form.
+  const [draft, setDraft] = useState("");
+  const { status, requested } = view;
+  const canMessage = status === "running" || status === "paused";
+  // It stays during the checks, because the work may be sent back to the agent.
+  const hasForm = requested !== "stop" && (canMessage || status === "checking");
 
   return (
     <section aria-labelledby="activity" className={styles.activity}>
@@ -41,7 +46,15 @@ export function Activity({ view, send }: { view: RunView; send: Send }) {
           </li>
         ))}
       </ol>
-      {canMessage && <MessageForm isPaused={view.status === "paused"} send={send} />}
+      {hasForm && (
+        <MessageForm
+          label={status === "paused" ? "Add a message for when it resumes" : "Message the agent"}
+          canSend={canMessage}
+          text={draft}
+          setText={setDraft}
+          send={send}
+        />
+      )}
     </section>
   );
 }
@@ -180,17 +193,24 @@ function CheckLine({ check }: { check: Check }) {
   );
 }
 
-function MessageForm({ isPaused, send }: { isPaused: boolean; send: Send }) {
-  const [text, setText] = useState("");
+function MessageForm(props: {
+  label: string;
+  canSend: boolean;
+  text: string;
+  setText: (text: string) => void;
+  send: Send;
+}) {
+  const { canSend, text, setText, send } = props;
+  const noteId = useId();
   const [isSending, setIsSending] = useState(false);
   /** Kept until the message is accepted, so that trying again cannot send it twice. */
   const messageId = useRef<string | null>(null);
 
   const submit = async () => {
     const message = text.trim();
-    if (message === "" || isSending) return;
+    if (message === "" || isSending || !canSend) return;
     setIsSending(true);
-    messageId.current ??= crypto.randomUUID();
+    messageId.current ??= newKey();
     const isSent = await send({ type: "steer", messageId: messageId.current, text: message });
     setIsSending(false);
     if (!isSent) return;
@@ -206,9 +226,8 @@ function MessageForm({ isPaused, send }: { isPaused: boolean; send: Send }) {
         void submit();
       }}
     >
-      <label htmlFor="message">
-        {isPaused ? "Add a message for when it resumes" : "Message the agent"}
-      </label>
+      <label htmlFor="message">{props.label}</label>
+      {!canSend && <p id={noteId}>You can send this if the work goes back to the agent.</p>}
       <div>
         <textarea
           id="message"
@@ -216,6 +235,7 @@ function MessageForm({ isPaused, send }: { isPaused: boolean; send: Send }) {
           maxLength={20_000}
           placeholder="Tell it what to change"
           value={text}
+          aria-describedby={canSend ? undefined : noteId}
           onChange={(event) => {
             setText(event.target.value);
             // Different words are a different message.
@@ -227,7 +247,7 @@ function MessageForm({ isPaused, send }: { isPaused: boolean; send: Send }) {
             void submit();
           }}
         />
-        <button type="submit" className={buttonClass("accent")}>
+        <button type="submit" className={buttonClass("accent")} disabled={!canSend}>
           Send
         </button>
       </div>

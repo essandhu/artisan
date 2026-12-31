@@ -71,6 +71,16 @@ describe("a paused run", () => {
     expect(problemWith(view.usage.limits, view.usage)).toMatch(/^Enter a budget of at least \$0\./);
   });
 
+  it("can check only the limits that someone changed", () => {
+    const { usage } = at(succeeds, "10:01:58");
+    const more = { ...usage.limits, microUsd: 2_000_000 };
+    expect(problemWith(more, usage)).toBe("Enter at least 4 sandboxes.");
+    expect(problemWith(more, usage, "changed")).toBeNull();
+    expect(problemWith({ ...more, sandboxes: 2 }, usage, "changed")).toBe(
+      "Enter at least 4 sandboxes.",
+    );
+  });
+
   it("asks for a sandbox when that is all it is short of", () => {
     const view = at(fails, "11:02:10");
     const ask = pauseAskOf(view);

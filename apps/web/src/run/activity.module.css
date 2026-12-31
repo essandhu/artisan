@@ -184,6 +184,11 @@
   font-weight: 600;
 }
 
+.form p {
+  color: var(--muted);
+  font-size: 14px;
+}
+
 .form div {
   display: flex;
   gap: 8px;

@@ -16,6 +16,10 @@ export function LimitsForm(props: {
   suggested: Limits;
   usage: Usage;
   fields: Shortfall;
+  /** Whether limits that stay as they are must also be enough for more work. */
+  check: "all" | "changed";
+  /** For a form that replaces the button that opened it. */
+  takesFocus?: boolean;
   children: ReactNode;
   onSubmit: (limits: Limits) => void;
 }) {
@@ -29,22 +33,31 @@ export function LimitsForm(props: {
   const submit = () => {
     const limits = {
       // A limit that is not asked for keeps its exact value.
-      microUsd: fields.money ? parseMoney(money) : suggested.microUsd,
+      microUsd:
+        fields.money && money !== formatMoney(suggested.microUsd)
+          ? parseMoney(money)
+          : suggested.microUsd,
       minutes: fields.time ? parseCount(minutes) : suggested.minutes,
       sandboxes: fields.sandboxes ? parseCount(sandboxes) : suggested.sandboxes,
     };
-    const found = problemWith(limits, props.usage);
+    const found = problemWith(limits, props.usage, props.check);
     setProblem(found);
     if (found === null) props.onSubmit(limits as Limits);
   };
 
-  const field = (label: string, value: string, change: (value: string) => void) => (
+  const field = (
+    label: string,
+    value: string,
+    change: (value: string) => void,
+    isFirst = false,
+  ) => (
     <label>
       {label}
       <input
         value={value}
         inputMode="decimal"
         autoComplete="off"
+        autoFocus={isFirst && props.takesFocus === true}
         aria-describedby={problem === null ? undefined : problemId}
         onChange={(event) => {
           change(event.target.value);
@@ -62,7 +75,7 @@ export function LimitsForm(props: {
         submit();
       }}
     >
-      {fields.money && field("New budget", money, setMoney)}
+      {fields.money && field("New budget", money, setMoney, true)}
       {fields.time && field("New time limit, in minutes", minutes, setMinutes)}
       {fields.sandboxes && field("New sandbox limit", sandboxes, setSandboxes)}
       {props.children}

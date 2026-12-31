@@ -17,6 +17,7 @@ export function RecordedRun({ recording, speed }: { recording: Recording; speed:
       key={playing}
       source={player}
       note="Recorded run"
+      takesFocus={playing > 1}
       actions={
         <button
           type="button"

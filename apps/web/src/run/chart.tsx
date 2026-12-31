@@ -23,12 +23,17 @@ export function Chart({ view }: { view: RunView }) {
   const latest = useRef<HTMLDivElement>(null);
   const latestId = view.segments.at(-1)?.id;
   // On a narrow screen, keep the newest part in sight.
+  const isDone = view.status === "pull_request_open";
   useEffect(() => {
     if (!scroller.current || !latest.current) return;
+    if (isDone) {
+      scroller.current.scrollLeft = scroller.current.scrollWidth;
+      return;
+    }
     const hidden =
       latest.current.getBoundingClientRect().right - scroller.current.getBoundingClientRect().right;
     if (hidden > 0) scroller.current.scrollLeft += hidden;
-  }, [latestId]);
+  }, [latestId, isDone]);
 
   const spans = view.segments.map((segment) => `${phaseName(segment)}, ${spanLength(segment)}`);
   return (
@@ -63,7 +68,7 @@ export function Chart({ view }: { view: RunView }) {
               isFirst={i === 0}
             />
           ))}
-          {view.status === "pull_request_open" ? (
+          {isDone ? (
             <Ahead name="Pull request" note="Open" isDone />
           ) : (
             phasesAhead(view).map((name, i) => (

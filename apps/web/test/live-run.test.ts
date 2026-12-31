@@ -110,6 +110,10 @@ describe.concurrent("a recorded run", { timeout: 60_000 }, () => {
   });
 
   it("can be messaged, paused, resumed and stopped with a mouse", async ({ page }) => {
+    // Browsers leave this out on a plain http address, such as another device on the network.
+    await page.addInitScript(() => {
+      Reflect.deleteProperty(Crypto.prototype, "randomUUID");
+    });
     await open(page, "overBudget", 5);
     await headline(page, "Building");
     await page.getByLabel("Message the agent").fill("Use the built-in Intl API.");
@@ -133,6 +137,60 @@ describe.concurrent("a recorded run", { timeout: 60_000 }, () => {
     await button(page, "Stop run").click();
     await headline(page, "Stopped");
     expect(await page.getByLabel("Message the agent").count()).toBe(0);
+  });
+
+  it("keeps a half-written message while no agent can get it", async ({ page }) => {
+    await open(page, "fails", 10);
+    await headline(page, "Building");
+    const message = page.getByRole("textbox");
+    await message.fill("Also clear the count");
+    await headline(page, "Checking the work");
+    await message.press("End");
+    await message.pressSequentially(" on reset.");
+    await message.press("Enter");
+    await headline(page, "Fixing a failed check");
+    expect(await message.inputValue()).toBe("Also clear the count on reset.");
+    expect((await page.getByRole("alert").allInnerTexts()).join("")).toBe("");
+    await message.press("Enter");
+    await page.getByRole("listitem").getByText("Also clear the count on reset.").waitFor();
+  });
+
+  it("changes one limit with a keyboard, and never loses the focus", async ({ page }) => {
+    await open(page, "succeeds", 10);
+    // The last sandbox is in use here, which must not stop anyone from raising the budget.
+    await headline(page, "Checking the work");
+    await button(page, "Usage").press("Enter");
+    await tabTo(page, "Change limits");
+    await page.keyboard.press("Enter");
+    const usage = page.getByRole("dialog", { name: "Usage for this run" });
+    await usage.locator("input:focus").waitFor();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.type("$2");
+    await page.keyboard.press("Enter");
+    await usage.getByText("of $2.00").waitFor();
+    await usage.locator("button:focus", { hasText: "Change limits" }).waitFor();
+    await page.keyboard.press("Escape");
+    expect(await usage.count()).toBe(0);
+    expect(await focusedText(page)).toBe("Usage");
+
+    await button(page, "Play again").press("Enter");
+    await page.locator("h1:focus", { hasText: "Writing the brief" }).waitFor();
+  });
+
+  it("follows a run without starting over at each change", async ({ page }) => {
+    // Playing sets one timer, so a new one would mean that the page subscribed again.
+    await page.addInitScript(() => {
+      const start = window.setInterval.bind(window);
+      const counted = window as unknown as { timers: number };
+      counted.timers = 0;
+      window.setInterval = ((run: () => void, ms?: number) => {
+        if (ms === 100) counted.timers += 1;
+        return start(run, ms);
+      }) as typeof window.setInterval;
+    });
+    await open(page, "succeeds", 40);
+    await headline(page, "Pull request #12 is open");
+    expect(await page.evaluate(() => (window as unknown as { timers: number }).timers)).toBe(1);
   });
 
   it("can be followed and stopped with only a keyboard", async ({ page }) => {
@@ -208,5 +266,11 @@ describe.concurrent("a recorded run", { timeout: 60_000 }, () => {
     await headline(page, "The agent stopped early");
     const { scrollWidth, clientWidth } = await page.evaluate(() => document.documentElement);
     expect(scrollWidth).toBe(clientWidth);
+
+    await open(page, "succeeds", 40);
+    await headline(page, "Pull request #12 is open");
+    const chart = page.getByRole("img", { name: /^Timeline/ });
+    const hidden = await chart.evaluate((el) => el.scrollWidth - el.clientWidth - el.scrollLeft);
+    expect(hidden).toBeLessThan(2);
   });
 });

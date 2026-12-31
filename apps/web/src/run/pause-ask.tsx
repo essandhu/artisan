@@ -3,6 +3,7 @@
 import type { Limits } from "@artisan/core";
 
 import { buttonClass } from "../ui/button.ts";
+import { newKey } from "./new-key.ts";
 import { LimitsForm } from "./limits-form.tsx";
 import styles from "./pause-ask.module.css";
 import type { RunCommand } from "./source.ts";
@@ -17,10 +18,10 @@ export function PauseAskPanel(props: {
 }) {
   const { ask, view, send } = props;
   const resume = (limits: Limits | null) => {
-    void send(
-      ...(limits ? [{ type: "change_limits", key: crypto.randomUUID(), limits } as const] : []),
-      { type: "resume", key: crypto.randomUUID() },
-    );
+    void send(...(limits ? [{ type: "change_limits", key: newKey(), limits } as const] : []), {
+      type: "resume",
+      key: newKey(),
+    });
   };
 
   const button = (
@@ -40,6 +41,7 @@ export function PauseAskPanel(props: {
           usage={view.usage}
           // The button already says that it allows more sandboxes.
           fields={{ ...ask.shortfall, sandboxes: false }}
+          check="all"
           onSubmit={resume}
         >
           {button}

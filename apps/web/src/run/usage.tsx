@@ -3,6 +3,7 @@
 import { useState } from "react";
 
 import { buttonClass } from "../ui/button.ts";
+import { newKey } from "./new-key.ts";
 import { LimitsForm } from "./limits-form.tsx";
 import type { Send } from "./run-screen.tsx";
 import styles from "./usage.module.css";
@@ -12,6 +13,7 @@ import { formatDuration, formatMoney } from "./words.ts";
 export function UsagePanel({ view, send }: { view: RunView; send: Send }) {
   const { spentMicroUsd, workedMs, sandboxes, limits } = view.usage;
   const [isChanging, setIsChanging] = useState(false);
+  const [hasSaved, setHasSaved] = useState(false);
   const isOver = view.status === "stopped" || view.status === "pull_request_open";
   const limitMs = limits.minutes * 60_000;
 
@@ -42,10 +44,14 @@ export function UsagePanel({ view, send }: { view: RunView; send: Send }) {
           suggested={limits}
           usage={view.usage}
           fields={{ money: true, time: true, sandboxes: true }}
+          check="changed"
+          takesFocus
           onSubmit={(changed) => {
-            const key = crypto.randomUUID();
+            const key = newKey();
             void send({ type: "change_limits", key, limits: changed }).then((isSent) => {
-              if (isSent) setIsChanging(false);
+              if (!isSent) return;
+              setIsChanging(false);
+              setHasSaved(true);
             });
           }}
         >
@@ -58,6 +64,8 @@ export function UsagePanel({ view, send }: { view: RunView; send: Send }) {
           <button
             type="button"
             className={buttonClass("outline")}
+            // The form that had the focus has just gone.
+            autoFocus={hasSaved}
             onClick={() => {
               setIsChanging(true);
             }}

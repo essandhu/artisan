@@ -243,23 +243,29 @@ export function pauseAskOf(view: RunView): PauseAsk | null {
   };
 }
 
-/** Why new limits would not let the run go on, or null when they would. */
+/**
+ * Why new limits would not let more work start, or null when they would. "changed" leaves out the
+ * limits that stay as they are, because a run may be using its last sandbox while it works.
+ */
 export function problemWith(
   { microUsd, minutes, sandboxes }: { [K in keyof Limits]: Limits[K] | null },
   usage: Usage,
+  which: "all" | "changed" = "all",
 ): string | null {
+  const isAsked = (limit: number, now: number) => which === "all" || limit !== now;
   if (microUsd === null) return "Enter the budget as an amount, such as $2.";
   if (minutes === null) return "Enter the minutes as a whole number.";
   if (sandboxes === null) return "Enter the sandboxes as a whole number.";
   const short = shortfallOf({ ...usage, limits: { microUsd, minutes, sandboxes } });
-  if (short.money) {
+  if (short.money && isAsked(microUsd, usage.limits.microUsd)) {
     const least = Math.ceil((usage.spentMicroUsd + LEAST_ATTEMPT.microUsd) / 10_000) * 10_000;
     return `Enter a budget of at least ${formatMoney(least)}.`;
   }
-  if (short.time) {
+  if (short.time && isAsked(minutes, usage.limits.minutes)) {
     const least = Math.ceil((usage.workedMs + LEAST_ATTEMPT.ms) / MINUTE_MS);
     return `Enter at least ${plural(least, "minute")}.`;
   }
-  if (short.sandboxes) return `Enter at least ${String(usage.sandboxes + 1)} sandboxes.`;
+  if (short.sandboxes && isAsked(sandboxes, usage.limits.sandboxes))
+    return `Enter at least ${String(usage.sandboxes + 1)} sandboxes.`;
   return null;
 }

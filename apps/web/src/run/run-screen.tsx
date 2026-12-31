@@ -1,13 +1,22 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 
 import { buttonClass } from "../ui/button.ts";
 import { Icon } from "../ui/icon.tsx";
 import { Popover } from "../ui/popover.tsx";
 import { Tabs } from "../ui/tabs.tsx";
 import { ThemeButton } from "../ui/theme-button.tsx";
+import { newKey } from "./new-key.ts";
 import { Activity } from "./activity.tsx";
 import { Chart } from "./chart.tsx";
 import { PauseAskPanel } from "./pause-ask.tsx";
@@ -22,16 +31,27 @@ import { detailOf, headlineOf, pauseAskOf } from "./words.ts";
 export type Send = (command: RunCommand) => Promise<boolean>;
 
 /** One run, wherever it comes from: a recording now, and the API later. */
-export function RunScreen(props: { source: RunSource; note?: string; actions?: ReactNode }) {
-  const { source } = props;
+export function RunScreen(props: {
+  source: RunSource;
+  note?: string;
+  actions?: ReactNode;
+  /** For a screen that replaces the one with the button that was pressed. */
+  takesFocus?: boolean;
+}) {
+  const { source, takesFocus = false } = props;
+  // React subscribes again whenever it gets a different function.
+  const subscribe = useCallback((onChange: () => void) => source.subscribe(onChange), [source]);
   const feed = useSyncExternalStore(
-    (onChange) => source.subscribe(onChange),
+    subscribe,
     () => source.getFeed(),
     () => source.getFeed(),
   );
   const view = useMemo(() => buildRunView(feed.events, feed.texts, feed.now), [feed]);
   const [problem, setProblem] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (takesFocus) heading.current?.focus();
+  }, [takesFocus]);
 
   const send: Send = async (command) => {
     try {
@@ -93,7 +113,7 @@ export function RunScreen(props: { source: RunSource; note?: string; actions?: R
                 type="button"
                 className={buttonClass("outline")}
                 onClick={() => {
-                  void sendAndLeave({ type: "pause", key: crypto.randomUUID() });
+                  void sendAndLeave({ type: "pause", key: newKey() });
                 }}
               >
                 <Icon name="pause" />
@@ -123,7 +143,7 @@ export function RunScreen(props: { source: RunSource; note?: string; actions?: R
                         className={buttonClass("danger")}
                         onClick={() => {
                           close();
-                          void sendAndLeave({ type: "stop", key: crypto.randomUUID() });
+                          void sendAndLeave({ type: "stop", key: newKey() });
                         }}
                       >
                         Stop run

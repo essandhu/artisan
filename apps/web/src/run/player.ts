@@ -233,14 +233,17 @@ export class RecordingPlayer implements RunSource {
 
   /** Moves the clock, and everything that is due by then, in order. */
   #advance(ms: number): void {
-    const target = this.#clock + ms * this.#rate;
+    let left = ms;
     for (;;) {
       const due = this.#nextDue();
-      if (!due || due.at > target) break;
+      // Worked out each time, because what happens can change the rate.
+      const wait = due ? Math.max(0, due.at - this.#clock) / this.#rate : Infinity;
+      if (!due || wait > left) break;
+      left -= wait;
       this.#clock = Math.max(this.#clock, due.at);
       due.happen();
     }
-    if (!this.#isOver) this.#clock = target;
+    if (!this.#isOver) this.#clock += left * this.#rate;
     this.#publish();
     if (this.#isOver) this.#halt();
   }
@@ -347,7 +350,6 @@ export class RecordingPlayer implements RunSource {
       { ...event, seq: this.#events.length + 1, at: new Date(this.#clock).toISOString() },
     ];
 
-    this.#rate = 1;
     switch (event.type) {
       case "run.brief_ready": {
         const item = this.#items[this.#next];
@@ -355,6 +357,9 @@ export class RecordingPlayer implements RunSource {
         this.#rate = Math.max(1, gap / WAIT_MS);
         break;
       }
+      case "run.approved":
+        this.#rate = 1;
+        break;
       case "run.limits_changed":
         this.#limits = event.payload.limits;
         break;

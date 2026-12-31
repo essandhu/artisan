@@ -72,6 +72,28 @@ it("plays at the recorded pace, but shortens the wait for approval", () => {
   );
 });
 
+it("shortens the wait for approval even if the limits change during it", async () => {
+  const { player, view, until } = play(recordings.succeeds);
+  until(() => view().status === "awaiting_approval");
+  const limits = { microUsd: 3_000_000, minutes: 90, sandboxes: 9 };
+  await player.send({ type: "change_limits", key: "1", limits });
+  vi.advanceTimersByTime(2200);
+  expect(view().status).toBe("running");
+});
+
+it("keeps the normal pace after the wait, even when a tick comes late", () => {
+  const { player, view, until } = play(recordings.succeeds);
+  until(() => view().status === "awaiting_approval");
+  // A browser slows the timers of a hidden tab.
+  vi.setSystemTime(Date.now() + 60_000);
+  vi.advanceTimersByTime(100);
+  expect(view().status).toBe("checking");
+  const approved = player.getFeed().events.find((event) => event.type === "run.approved");
+  const since = player.getFeed().now - Date.parse(approved?.at ?? "");
+  expect(since).toBeGreaterThan(57_000);
+  expect(since).toBeLessThan(59_000);
+});
+
 it("plays faster when asked", () => {
   const player = new RecordingPlayer(recordings.succeeds, { speed: 50 });
   player.subscribe(() => undefined);
