@@ -96,6 +96,8 @@ const readHelper = () =>
   ));
 
 const hash = (key: string) => createHash("sha256").update(key).digest("hex").slice(0, 32);
+const nameOf = (key: string) => `artisan-${hash(key)}`;
+const NAME = /^artisan-[0-9a-f]{32}$/;
 const lostError = (ref: SandboxRef) => new SandboxError("lost", `Sandbox ${ref.id} is gone`);
 /** Not made any simpler, so that the sandbox itself looks up every part of it. */
 const fromHome = (path: string) => (path.startsWith("/") ? path : `${HOME}/${path}`);
@@ -133,7 +135,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     }
     void this.#removeExpired().catch(() => undefined);
 
-    const name = `artisan-${hash(spec.idempotencyKey)}`;
+    const name = nameOf(spec.idempotencyKey);
     const { id, status } = await this.#startOrFind(name, spec);
     const ref = { provider: "docker", id };
     if (status === "created") {
@@ -375,12 +377,13 @@ export class DockerSandboxProvider implements SandboxProvider {
   async #removeExpired(): Promise<void> {
     const { stdout } = await runDocker(
       ...["container", "ls", "--all", "--no-trunc", "--filter", `label=${LABEL}`],
-      ...["--format", `{{.ID}} {{.Label "${EXPIRES_LABEL}"}}`],
+      ...["--format", `{{.ID}} {{.Names}} {{.Label "${EXPIRES_LABEL}"}}`],
     );
     const expired = stdout
       .split("\n")
       .map((line) => line.split(" "))
-      .filter(([id, expires]) => id && Number(expires) <= Date.now());
+      // A container that a person started from a snapshot has the same labels, but not such a name.
+      .filter(([, name = "", expires]) => NAME.test(name) && Number(expires) <= Date.now());
     await Promise.all(expired.map(([id = ""]) => this.destroy({ provider: "docker", id })));
   }
 

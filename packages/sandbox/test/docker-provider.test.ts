@@ -207,12 +207,42 @@ it("makes a new sandbox when the one with the same key is past its time", async 
 
 it("removes a sandbox that was made but never started, after its time", async () => {
   const id = await docker(
-    ...["create", "--label=artisan.sandbox=true", "--label=artisan.expires=1", TEST_IMAGE],
+    ...["create", `--name=${containerName(randomUUID())}`, "--label=artisan.sandbox=true"],
+    ...["--label=artisan.expires=1", TEST_IMAGE],
   );
   await create();
   await vi.waitFor(async () => {
     expect(await exists(id)).toBe(false);
   }, 10_000);
+});
+
+it("never removes a container that someone else started from a snapshot", async () => {
+  const ref = await create({ maxMinutes: 3 / 60 });
+  const source = await provider.snapshot(ref);
+  snapshots.push(source);
+  // Has the labels of the sandbox that the snapshot was made from.
+  const id = await docker("run", "--detach", "--entrypoint=sleep", source.id, "60");
+  try {
+    await delay(3000);
+    await create();
+    await delay(1000);
+    expect(await exists(id)).toBe(true);
+  } finally {
+    await docker("rm", "--force", id);
+  }
+});
+
+it("replaces a file that a command made read-only", async () => {
+  const ref = await create();
+  const write = (content: string) =>
+    provider.writeFiles(ref, [{ path: "a.txt", content: Buffer.from(content) }]);
+  await write("old");
+  await run(ref, "chmod", "444", "a.txt");
+  await write("new");
+  expect((await run(ref, "cat", "a.txt")).output).toBe("new");
+  // What belongs to root still cannot be replaced.
+  const files = [{ path: "/etc/hostname", content: Buffer.from("x") }];
+  await expect(provider.writeFiles(ref, files)).rejects.toThrow("EACCES");
 });
 
 it("finishes making a sandbox when the server died before it started", async () => {

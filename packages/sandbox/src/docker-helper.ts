@@ -205,13 +205,25 @@ function readFile() {
   }
 }
 
+function openToReplace(path: string): number {
+  const { O_WRONLY, O_CREAT, O_TRUNC, O_NONBLOCK } = constants;
+  const open = () => openSync(path, O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK, 0o644);
+  try {
+    return open();
+  } catch (error) {
+    if (systemCode(error) !== "EACCES") throw error;
+    // Its owner may still remove a read-only file, and make another in its place.
+    rmSync(path);
+    return open();
+  }
+}
+
 function writeFiles() {
   actAsUser();
   const files = readRequest() as { path: string; size: number }[];
   for (const { path, size } of files) {
     mkdirSync(dirname(path), { recursive: true });
-    const { O_WRONLY, O_CREAT, O_TRUNC, O_NONBLOCK } = constants;
-    const file = openSync(path, O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK, 0o644);
+    const file = openToReplace(path);
     if (!fstatSync(file).isFile()) throw new Error(`${path} is not a file`);
     for (let left = size; left > 0;) {
       const chunk = readInput(Math.min(left, CHUNK_BYTES));
