@@ -117,6 +117,8 @@ describe("payload rules", () => {
     expect(accepts(withPayload("steer.sent", { text: "a".repeat(20_001) }))).toBe(false);
     expect(accepts(withPayload("agent.action_started", { summary: "a".repeat(501) }))).toBe(false);
     expect(accepts(withPayload("steer.sent", { text: "a\0b" }))).toBe(false);
+    expect(accepts(withPayload("steer.sent", { text: "half an emoji \ud83d" }))).toBe(false);
+    expect(accepts(withPayload("steer.sent", { text: "a whole emoji 😀" }))).toBe(true);
   });
 
   it("counts money in whole millionths of a dollar", () => {

@@ -1,0 +1,26 @@
+import { migrate } from "@artisan/db";
+import { expect, it } from "vitest";
+
+import { useEmptyDatabase } from "./test-database.ts";
+
+const database = useEmptyDatabase();
+
+it("applies each migration once, even when two servers start together", async () => {
+  const results = await Promise.all([migrate(database.pool), migrate(database.pool)]);
+  expect(results.flat()).toEqual(["0001_runs.sql"]);
+  expect(await migrate(database.pool)).toEqual([]);
+
+  const tables = await database.pool.query<{ name: string }>(
+    "select table_name as name from information_schema.tables where table_schema = 'public'",
+  );
+  expect(tables.rows.map((row) => row.name).sort()).toEqual([
+    "attempt",
+    "brief",
+    "check_result",
+    "event",
+    "repo",
+    "run",
+    "schema_migration",
+    "task",
+  ]);
+});

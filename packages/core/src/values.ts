@@ -1,12 +1,16 @@
 import { z } from "zod";
 
-/** Text of limited length. Postgres cannot store the null character, so it is refused here. */
+/**
+ * Text of limited length. Postgres cannot store the null character, or half of a character that
+ * was cut in two, so both are refused here.
+ */
 export const text = (maxLength: number) =>
   z
     .string()
     .min(1)
     .max(maxLength)
-    .refine((value) => !value.includes("\0"), "must not contain a null character");
+    .refine((value) => !value.includes("\0"), "must not contain a null character")
+    .refine((value) => value.isWellFormed(), "must not contain half a character");
 
 export const id = text(200);
 export const count = z.int().nonnegative();

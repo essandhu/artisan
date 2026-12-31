@@ -1,0 +1,335 @@
+import {
+  applyRunEvent,
+  newRunEventSchema,
+  runEventSchema,
+  type ActiveStatus,
+  type NewRunEvent,
+  type RunEvent,
+  type RunState,
+  type RunStatus,
+} from "@artisan/core";
+import type { ClientBase, Pool, QueryResult } from "pg";
+
+import { requireTransaction } from "./transaction.ts";
+
+/** The brief changed after the person last saw it, so their approval or edit does not apply. */
+export class StaleBriefError extends Error {
+  override readonly name = "StaleBriefError";
+}
+
+/**
+ * Records an event and every change that follows from it. This is the only way to change a run.
+ *
+ * `client` must be in a transaction, which the caller commits. Writers to the same run wait for
+ * each other until then, so keep it short. In a workflow, use DBOS's data source: an event written
+ * in an ordinary DBOS step can be recorded twice after a crash.
+ */
+export async function recordRunEvent(client: ClientBase, input: NewRunEvent): Promise<RunEvent> {
+  requireTransaction(client);
+  const event = newRunEventSchema.parse(input);
+  const { runId } = event;
+
+  const run = await lockRun(client, runId);
+  const state = applyRunEvent(run?.state ?? null, event);
+  if (run) checkBriefVersion(event, run.latestBrief);
+
+  const saved = run ? await updateRun(client, runId, state) : await insertRun(client, event, state);
+  // Another writer created the run first. It is visible now, so this refuses the event.
+  if (!saved) return recordRunEvent(client, event);
+
+  const { seq, at } = saved;
+  await applyToTables(client, event, at);
+  await client.query(
+    `insert into event
+       (run_id, seq, at, actor_kind, actor_id, task_id, attempt_id, type, version, payload)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [
+      runId,
+      seq,
+      at,
+      event.actor.kind,
+      event.actor.id,
+      event.taskId,
+      event.attemptId,
+      event.type,
+      event.version,
+      event.payload,
+    ],
+  );
+  return { ...event, seq, at: at.toISOString() };
+}
+
+/**
+ * Saves a brief's content as the run's next version and returns that version. Record
+ * `run.brief_ready` or `brief.edited` with it in the same transaction.
+ */
+export async function saveBrief(
+  client: ClientBase,
+  runId: string,
+  content: Record<string, unknown>,
+): Promise<number> {
+  requireTransaction(client);
+  // The lock makes two editors take turns, so the second one's edit is refused as stale.
+  await lockRun(client, runId);
+  const { rows } = await client.query<{ version: number }>(
+    `insert into brief (run_id, version, content)
+     select $1, coalesce(max(version), 0) + 1, $2 from brief where run_id = $1
+     returning version`,
+    [runId, content],
+  );
+  return only(rows).version;
+}
+
+/** Returns a run's events after `afterSeq`, in order. */
+export async function readRunEvents(
+  client: ClientBase | Pool,
+  runId: string,
+  afterSeq = 0,
+): Promise<RunEvent[]> {
+  const { rows } = await client.query<EventRow>(
+    "select * from event where run_id = $1 and seq > $2 order by seq",
+    [runId, afterSeq],
+  );
+  return rows.map((row) =>
+    runEventSchema.parse({
+      runId: row.run_id,
+      seq: row.seq,
+      at: row.at.toISOString(),
+      actor: { kind: row.actor_kind, id: row.actor_id },
+      ...(row.task_id !== null && { taskId: row.task_id }),
+      ...(row.attempt_id !== null && { attemptId: row.attempt_id }),
+      type: row.type,
+      version: row.version,
+      payload: row.payload,
+    }),
+  );
+}
+
+interface EventRow {
+  run_id: string;
+  seq: number;
+  at: Date;
+  actor_kind: string;
+  actor_id: string;
+  task_id: string | null;
+  attempt_id: string | null;
+  type: string;
+  version: number;
+  payload: unknown;
+}
+
+interface RunRow {
+  status: RunStatus;
+  requested: "pause" | "stop" | null;
+  resume_to: ActiveStatus | null;
+  latest_brief_version: number | null;
+}
+
+/** Makes other writers to this run wait until the transaction ends. */
+async function lockRun(client: ClientBase, runId: string) {
+  const { rows } = await client.query<RunRow>(
+    `select status, requested, resume_to, latest_brief_version
+     from run where id = $1 for update`,
+    [runId],
+  );
+  const row = rows[0];
+  return row && { state: toState(row), latestBrief: row.latest_brief_version };
+}
+
+function toState({ status, requested, resume_to }: RunRow): RunState {
+  switch (status) {
+    case "drafting":
+    case "running":
+    case "checking":
+      return { status, requested };
+    case "paused":
+      if (resume_to === null) throw new Error("A paused run has no state to resume to");
+      return { status, resumeTo: resume_to };
+    default:
+      return { status };
+  }
+}
+
+const stateColumns = (state: RunState) => [
+  state.status,
+  "requested" in state ? state.requested : null,
+  "resumeTo" in state ? state.resumeTo : null,
+];
+
+function checkBriefVersion(event: NewRunEvent, latest: number | null) {
+  const seen =
+    event.type === "run.approved"
+      ? event.payload.briefVersion
+      : event.type === "brief.edited"
+        ? event.payload.replaces
+        : latest;
+  if (seen !== latest) {
+    throw new StaleBriefError(
+      `${event.type} is for brief version ${String(seen)}, but the latest is ${String(latest)}`,
+    );
+  }
+}
+
+interface Saved {
+  seq: number;
+  at: Date;
+}
+
+// Both read the clock after waiting for other writers, so times follow the order of `seq`.
+// `now()` would give the time the transaction began.
+
+async function insertRun(client: ClientBase, event: NewRunEvent, state: RunState) {
+  if (event.type !== "run.created") throw new Error("Only run.created can create a run");
+  const { repoId, limits } = event.payload;
+  const { rows } = await client.query<Saved>(
+    `insert into run (id, repo_id, status, requested, resume_to,
+       limit_micro_usd, limit_minutes, limit_sandboxes, last_seq, created_at, updated_at)
+     select $1, $2, $3, $4, $5, $6, $7, $8, 1, clock_timestamp(), clock_timestamp()
+     on conflict (id) do nothing
+     returning last_seq as seq, updated_at as at`,
+    [
+      event.runId,
+      repoId,
+      ...stateColumns(state),
+      limits.microUsd,
+      limits.minutes,
+      limits.sandboxes,
+    ],
+  );
+  return rows[0];
+}
+
+async function updateRun(client: ClientBase, runId: string, state: RunState) {
+  const { rows } = await client.query<Saved>(
+    `update run set status = $2, requested = $3, resume_to = $4,
+       last_seq = last_seq + 1, updated_at = clock_timestamp()
+     where id = $1
+     returning last_seq as seq, updated_at as at`,
+    [runId, ...stateColumns(state)],
+  );
+  return only(rows);
+}
+
+/** Copies the facts an event carries into the tables that hold the current state. */
+async function applyToTables(client: ClientBase, event: NewRunEvent, at: Date): Promise<void> {
+  const { runId } = event;
+
+  switch (event.type) {
+    case "run.brief_ready":
+    case "brief.edited": {
+      const version =
+        event.type === "brief.edited" ? event.payload.version : event.payload.briefVersion;
+      await client.query("update run set latest_brief_version = $2 where id = $1", [
+        runId,
+        version,
+      ]);
+      return;
+    }
+
+    case "run.approved":
+      await client.query("update run set approved_brief_version = $2 where id = $1", [
+        runId,
+        event.payload.briefVersion,
+      ]);
+      await setLimits(client, runId, event.payload.limits);
+      return;
+
+    case "run.limits_changed":
+      await setLimits(client, runId, event.payload.limits);
+      return;
+
+    case "task.created": {
+      const { title, branch } = event.payload;
+      await client.query(
+        "insert into task (run_id, id, title, branch, created_at) values ($1, $2, $3, $4, $5)",
+        [runId, event.taskId, title, branch, at],
+      );
+      return;
+    }
+
+    case "attempt.started": {
+      const { role, model, reservedMicroUsd, minutes } = event.payload;
+      await client.query(
+        `insert into attempt
+           (run_id, id, task_id, role, model, reserved_micro_usd, limit_minutes, started_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+        [runId, event.attemptId, event.taskId, role, model, reservedMicroUsd, minutes, at],
+      );
+      return;
+    }
+
+    case "attempt.finished": {
+      const { outcome, commit, transcript, question } = event.payload;
+      const result = await client.query(
+        `update attempt set finished_at = $3, outcome = $4, commit = $5, transcript = $6,
+           question = $7
+         where run_id = $1 and id = $2 and finished_at is null`,
+        [runId, event.attemptId, at, outcome, commit, transcript, question],
+      );
+      requireOne(result, `Run ${runId} has no unfinished attempt ${event.attemptId}`);
+      return;
+    }
+
+    // Costs are running totals, so a repeated or late report must not lower one.
+    case "spend.recorded": {
+      const { totalMicroUsd, tokens } = event.payload;
+      const result = await client.query(
+        `update attempt set
+           tokens = case when $3 >= spent_micro_usd then $4 else tokens end,
+           spent_micro_usd = greatest(spent_micro_usd, $3)
+         where run_id = $1 and id = $2`,
+        [runId, event.attemptId, totalMicroUsd, tokens],
+      );
+      requireOne(result, `Run ${runId} has no attempt ${event.attemptId}`);
+      return;
+    }
+
+    case "check.started": {
+      const { checkId, command, commit } = event.payload;
+      await client.query(
+        `insert into check_result (run_id, id, command, commit, started_at)
+         values ($1, $2, $3, $4, $5)`,
+        [runId, checkId, command, commit, at],
+      );
+      return;
+    }
+
+    case "check.finished": {
+      const { checkId, result, exitCode, durationMs, log } = event.payload;
+      const updated = await client.query(
+        `update check_result set finished_at = $3, result = $4, exit_code = $5, duration_ms = $6,
+           log = $7
+         where run_id = $1 and id = $2 and finished_at is null`,
+        [runId, checkId, at, result, exitCode, durationMs, log],
+      );
+      requireOne(updated, `Run ${runId} has no unfinished check ${checkId}`);
+      return;
+    }
+
+    // The rest change only the run's state, or nothing outside the log.
+    default:
+      return;
+  }
+}
+
+async function setLimits(
+  client: ClientBase,
+  runId: string,
+  limits: { microUsd: number; minutes: number; sandboxes: number },
+) {
+  await client.query(
+    `update run set limit_micro_usd = $2, limit_minutes = $3, limit_sandboxes = $4
+     where id = $1`,
+    [runId, limits.microUsd, limits.minutes, limits.sandboxes],
+  );
+}
+
+function requireOne(result: QueryResult, problem: string) {
+  if (result.rowCount !== 1) throw new Error(problem);
+}
+
+function only<T>(rows: T[]): T {
+  const row = rows[0];
+  if (row === undefined) throw new Error("The query returned no row");
+  return row;
+}

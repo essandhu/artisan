@@ -49,7 +49,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 1
   - Done when: tests reject an invalid event and an illegal state change, and the user has reviewed every event type. All later tasks build on these.
 
-- [ ] **3. Database and event log. Plan first.** Add tables for repo, brief, run, task, attempt, check result and event, plus one function that writes a state change and its event together.
+- [x] **3. Database and event log. Plan first.** Add tables for repo, brief, run, task, attempt, check result and event, plus one function that writes a state change and its event together.
   - Needs: 2
   - Done when: tests against real Postgres show that a failed write leaves neither behind, and that parallel writers produce `seq` values with no gaps or repeats.
 
@@ -59,7 +59,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 ### A run without tokens
 
-- [ ] **5. Run workflow and budgets. Plan first.** Use DBOS to take a run from approved brief to finished checks, with pause, stop, and budget reserved before each attempt. End the agent before recording a pause or stop, because `applyRunEvent` cannot check that ([decision 8](../decisions/0008-events-and-run-states.md)).
+- [ ] **5. Run workflow and budgets. Plan first.** Use DBOS to take a run from approved brief to finished checks, with pause, stop, and budget reserved before each attempt. End the agent before recording a pause or stop, because `applyRunEvent` cannot check that ([decision 8](../decisions/0008-events-and-run-states.md)). Write events through the DBOS data source, never in an ordinary DBOS step ([decision 9](../decisions/0009-database-and-event-log.md)).
   - Needs: 3, 4
   - Done when: a fake run finishes, an over-budget run pauses without starting anything new, the monthly limit blocks a new run, and a restarted server continues from the last finished step.
 
@@ -131,9 +131,9 @@ Tasks 12, 15 and 16 are best done alone.
 
 ## Checked before planning
 
-These were confirmed in the published packages on December 30, 2026. They have not been tried in code.
+These were confirmed in the published packages on December 30, 2026. Except where noted, they have not been tried in code.
 
 - The Claude Agent SDK has a spending limit (`maxBudgetUsd`), `resume`, `interrupt()` and `streamInput()`. Its reported cost is an estimate, so the harness also needs its own record.
 - The SDK reads `ANTHROPIC_BASE_URL`, which could send model calls through the proxy. Task 9 must prove it.
-- DBOS has a Postgres data source with `runTransaction`. Task 3 must prove that our tables and events can share that transaction.
+- DBOS has a Postgres data source with `runTransaction`. Task 3 proved that our tables and events can share that transaction ([decision 9](../decisions/0009-database-and-event-log.md)).
 - Docker containers run in Claude Code's cloud sessions once `dockerd` is started, so tasks 8 and 9 can be built there.

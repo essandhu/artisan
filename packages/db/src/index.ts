@@ -1,3 +1,7 @@
+export { migrate } from "./migrate.ts";
+export { readRunEvents, recordRunEvent, saveBrief, StaleBriefError } from "./run-log.ts";
+export { inTransaction } from "./transaction.ts";
+
 /** Matches the database in compose.yaml. */
 const LOCAL_DATABASE_URL = "postgres://artisan:artisan@127.0.0.1:54329/artisan";
 
