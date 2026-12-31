@@ -2,7 +2,7 @@
 
 **Choice:**
 - `packages/sandbox/test/provider.test.ts` holds the rules for every sandbox provider. A new provider is added to the list at the top and must pass the whole file.
-- The suite uses only ordinary Linux commands and the provider interface, so it asks the same of the fake as of a real sandbox. The fake has small stand-ins for those commands, and a test can supply more, such as a `pnpm` that fails.
+- The suite uses only ordinary Linux commands and the provider interface, so it asks the same of the fake as of a real sandbox. The fake has small stand-ins for those commands, which refuse arguments they would handle differently. A test can supply more, such as a `pnpm` that fails.
 - The suite settles points the interface left open. Once a sandbox is gone, every call that uses it fails with `lost`, except `destroy`. A command that was killed or timed out has no exit code. Relative paths start where commands start.
 - A recording is a JSON file with the run's event log and, for each attempt, the events its agent reported. The live view shows the first, and the fake agent plays the second.
 - The fake agent plays the next attempt recorded for the role it is asked for. It obeys steering, stopping and limits, so its events can differ from the recording.

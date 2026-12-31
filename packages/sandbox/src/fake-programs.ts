@@ -24,9 +24,34 @@ export interface FakeProcess {
   run(argv: string[]): Promise<number>;
 }
 
-/** Just enough of the usual tools for a test to use the same commands in a real sandbox. */
+/** Throws unless there are this many arguments and none is an option. */
+function expectArguments({ args }: FakeProcess, tool: string, min: number, max = min) {
+  if (args.length < min || args.length > max || args.some((arg) => arg.startsWith("-"))) {
+    throw new Error(`the fake ${tool} does not support these arguments: ${args.join(" ")}`);
+  }
+}
+
+/**
+ * Throws unless each path plainly names a file. A real system looks up every part of a path such
+ * as `a.txt/` or `missing/../a.txt`, and may refuse it.
+ */
+function expectFilePaths({ args }: FakeProcess, tool: string) {
+  for (const path of args) {
+    const names = path.replace(/^\/|^(\.\.?\/)+/, "").split("/");
+    if (names.some((name) => name === "" || name === "." || name === "..")) {
+      throw new Error(`the fake ${tool} does not support the path ${path}`);
+    }
+  }
+}
+
+/**
+ * Just enough of the usual tools for a test to use the same commands in a real sandbox. Each
+ * refuses arguments it would handle differently, so that a command does not pass only here.
+ */
 export const standardPrograms: Record<string, FakeProgram> = {
   cat(process) {
+    expectArguments(process, "cat", 1, Infinity);
+    expectFilePaths(process, "cat");
     let code = 0;
     for (const path of process.args) {
       const content = process.read(path);
@@ -42,12 +67,11 @@ export const standardPrograms: Record<string, FakeProgram> = {
 
   /** Copies one file to a new name. Copying into a folder is refused. */
   cp(process) {
+    expectArguments(process, "cp", 2);
+    expectFilePaths(process, "cp");
     const [from = "", to = ""] = process.args;
     const target = posix.resolve(process.cwd, to);
     if (
-      process.args.length !== 2 ||
-      process.args.some((arg) => arg.startsWith("-")) ||
-      to.endsWith("/") ||
       process.isFolder(target) ||
       !process.isFolder(posix.dirname(target)) ||
       target === posix.resolve(process.cwd, from)
@@ -70,6 +94,7 @@ export const standardPrograms: Record<string, FakeProgram> = {
   },
 
   printenv(process) {
+    expectArguments(process, "printenv", 1);
     const value = process.env[process.args[0] ?? ""];
     if (value === undefined) return 1;
     process.stdout(`${value}\n`);
@@ -77,6 +102,7 @@ export const standardPrograms: Record<string, FakeProgram> = {
   },
 
   pwd(process) {
+    expectArguments(process, "pwd", 0);
     process.stdout(`${process.cwd}\n`);
     return 0;
   },
@@ -104,11 +130,10 @@ export const standardPrograms: Record<string, FakeProgram> = {
   },
 
   async sleep(process) {
-    const seconds = Number(process.args[0]);
-    if (!(seconds >= 0)) {
-      process.stderr("sleep: invalid time\n");
-      return 1;
-    }
+    expectArguments(process, "sleep", 1);
+    const [time = ""] = process.args;
+    if (!/^\d+(\.\d+)?$/.test(time)) throw new Error("the fake sleep takes a number of seconds");
+    const seconds = Number(time);
     // The global timer, which tests can replace with a fake clock.
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, seconds * 1000);

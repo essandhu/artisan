@@ -88,7 +88,7 @@ it("refuses an empty command, except after a final semicolon", async () => {
   expect((await run(provider, ref, "sh", "-c", "echo a; ")).output).toBe("a\n");
 });
 
-// A real cp fails on some of these, and puts the file somewhere else for the rest.
+// A real tool fails on these or does something else, so passing here would be misleading.
 it.each([
   "cp b.txt",
   "cp -r dir copy",
@@ -101,6 +101,21 @@ it.each([
   "cp b.txt b.txt/x",
   "cp b.txt ./b.txt",
   "cp b.txt dir/z dir",
+  "cp b.txt/ copy",
+  "cp b.txt copy/.",
+  "cp b.txt new/../copy",
+  "cat",
+  "cat -",
+  "cat -n b.txt",
+  "cat b.txt/",
+  "cat new/../b.txt",
+  "printenv",
+  "printenv A B",
+  "pwd -P",
+  "sleep",
+  "sleep 1m",
+  "sleep -1",
+  "sleep 0 0",
 ])("refuses `%s`, and changes nothing", async (line) => {
   const provider = new FakeSandboxProvider();
   const ref = await provider.create(spec);
@@ -110,10 +125,20 @@ it.each([
     files.map((path) => ({ path, content: Buffer.from(path) })),
   );
   const { output, exit } = await run(provider, ref, ...line.split(" "));
-  expect(output).toContain("fake cp");
+  expect(output).toContain(`fake ${line.split(" ")[0] ?? ""}`);
   expect(exit.code).toBe(1);
   for (const path of files) {
     expect(Buffer.from(await provider.readFile(ref, path, 100)).toString()).toBe(path);
+  }
+});
+
+it("accepts paths that start from the folder above, or from the root", async () => {
+  const provider = new FakeSandboxProvider();
+  const ref = await provider.create(spec);
+  await provider.writeFiles(ref, [{ path: "dir/z", content: Buffer.from("z") }]);
+  for (const path of ["../dir/z", "./z", "/workspace/dir/z"]) {
+    const command = { idempotencyKey: path, argv: ["cat", path], cwd: "dir", maxSeconds: 60 };
+    expect((await follow(provider, await provider.exec(ref, command))).output, path).toBe("z");
   }
 });
 
