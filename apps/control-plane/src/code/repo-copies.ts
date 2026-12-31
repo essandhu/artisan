@@ -15,8 +15,10 @@ export interface Remote {
 }
 
 export interface DownloadLimits {
-  /** How large a copy may become by downloading. */
+  /** How much one download may bring. */
   bytes: number;
+  /** How large a copy may be, with all the work saved in it, for another download to start. */
+  copyBytes: number;
   ms: number;
 }
 
@@ -57,6 +59,20 @@ export class RepoCopy {
     return found.toString().trim() === "commit";
   }
 
+  /** Returns the content of each of these, in the same order. */
+  async read(hashes: string[]): Promise<Buffer[]> {
+    const input = Buffer.from(hashes.map((name) => `${name}\n`).join(""));
+    const printed = await this.run(["cat-file", "--batch"], { input });
+    let offset = 0;
+    return hashes.map(() => {
+      // Before each one comes a line that ends with its size, and after it a line end.
+      const start = printed.indexOf("\n", offset) + 1;
+      const size = Number(printed.toString("latin1", offset, start).trim().split(" ").at(-1));
+      offset = start + size + 1;
+      return printed.subarray(start, start + size);
+    });
+  }
+
   /** Names a commit for good, which also keeps it. If the name is taken, that commit is returned. */
   async nameOnce(name: string, commit: string): Promise<string> {
     try {
@@ -78,12 +94,17 @@ export class RepoCopy {
     const { protocol } = new URL(url);
     const newest = "refs/heads/newest";
     const watch = async () => {
-      if ((await sizeOf(this.#folder)) > limits.bytes) {
+      if ((await sizeOf(arriving)) > limits.bytes) {
         throw new Error(
           `The repo is larger than ${String(limits.bytes / 1_000_000)} MB, which is the most that can be downloaded`,
         );
       }
     };
+    if ((await sizeOf(this.#git)) > limits.copyBytes) {
+      throw new Error(
+        `The work of unfinished runs on this repo takes up more than ${String(limits.copyBytes / 1_000_000)} MB. Finish or stop some of them first`,
+      );
+    }
     try {
       await initialise(arriving);
       // With what is already here, only the rest has to be sent.
@@ -100,13 +121,12 @@ export class RepoCopy {
         },
       );
       await watch();
-      const name = `refs/artisan/downloaded/${hash(branch)}`;
+      // A name of its own, because another download of this repo may end at the same moment.
+      const name = `refs/artisan/arrived/${randomUUID()}`;
       await this.run(["fetch", "--quiet", "--no-tags", arriving, `+${newest}:${name}`], {
         protocol: "file",
       });
-      const commit = await this.find(name);
-      if (commit === undefined) throw new Error("The download brought no commit");
-      return commit;
+      return await this.#take(name);
     } finally {
       await remove(arriving);
     }
@@ -141,6 +161,11 @@ export class RepoCopy {
     parts.push("done\n");
     const input = Buffer.concat(parts.map((part) => Buffer.from(part)));
     await this.run(["fast-import", "--quiet", "--done", "--date-format=raw"], { input });
+    return this.#take(name);
+  }
+
+  /** Returns the commit that a passing name stands for. Nothing here deletes a commit without one. */
+  async #take(name: string): Promise<string> {
     const commit = await this.find(name);
     if (commit === undefined) throw new Error("Git made no commit");
     await this.run(["update-ref", "-d", name, commit]);
@@ -164,18 +189,21 @@ const initialise = (folder: string) =>
 const remove = (folder: string) =>
   rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
+/** Counts what is there. Files and folders may come and go meanwhile. */
 async function sizeOf(folder: string): Promise<number> {
-  const entries = await readdir(folder, { recursive: true });
+  const entries = await readdir(folder, { withFileTypes: true }).catch(nothingIfGone);
   const sizes = await Promise.all(
-    // Git may have just renamed or removed it.
-    entries.map((name) =>
-      stat(join(folder, name)).then(
-        (info) => info.size,
-        () => 0,
-      ),
-    ),
+    (entries ?? []).map(async (entry) => {
+      const path = join(folder, entry.name);
+      if (entry.isDirectory()) return sizeOf(path);
+      return (await stat(path).catch(nothingIfGone))?.size ?? 0;
+    }),
   );
   return sizes.reduce((sum, size) => sum + size, 0);
+}
+
+function nothingIfGone(error: NodeJS.ErrnoException): undefined {
+  if (error.code !== "ENOENT") throw error;
 }
 
 interface Use {

@@ -1,13 +1,17 @@
 import { expect, it } from "vitest";
 
-import { readChanges } from "../src/code/changes.ts";
+import { readChanges, type Base } from "../src/code/changes.ts";
 
 const LIMITS = { files: 5, bytes: 100 };
-const BASE = new Map([
-  ["README.md", { mode: "100644" }],
-  ["src/app.ts", { mode: "100644" }],
-  ["lib/theirs", { mode: "160000" }],
-]);
+/** A repo with one file, a submodule and these links. */
+const baseWith = (links: Record<string, string> = {}): Base => ({
+  files: new Map([
+    ...["README.md", "src/app.ts"].map((path) => [path, { mode: "100644", hash: "" }] as const),
+    ["lib/theirs", { mode: "160000", hash: "" }],
+    ...Object.keys(links).map((path) => [path, { mode: "120000", hash: "" }] as const),
+  ]),
+  links: new Map(Object.entries(links)),
+});
 const bytes = (path: string) => Buffer.from(path).toString("latin1");
 
 /** What a sandbox prints for these files. */
@@ -23,7 +27,7 @@ function print(
   const contents = files.map(({ content = "" }) => content).join("");
   return Buffer.from(`${JSON.stringify({ files: listed, deleted })}\n${contents}${extra}`);
 }
-const read = (printed: Buffer) => readChanges(printed, BASE, LIMITS);
+const read = (printed: Buffer, base = baseWith()) => readChanges(printed, base, LIMITS);
 const link = (path: string, target: string) => print([{ path, mode: "120000", content: target }]);
 
 it("reads changed and deleted files", () => {
@@ -59,6 +63,10 @@ it.each([
   "GIT~1/config",
   ".g\u200cit/config",
   ".git::$INDEX_ALLOCATION/config",
+  ".git ::$INDEX_ALLOCATION/config",
+  ".git.:x/config",
+  "git~1 :x/config",
+  ".git:a\nb/config",
   "..\\outside",
   "a\0b",
 ])("refuses the path %j", (path) => {
@@ -82,6 +90,7 @@ it.each([
   ["src/a", "here/../../b"],
   ["src/a", "./../../b"],
   ["a", ".git/config"],
+  ["a", ".git ::$INDEX_ALLOCATION/config"],
   ["a", "C:\\Windows"],
   ["a", "..\\b"],
   ["a", ""],
@@ -98,6 +107,31 @@ it.each([
   expect(read(link(path, target))).toHaveLength(1);
 });
 
+it("refuses a link that leads outside through others", () => {
+  const base = baseWith({ ext: "/etc", up: "src/deep/far", odd: "src/x/../../README.md" });
+  for (const [path, target] of [
+    ["a", "ext/passwd"],
+    ["src/a", "../ext"],
+  ] as const) {
+    expect(() => read(link(path, target), base)).toThrow("leads outside");
+  }
+  // `odd` climbs two levels from `src/x`, so it matters how deep that is.
+  expect(() => read(link("src/x", "../src/deep"), base)).not.toThrow();
+  expect(() => read(link("src/x", "../lib/.."), base)).toThrow("leads outside");
+  expect(() => read(link("src/x", ".."), base)).toThrow('leads outside the repo: "odd"');
+  // What the repo already had stays, and so do links that lead in a circle.
+  expect(read(link("a", "up/b"), base)).toHaveLength(1);
+  expect(read(link("a", "a"), base)).toHaveLength(1);
+});
+
+it.each([".gitmodules", ".GITMODULES ", "GITMOD~1", "sub/.gitmodules"])(
+  "refuses the link %j, with which git would refuse the commit",
+  (path) => {
+    expect(() => read(link(path, "README.md"))).toThrow("must not be a link");
+    expect(read(print([{ path }]))).toHaveLength(1);
+  },
+);
+
 it("refuses what does not add up", () => {
   const file = { path: "a", content: "abc" };
   expect(() => read(Buffer.from("not json\n"))).toThrow("did not say plainly");
@@ -109,6 +143,7 @@ it("refuses what does not add up", () => {
   expect(() => read(print([], { deleted: ["never.txt"] }))).toThrow("never there");
   expect(() => read(print([{ path: "lib/theirs/a" }]))).toThrow("submodule");
   expect(() => read(print([], { deleted: ["lib/theirs"] }))).toThrow("submodule");
+  expect(() => read(print([{ path: "lib" }]))).toThrow("submodule");
 });
 
 it("refuses too many files and too much in them, and says where most are", () => {

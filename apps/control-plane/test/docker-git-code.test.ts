@@ -52,7 +52,7 @@ afterAll(async () => {
   await rm(folder, { recursive: true, force: true });
 });
 
-async function open(commit?: string): Promise<SandboxRef> {
+async function create(): Promise<SandboxRef> {
   const ref = await sandboxes.create({
     ...SETUP.sandbox,
     source: { kind: "image", name: TEST_IMAGE_WITH_GIT },
@@ -61,6 +61,11 @@ async function open(commit?: string): Promise<SandboxRef> {
     idempotencyKey: randomUUID(),
   });
   made.push(ref);
+  return ref;
+}
+
+async function open(commit?: string): Promise<SandboxRef> {
+  const ref = await create();
   const key = { idempotencyKey: `${ref.id}/load`, repoId: "repo-1" };
   // Twice at once, as when a person opens the preview while the agent's code is loading.
   await Promise.all([1, 2].map(() => code.load(ref, { ...key, ...(commit && { commit }) })));
@@ -82,7 +87,7 @@ async function run(ref: SandboxRef, script: string): Promise<string> {
 const show = async (...args: string[]) =>
   (await git(join(folder, hash("repo-1"), "repo.git"), args)).toString();
 const changesIn = async (commit: string | null) =>
-  (await show("diff-tree", "-r", "--no-renames", "--name-status", origin.first, commit ?? ""))
+  (await show("diff-tree", "-r", "--no-renames", "--name-status", `${commit ?? ""}^`, commit ?? ""))
     .trim()
     .split("\n")
     .map((line) => line.replace("\t", " "));
@@ -111,7 +116,8 @@ it("saves everything the agent changed, whether it committed or not, under its o
     mkdir ignored; echo no > ignored/a; echo no > other.log
     echo changed > kept.log
     head -c 3000000 /dev/urandom > image.bin
-    mkdir -p made/inner; cd made; git init --quiet; echo a > inner/a`,
+    mkdir -p made/inner; cd made; git init --quiet; echo a > inner/a
+    echo no > inner/b.log; mkdir ignored; echo no > ignored/a; echo c > .gitignore; echo no > c`,
   );
   const commit = await save(ref);
   expect(await changesIn(commit)).toEqual([
@@ -121,6 +127,7 @@ it("saves everything the agent changed, whether it committed or not, under its o
     "A image.bin",
     "M kept.log",
     "A link",
+    "A made/.gitignore",
     "A made/inner/a",
     "M src/app.ts",
     'A "src/new \\303\\274.ts"',
@@ -157,6 +164,40 @@ it("saves the work of an agent that broke the repo's git folder or set traps in 
   expect(await show("show", `${commit ?? ""}:src/app.ts`)).toBe("2\n");
 });
 
+it("leaves the line endings of a repo as they are", async () => {
+  // Committed as they are, although the attributes ask for something else.
+  await origin.git("config", "core.autocrlf", "false");
+  await origin.commit({
+    "win/a.txt": "1\r\n2\r\n",
+    "win/b.txt": "1\r\n2\r\n",
+    "win/c.cmd": "1\r\n",
+  });
+  await origin.commit({ "win/.gitattributes": "*.txt text=auto\n*.cmd text eol=crlf\n" });
+  expect(await save(await open())).toBeNull();
+
+  const edited = await open();
+  await run(edited, "printf '3\\r\\n' >> win/a.txt");
+  const commit = (await save(edited)) ?? "";
+  expect(await show("diff-tree", "-r", "--name-only", `${commit}^`, commit)).toBe("win/a.txt\n");
+  expect(await show("show", `${commit}:win/a.txt`)).toBe("1\r\n2\r\n3\r\n");
+});
+
+it.each([
+  ["adds a file to it", "echo a > lib/theirs/new.txt"],
+  ["fills it with a repo", "cd lib/theirs; git init --quiet; echo a > a"],
+  ["removes it", "rm -r lib/theirs"],
+  ["replaces the folder above it", "rm -r lib; echo a > lib"],
+  ["replaces the folder above it with a link", "mv lib real; ln -s real lib"],
+])("refuses to save when an agent changes a submodule: it %s", async (_, script) => {
+  await origin.git("update-index", "--add", "--cacheinfo", `160000,${origin.first},lib/theirs`);
+  await origin.git("commit", "--quiet", "--allow-empty", "-m", "Add a submodule");
+  const untouched = await open();
+  expect(await save(untouched)).toBeNull();
+  const ref = await open();
+  await run(ref, script);
+  await expect(save(ref)).rejects.toThrow("belongs to a submodule");
+});
+
 it("refuses links out of the repo, and does not read through them", async () => {
   const outside = await open();
   await run(outside, "ln -s /etc/passwd stolen");
@@ -180,4 +221,21 @@ it("refuses too much, and says where it is", async () => {
   const large = await open();
   await run(large, "head -c 6000000 /dev/zero > zeros");
   await expect(save(large)).rejects.toThrow("6.0 MB");
+});
+
+it("stops saving when it takes too long", async () => {
+  const other = await mkdtemp(join(tmpdir(), "copies-"));
+  const hasty = new GitCode({
+    ...{ sandboxes, folder: other, database: database.pool, url: () => origin.url },
+    limits: { sandboxSeconds: 3 },
+  });
+  const ref = await create();
+  const repoId = "repo-1";
+  await hasty.load(ref, { idempotencyKey: `${ref.id}/load`, repoId });
+  // Takes no space, but long to read.
+  await run(ref, "for i in 1 2 3 4 5 6 7 8; do truncate -s 3G large-$i; done");
+  const saving = hasty.save(ref, { idempotencyKey: `${ref.id}/save`, repoId, branch: "artisan/x" });
+  await expect(saving).rejects.toThrow("It took too long");
+  hasty.close();
+  await rm(other, { recursive: true });
 });

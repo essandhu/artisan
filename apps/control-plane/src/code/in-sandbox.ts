@@ -4,9 +4,10 @@
  * includes. An agent may have changed anything it uses, so the harness trusts none of its answers.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 const MAX_LISTING_BYTES = 200_000_000;
 
@@ -51,9 +52,7 @@ function save() {
         return [entry.slice(tab + 1), `${mode} ${hash}`];
       }),
   );
-  const submodules = [...base].flatMap(([path, is]) => (is.startsWith("160000") ? [path] : []));
-  const isInSubmodule = (path: string) =>
-    submodules.some((folder) => `${path}/`.startsWith(`${folder}/`));
+  const isSubmodule = (path: string) => base.get(path)?.startsWith("160000") ?? false;
 
   const gitFolder = mkdtempSync(join(tmpdir(), "artisan-save-"));
   const git = (args: string[], input?: Buffer, workTree = ".") =>
@@ -65,6 +64,9 @@ function save() {
         GIT_WORK_TREE: ".",
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_CONFIG_NOSYSTEM: "1",
+        // Git leaves the line endings of a file alone if the version before had the same ones, and
+        // looks for that version here. Without it, an edited file may have all of them changed.
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: resolve(".git/objects"),
       },
       maxBuffer: MAX_LISTING_BYTES,
       stdio: [input ? "pipe" : "ignore", "pipe", "inherit"],
@@ -73,53 +75,73 @@ function save() {
   execFileSync("git", ["init", "--quiet", "--bare", "--template=", gitFolder], {
     stdio: ["ignore", "ignore", "inherit"],
   });
+  const inList = (paths: Iterable<string>) =>
+    Buffer.from([...paths].map((path) => `${path}\0`).join(""), "latin1");
+  const fromList = (list: Buffer) => list.toString("latin1").split("\0").filter(Boolean);
 
   const found = new Set<string>();
+  const nested = new Set<string>();
   /** Goes into folders that are repos of their own, which git lists only by name. */
-  const findNew = (folder: string) => {
-    const listed = git(
-      ["ls-files", "--others", "--exclude-standard", "-z"],
-      undefined,
-      `./${folder}`,
-    );
-    for (const name of listed.toString("latin1").split("\0").filter(Boolean)) {
+  const findNew = (folder: string, into: Set<string>) => {
+    const args = ["ls-files", "--others", "--exclude-standard", "-z"];
+    for (const name of fromList(git(args, undefined, `./${folder}`))) {
       const path = `${folder}${name}`;
-      if (isInSubmodule(path)) continue;
-      if (path.endsWith("/")) findNew(path);
-      else found.add(path);
+      if (path.endsWith("/")) findNew(path, nested);
+      else into.add(path);
     }
   };
-  findNew("");
-  // Also those that the repo holds although it ignores them.
-  for (const path of base.keys()) {
-    if (!isInSubmodule(path) && isFile(path)) found.add(path);
-  }
+  findNew("", found);
+  // There, git knew nothing of what the folders above ignore.
+  const ignored = new Set(fromList(findIgnored(git, inList(nested))));
+  for (const path of nested) if (!ignored.has(path)) found.add(path);
 
-  const list = Buffer.from([...found].map((path) => `${path}\0`).join(""), "latin1");
-  git(["update-index", "--add", "-z", "--stdin"], list);
+  // Starts from the commit. What is as it was there is not looked at again, because git might want
+  // to change its line endings.
+  const files = [...base.keys()].filter((path) => !isSubmodule(path));
+  const seed = files.map((path) => `${base.get(path) ?? ""}\t${path}`);
+  git(["update-index", "-z", "--index-info"], inList(seed));
+  const missing = files.filter((path) => !isFile(path));
+  git(["update-index", "--force-remove", "-z", "--stdin"], inList(missing));
+  const isMissing = new Set(missing);
+  for (const path of files.filter((path) => !isMissing.has(path))) {
+    const was = base.get(path) ?? "";
+    // Also those that the repo holds although it ignores them.
+    if (describe(path, was) === was) found.delete(path);
+    else found.add(path);
+  }
+  // A submodule cannot be saved. These are only listed, so that the harness hears of the change.
+  const inSubmodule = [...found].filter((path) =>
+    path.split("/").some((_, i, names) => isSubmodule(names.slice(0, i + 1).join("/"))),
+  );
+  for (const path of inSubmodule) found.delete(path);
+
+  // Skips one that has gone since, because an app that is still running may use such files.
+  git(["update-index", "--add", "--remove", "-z", "--stdin"], inList(found));
   const changed: { path: string; mode: string; hash: string }[] = [];
   const kept = new Set<string>();
-  const staged = git(["ls-files", "--stage", "-z"]).toString("latin1");
-  for (const entry of staged.split("\0").filter(Boolean)) {
+  for (const entry of fromList(git(["ls-files", "--stage", "-z"]))) {
     const tab = entry.indexOf("\t");
     const path = entry.slice(tab + 1);
     const [mode = "", hash = ""] = entry.slice(0, tab).split(" ");
     kept.add(path);
     if (base.get(path) !== `${mode} ${hash}`) changed.push({ path, mode, hash });
   }
-  const deleted = [...base.keys()].filter((path) => !kept.has(path) && !isInSubmodule(path));
+  const deleted = [...base.keys()].filter((path) =>
+    isSubmodule(path) ? !isFolder(path) : !kept.has(path),
+  );
 
   const hashes = Buffer.from(changed.map(({ hash }) => `${hash}\n`).join(""));
   const sizes = git(["cat-file", "--batch-check=%(objectsize)"], hashes).toString().split("\n");
-  const files = changed.map(({ path, mode }, i) => ({ path, mode, size: Number(sizes[i]) }));
-  process.stdout.write(`${JSON.stringify({ files, deleted })}\n`);
+  const printed = changed.map(({ path, mode }, i) => ({ path, mode, size: Number(sizes[i]) }));
+  const refused = inSubmodule.map((path) => ({ path, mode: "100644", size: 0 }));
+  process.stdout.write(`${JSON.stringify({ files: [...refused, ...printed], deleted })}\n`);
 
   const maxBytes = Number(rest[0]);
-  if (files.reduce((sum, { size }) => sum + size, 0) <= maxBytes) {
+  if (printed.reduce((sum, { size }) => sum + size, 0) <= maxBytes) {
     // Before each one comes a line that describes it, and after it a line end.
     const contents = git(["cat-file", "--batch"], hashes);
     let offset = 0;
-    for (const { size } of files) {
+    for (const { size } of printed) {
       const start = contents.indexOf("\n", offset) + 1;
       process.stdout.write(contents.subarray(start, start + size));
       offset = start + size + 1;
@@ -129,13 +151,49 @@ function save() {
   rmSync(file);
 }
 
-/** Whether there is a file or link, in folders that are real ones and not links. */
-function isFile(path: string): boolean {
+/** Returns those of these paths that an ignore file in any folder above them leaves out. */
+function findIgnored(git: (args: string[], input: Buffer) => Buffer, paths: Buffer): Buffer {
+  try {
+    return git(["check-ignore", "--no-index", "-z", "--stdin"], paths);
+  } catch (error) {
+    // This is how it says that there are none.
+    if ((error as { status?: unknown }).status === 1) return Buffer.alloc(0);
+    throw error;
+  }
+}
+
+/** The mode and hash of a file with exactly the bytes it has now, as the listing gives them. */
+function describe(path: string, like: string): string | undefined {
+  const name = Buffer.from(path, "latin1");
+  const info = lstatSync(name, { throwIfNoEntry: false });
+  if (!info) return undefined;
+  const isLink = info.isSymbolicLink();
+  const content = isLink ? readlinkSync(name, { encoding: "buffer" }) : readFileSync(name);
+  const mode = isLink ? "120000" : info.mode & 0o100 ? "100755" : "100644";
+  const [, was = ""] = like.split(" ");
+  const digest = createHash(was.length === 64 ? "sha256" : "sha1")
+    .update(`blob ${String(content.length)}\0`)
+    .update(content)
+    .digest("hex");
+  return `${mode} ${digest}`;
+}
+
+/** What is at a path, unless one of the folders above it is missing or a link. */
+function look(path: string): Stats | undefined {
   const names = path.split("/");
-  return names.every((_, i) => {
-    const part = Buffer.from(names.slice(0, i + 1).join("/"), "latin1");
+  for (let i = 1; ; i++) {
+    const part = Buffer.from(names.slice(0, i).join("/"), "latin1");
     const info = lstatSync(part, { throwIfNoEntry: false });
-    if (i < names.length - 1) return info?.isDirectory() ?? false;
-    return info !== undefined && (info.isFile() || info.isSymbolicLink());
-  });
+    if (i === names.length) return info;
+    if (!info?.isDirectory()) return undefined;
+  }
+}
+
+function isFolder(path: string): boolean {
+  return look(path)?.isDirectory() ?? false;
+}
+
+function isFile(path: string): boolean {
+  const info = look(path);
+  return info !== undefined && (info.isFile() || info.isSymbolicLink());
 }

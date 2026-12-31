@@ -11,7 +11,7 @@ import {
 import { hasUnfinishedRun, readRepo, type Queryable, type RepoView } from "@artisan/db";
 
 import { plainText } from "../problem.ts";
-import { readChanges, readTree, type ChangeLimits } from "./changes.ts";
+import { linksIn, readChanges, readTree, type ChangeLimits } from "./changes.ts";
 import {
   hash,
   RepoCopies,
@@ -40,7 +40,7 @@ export interface CodeLimits {
 }
 
 const DEFAULT_LIMITS: CodeLimits = {
-  download: { bytes: 200_000_000, ms: 10 * 60_000 },
+  download: { bytes: 200_000_000, copyBytes: 2_000_000_000, ms: 10 * 60_000 },
   changes: { files: 5000, bytes: 50_000_000 },
   sandboxSeconds: 300,
 };
@@ -109,13 +109,16 @@ export class GitCode implements CodeTransfer {
         if (commit !== undefined && loaded !== commit) {
           throw new Error("This sandbox already has other code");
         }
+        const isLoaded = `refs/artisan/ready/${idOf(sandbox)}`;
+        if (await copy.find(isLoaded)) return;
 
         const bundle = `/tmp/artisan-${randomUUID()}`;
-        const content = await copy.pack(name, this.#limits.download.bytes * 2);
+        const content = await copy.pack(name, this.#limits.download.copyBytes);
         await this.#options.sandboxes.writeFiles(sandbox, [{ path: bundle, content }]);
         // Only the first try with this key runs, with the bundle that it sent.
         const args = ["load", bundle, name, repo.defaultBranch];
         await this.#run(sandbox, `${idempotencyKey}/run`, args, 0);
+        await copy.nameOnce(isLoaded, loaded);
       }),
     );
   }
@@ -152,7 +155,14 @@ export class GitCode implements CodeTransfer {
     const args = ["save", path, String(limits.bytes)];
     const maxBytes = limits.bytes + MAX_HEADER_BYTES;
     const printed = await this.#run(sandbox, randomUUID(), args, maxBytes);
-    const changes = readChanges(printed, readTree(listing), limits);
+    const files = readTree(listing);
+    const links = linksIn(files);
+    const targets = await copy.read(links.map(({ hash }) => hash));
+    const leadsTo = links.map(({ path }, i): [string, string] => [
+      path,
+      targets[i]?.toString("latin1") ?? "",
+    ]);
+    const changes = readChanges(printed, { files, links: new Map(leadsTo) }, limits);
     if (changes.length === 0) return base;
     const message = `Changes for ${branch}`;
     const commit = await copy.commit(base, changes, { message, author: AUTHOR });
@@ -221,5 +231,5 @@ export class GitCode implements CodeTransfer {
   }
 }
 
-const loadedInto = ({ provider, id }: SandboxRef) =>
-  `refs/artisan/loaded/${hash(`${provider}\0${id}`)}`;
+const idOf = ({ provider, id }: SandboxRef) => hash(`${provider}\0${id}`);
+const loadedInto = (sandbox: SandboxRef) => `refs/artisan/loaded/${idOf(sandbox)}`;

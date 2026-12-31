@@ -25,26 +25,44 @@ export interface ChangeLimits {
   bytes: number;
 }
 
-/** The files of a commit, as `git ls-tree -r -z` lists them, by path. */
-export function readTree(listing: Buffer): Map<string, { mode: string }> {
+/** The commit that a sandbox was given. Names hold bytes, as in `Change`. */
+export interface Base {
+  /** The mode and hash of each file, by its path. */
+  files: Map<string, { mode: string; hash: string }>;
+  /** Where each link leads, by its path. */
+  links: Map<string, string>;
+}
+
+/** Reads what `git ls-tree -r -z` prints. */
+export function readTree(listing: Buffer): Base["files"] {
   const entries = listing.toString("latin1").split("\0").filter(Boolean);
   return new Map(
     entries.map((entry) => {
       const tab = entry.indexOf("\t");
-      return [entry.slice(tab + 1), { mode: entry.slice(0, 6) }];
+      const [mode = "", , hash = ""] = entry.slice(0, tab).split(" ");
+      return [entry.slice(tab + 1), { mode, hash }];
     }),
   );
 }
 
-/** Any spelling that some system takes for `.git`, whose content git itself would trust. */
-const isGitFolder = (name: string) => {
-  const plain = name
+/** Which of these are links. */
+export const linksIn = (files: Base["files"]) =>
+  [...files].flatMap(([path, { mode, hash }]) => (mode === LINK ? [{ path, hash }] : []));
+
+/** A name without what some systems leave out when they look it up. */
+const plainName = (name: string) =>
+  name
     .normalize("NFKC")
     .replace(/[\p{Cf}\p{Mn}]/gu, "")
-    .replace(/[ .]+$|:.*$/g, "")
+    // Windows leaves out the name of a stream first, and then what is at the end.
+    .replace(/:.*$/s, "")
+    .replace(/[ .]+$/, "")
     .toLowerCase();
-  return plain === ".git" || /^git~\d+$/.test(plain);
-};
+/** Any spelling that some system takes for `.git`, whose content git itself would trust. */
+const isGitFolder = (name: string) => /^(\.git|git~\d+)$/.test(plainName(name));
+/** Git refuses to check out a commit in which this file is a link. */
+const isModulesFile = (name: string) =>
+  /^(\.gitmodules|gitmod~\d+|gi7eba~\d+)$/.test(plainName(name));
 
 function readPath(raw: string): string {
   const path = Buffer.from(raw, "latin1").toString("utf8");
@@ -60,8 +78,8 @@ function readPath(raw: string): string {
 const show = (path: string) => JSON.stringify(path.slice(0, 200));
 
 /**
- * Whether a link stays in the repo wherever its folders lead. `..` counts only at the start, where
- * the folders above are real ones. After another name it could go up from wherever a link leads.
+ * Whether where a link leads is plainly in the repo. `..` counts only at the start, where the
+ * folders above are real ones. After another name it could go up from wherever a link leads.
  */
 function staysInside(path: string, target: string): boolean {
   if (target === "" || /^\/|\\|\0|^[A-Za-z]:/.test(target)) return false;
@@ -72,15 +90,59 @@ function staysInside(path: string, target: string): boolean {
   return up < path.split("/").length && !rest.includes("..") && !rest.some(isGitFolder);
 }
 
+/** Systems give up after about this many links in a row. */
+const MAX_LINKS = 40;
+
+/** Whether following a link, and every link on its way, leads out of the repo. */
+function leadsOutside(link: string, links: Map<string, string>): boolean {
+  let at: string[] = [];
+  const left = link.split("/");
+  for (let followed = 0; left.length > 0;) {
+    const name = left.shift() ?? "";
+    if (name === "" || name === ".") continue;
+    if (name === "..") {
+      if (at.length === 0) return true;
+      at = at.slice(0, -1);
+      continue;
+    }
+    const target = links.get([...at, name].join("/"));
+    if (target === undefined) {
+      at.push(name);
+      continue;
+    }
+    if (target.startsWith("/")) return true;
+    if (++followed > MAX_LINKS) return false;
+    left.unshift(...target.split("/"));
+  }
+  return false;
+}
+
+/**
+ * Also looks at the links that the agent did not touch, because a new link can go through one of
+ * them, and one of them can lead elsewhere once a folder on its way is a link.
+ */
+function requireLinksInside(base: Base, changes: Change[]): void {
+  const links = new Map(base.links);
+  for (const { path, ...change } of changes) {
+    links.delete(path);
+    if (change.mode === LINK) links.set(path, change.content.toString("latin1"));
+  }
+  for (const [path, target] of links) {
+    const isOld = base.links.get(path) === target && leadsOutside(path, base.links);
+    if (!isOld && leadsOutside(path, links)) throw outsideError(path);
+  }
+}
+
+const outsideError = (path: string) =>
+  new Error(
+    `The agent left a link that leads outside the repo: ${show(Buffer.from(path, "latin1").toString("utf8"))}`,
+  );
+
 /**
  * Reads the files that an agent changed from what a sandbox printed. All of it is untrusted, so it
  * throws unless every path and link plainly stays inside the repo.
  */
-export function readChanges(
-  printed: Buffer,
-  base: Map<string, { mode: string }>,
-  limits: ChangeLimits,
-): Change[] {
+export function readChanges(printed: Buffer, base: Base, limits: ChangeLimits): Change[] {
   const lineEnd = printed.indexOf("\n");
   let header: z.infer<typeof headerSchema>;
   try {
@@ -97,13 +159,17 @@ export function readChanges(
     );
   }
 
-  const submodules = [...base].flatMap(([path, { mode }]) => (mode === SUBMODULE ? [path] : []));
+  const submodules = [...base.files].flatMap(([path, { mode }]) =>
+    mode === SUBMODULE ? [path] : [],
+  );
   const seen = new Set<string>();
   const check = (raw: string) => {
     const path = readPath(raw);
     if (seen.has(raw)) throw new Error(`The sandbox listed ${show(path)} twice`);
     seen.add(raw);
-    if (submodules.some((folder) => `${raw}/`.startsWith(`${folder}/`))) {
+    // Also a file in place of a folder that holds one.
+    const isOver = (a: string, b: string) => `${b}/`.startsWith(`${a}/`);
+    if (submodules.some((folder) => isOver(folder, raw) || isOver(raw, folder))) {
       throw new Error(`${show(path)} belongs to a submodule, which cannot be changed`);
     }
     return path;
@@ -111,7 +177,7 @@ export function readChanges(
 
   const changes: Change[] = deleted.map((path) => {
     check(path);
-    if (!base.has(path)) throw new Error("The sandbox deleted a file that was never there");
+    if (!base.files.has(path)) throw new Error("The sandbox deleted a file that was never there");
     return { path, mode: null };
   });
   let offset = lineEnd + 1;
@@ -120,12 +186,16 @@ export function readChanges(
     const content = printed.subarray(offset, offset + size);
     if (content.length !== size) throw new Error("The sandbox sent less than it said");
     offset += size;
-    if (mode === LINK && !staysInside(path, content.toString("utf8"))) {
-      throw new Error(`The agent left a link that leads outside the repo: ${show(path)}`);
+    if (mode === LINK) {
+      if (!staysInside(path, content.toString("utf8"))) throw outsideError(raw);
+      if (isModulesFile(path.split("/").at(-1) ?? "")) {
+        throw new Error(`${show(path)} must not be a link, because git would refuse the commit`);
+      }
     }
     changes.push({ path: raw, mode, content });
   }
   if (offset !== printed.length) throw new Error("The sandbox sent more than it said");
+  requireLinksInside(base, changes);
   return changes;
 }
 

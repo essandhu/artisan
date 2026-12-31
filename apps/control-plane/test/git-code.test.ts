@@ -70,7 +70,7 @@ function start(node: FakeProgram = saying([]), options: Partial<GitCodeOptions> 
     code.load(ref, { idempotencyKey: `${ref.id}/load`, repoId, ...(commit && { commit }) });
   const save = (ref: SandboxRef, repoId = "repo-1") =>
     code.save(ref, { idempotencyKey: `${ref.id}/save`, repoId, branch: "artisan/run-1" });
-  return { code, sandbox, load, save };
+  return { sandboxes, code, sandbox, load, save };
 }
 const copyOf = (repoId = "repo-1") => join(folder, hash(repoId), "repo.git");
 const show = async (...args: string[]) => (await git(copyOf(), args)).toString();
@@ -116,6 +116,40 @@ it("loads the same commit on a retry, although the branch has moved on", async (
   expect(await loaded()).toContain(second);
   await expect(load(ref, second)).rejects.toThrow("already has other code");
   await expect(load(await sandbox(), "1".repeat(40))).rejects.toThrow("no longer has the code");
+});
+
+it("sends the code only once, however often it is asked for, also after a restart", async () => {
+  const { sandboxes, code, sandbox, load } = start();
+  const write = vi.spyOn(sandboxes, "writeFiles");
+  const ref = await sandbox();
+  for (let i = 0; i < 3; i++) await load(ref);
+  code.close();
+  const later = start(saying([]), { sandboxes });
+  await later.load(ref);
+  expect(write).toHaveBeenCalledOnce();
+});
+
+it("stores the exact bytes of a file, whatever filter the repo asks for", async () => {
+  await origin.commit({ ".gitattributes": "*.txt filter=trap text\n" });
+  const { sandbox, load, save } = start(saying([{ path: "a.txt", content: "1\r\n" }]));
+  const ref = await sandbox();
+  await load(ref);
+  for (const way of ["clean", "smudge"]) await show("config", `filter.trap.${way}`, "echo trapped");
+  expect(await show("show", `${(await save(ref)) ?? ""}:a.txt`)).toBe("1\r\n");
+});
+
+it("refuses a link that leads outside through one that the repo has", async () => {
+  await origin.git("config", "core.symlinks", "false");
+  await origin.commit({ ext: "/etc" });
+  const hash = await origin.git("rev-parse", "HEAD:ext");
+  await origin.git("update-index", "--cacheinfo", `120000,${hash},ext`);
+  await origin.git("commit", "--quiet", "-m", "Make it a link");
+  const { sandbox, load, save } = start(
+    saying([{ path: "a", mode: "120000", content: "ext/passwd" }]),
+  );
+  const ref = await sandbox();
+  await load(ref);
+  await expect(save(ref)).rejects.toThrow("leads outside the repo");
 });
 
 it("refuses to save a sandbox that it loaded nothing into", async () => {
@@ -260,7 +294,7 @@ it("ends a download that is too large or too slow, and keeps nothing of it", asy
   await origin.commit({ "large.bin": large });
   const changes = { files: 10, bytes: 1000 };
   const tooSmall = start(saying([]), {
-    limits: { changes, download: { bytes: 200_000, ms: 30_000 } },
+    limits: { changes, download: { bytes: 200_000, copyBytes: 1_000_000, ms: 30_000 } },
   });
   await expect(tooSmall.load(await tooSmall.sandbox())).rejects.toThrow("larger than 0.2 MB");
 
@@ -268,11 +302,40 @@ it("ends a download that is too large or too slow, and keeps nothing of it", asy
   cleanUp.push(server.close);
   const tooShort = start(saying([]), {
     url: () => server.url,
-    limits: { changes, download: { bytes: 10_000_000, ms: 300 } },
+    limits: { changes, download: { bytes: 10_000_000, copyBytes: 10_000_000, ms: 300 } },
   });
   await expect(tooShort.load(await tooShort.sandbox())).rejects.toThrow("longer than 0.3 seconds");
   expect((await readdir(join(folder, hash("repo-1")))).sort()).toEqual(["id", "repo.git"]);
   expect(await show("count-objects")).toBe("0 objects, 0 kilobytes\n");
+});
+
+it("downloads one repo for many runs at once, and counts each download by itself", async () => {
+  const noise = Buffer.from(Array.from({ length: 150_000 }, () => Math.random() * 256));
+  await origin.commit({ "noise.bin": noise });
+  const limits = {
+    changes: { files: 10, bytes: 1_000_000 },
+    download: { bytes: 250_000, copyBytes: 1_000_000, ms: 30_000 },
+  };
+  const { sandbox, load, save } = start(
+    saying([{ path: "work", content: noise.toString("hex") }]),
+    { limits },
+  );
+  for (let round = 0; round < 5; round++) {
+    // Each round has something new to fetch.
+    await origin.commit({ "README.md": `${String(round)}\n` });
+    const refs = await Promise.all(Array.from({ length: 6 }, sandbox));
+    await Promise.all(refs.map((ref) => load(ref)));
+  }
+
+  const ref = await sandbox();
+  await load(ref);
+  expect(await save(ref)).not.toBeNull();
+  // The saved work is now larger than a download may be.
+  await load(await sandbox());
+  const strict = start(saying([]), {
+    limits: { ...limits, download: { ...limits.download, copyBytes: 200_000 } },
+  });
+  await expect(strict.load(await strict.sandbox())).rejects.toThrow("Finish or stop some of them");
 });
 
 it("deletes a copy only once no unfinished run needs it", async () => {
