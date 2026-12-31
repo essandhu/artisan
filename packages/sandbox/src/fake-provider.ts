@@ -16,6 +16,8 @@ import {
 
 import { FakeCommand } from "./fake-command.ts";
 import { standardPrograms, type FakeProgram } from "./fake-programs.ts";
+import { requireFilePaths } from "./paths.ts";
+import { limitTimer } from "./timer.ts";
 
 const HOME = "/workspace";
 
@@ -38,10 +40,24 @@ const toBytes = (data: string | Uint8Array) =>
 const isFolder = (files: Files, path: string) =>
   path === "/" || path === HOME || [...files.keys()].some((file) => file.startsWith(`${path}/`));
 
+/**
+ * Looks up each part of a path in turn, as a real system does, so `a.txt/..` leads nowhere. Returns
+ * nothing if a part on the way is not a folder. The last part need not exist.
+ */
+function lookUp(files: Files, from: string, path: string): string | undefined {
+  let place = path.startsWith("/") ? "/" : from;
+  for (const part of path.split("/")) {
+    if (!isFolder(files, place)) return undefined;
+    place = posix.resolve(place, part);
+  }
+  return place;
+}
+
 /** Creates missing folders, and throws where a real file system would refuse the path. */
 function writeFile(files: Files, from: string, path: string, content: string | Uint8Array) {
+  requireFilePaths([{ path }]);
   const target = posix.resolve(from, path);
-  if (path.endsWith("/") || isFolder(files, target)) throw new Error(`${path} is a folder`);
+  if (isFolder(files, target)) throw new Error(`${path} is a folder`);
   for (let parent = posix.dirname(target); parent !== "/"; parent = posix.dirname(parent)) {
     if (files.has(parent)) throw new Error(`cannot write ${path}, because ${parent} is a file`);
   }
@@ -72,7 +88,7 @@ export class FakeSandboxProvider implements SandboxProvider {
       if (existing) return { ...existing };
 
       const ref = { provider: "fake", id: randomUUID() };
-      const timeLimit = setTimeout(() => {
+      const timeLimit = limitTimer(() => {
         this.lose(ref);
       }, spec.maxMinutes * 60_000);
       // An unused sandbox must not keep the process alive.
@@ -113,7 +129,8 @@ export class FakeSandboxProvider implements SandboxProvider {
 
   readFile(ref: SandboxRef, path: string, maxBytes: number): Promise<Uint8Array> {
     return this.#call(() => {
-      const content = this.#find(ref).files.get(posix.resolve(HOME, path));
+      const { files } = this.#find(ref);
+      const content = files.get(lookUp(files, HOME, path) ?? "");
       if (!content) throw new SandboxError("file_not_found", `${path} does not exist`);
       if (content.length > maxBytes) {
         throw new SandboxError("file_too_large", `${path} is over ${String(maxBytes)} bytes`);
@@ -125,6 +142,7 @@ export class FakeSandboxProvider implements SandboxProvider {
   writeFiles(ref: SandboxRef, files: FileInput[]): Promise<void> {
     return this.#call(() => {
       const sandbox = this.#find(ref);
+      requireFilePaths(files);
       for (const { path, content } of files) {
         writeFile(sandbox.files, HOME, path, content);
       }
@@ -192,9 +210,10 @@ export class FakeSandboxProvider implements SandboxProvider {
 
   async #run(sandbox: FakeSandbox, { argv, cwd, env }: Command, command: FakeCommand) {
     const { signal } = command;
-    const folder = posix.resolve(HOME, cwd ?? "");
+    // A trailing slash makes the last part be looked up too.
+    const folder = lookUp(sandbox.files, HOME, `${cwd ?? "."}/`);
 
-    const run = async ([name = "", ...args]: string[]): Promise<number> => {
+    const run = async (folder: string, [name = "", ...args]: string[]): Promise<number> => {
       signal.throwIfAborted();
       const program = this.#programs.get(name);
       if (!program) {
@@ -204,7 +223,8 @@ export class FakeSandboxProvider implements SandboxProvider {
       return program({
         args,
         cwd: folder,
-        env: { ...env },
+        // Without what every object inherits, which is not a variable.
+        env: Object.assign(Object.create(null), env) as Record<string, string>,
         signal,
         stdout: (data) => {
           command.write("stdout", toBytes(data));
@@ -214,7 +234,7 @@ export class FakeSandboxProvider implements SandboxProvider {
         },
         read: (path) => {
           signal.throwIfAborted();
-          return sandbox.files.get(posix.resolve(folder, path))?.slice();
+          return sandbox.files.get(lookUp(sandbox.files, folder, path) ?? "")?.slice();
         },
         write: (path, content) => {
           signal.throwIfAborted();
@@ -222,16 +242,16 @@ export class FakeSandboxProvider implements SandboxProvider {
         },
         isFolder: (path) => {
           signal.throwIfAborted();
-          return isFolder(sandbox.files, posix.resolve(folder, path));
+          return lookUp(sandbox.files, folder, `${path}/`) !== undefined;
         },
         hasProgram: (other) => this.#programs.has(other),
-        run,
+        run: (other) => run(folder, other),
       });
     };
 
     try {
-      if (!isFolder(sandbox.files, folder)) throw new Error(`there is no folder ${folder}`);
-      command.end({ kind: "exit", code: await run(argv), reason: "exited" });
+      if (folder === undefined) throw new Error(`there is no folder ${String(cwd)}`);
+      command.end({ kind: "exit", code: await run(folder, argv), reason: "exited" });
     } catch (error) {
       // A program that was cut off has already ended.
       if (signal.aborted) return;

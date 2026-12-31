@@ -126,7 +126,7 @@ Errors are typed, because a lost sandbox and an unavailable provider need differ
 
 One shared test suite sets the rules for every provider, including the in-memory fake ([decision 10](decisions/0010-fakes-and-recordings.md)).
 
-The first provider runs Docker containers on the developer's own machine, with a small local proxy standing in for hosted egress control. Hosted providers follow for the stage 1 trial, demos and team use.
+The first provider runs Docker containers on the developer's own machine ([decision 14](decisions/0014-docker-sandbox.md)). They have no network until task 9 adds a small local proxy, which stands in for hosted egress control. Hosted providers follow for the stage 1 trial, demos and team use.
 
 ### Agent runner
 

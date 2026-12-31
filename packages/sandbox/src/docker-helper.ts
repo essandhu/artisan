@@ -1,0 +1,466 @@
+/**
+ * Runs inside a Docker sandbox, on the image's own Node. `docker-provider.ts` sends this file's
+ * text with each call, so nothing may import it, and it may import only what Node includes.
+ *
+ * A command runs as an ordinary user. What it printed and how it ended are kept by a supervisor
+ * that runs as root, in a folder only root can open, so a command cannot change either.
+ *
+ * Every call reads a request from its input and answers with frames: one byte for the kind, four
+ * for the length, then the content. An answer without a last `DONE` or `ERROR` was cut off.
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import {
+  chmodSync,
+  chownSync,
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { connect, createServer, type Socket } from "node:net";
+import { constants as system } from "node:os";
+import { dirname } from "node:path";
+import process from "node:process";
+import { setTimeout as delay } from "node:timers/promises";
+
+// Keep these the same as in docker-provider.ts.
+const STDOUT = 1;
+const STDERR = 2;
+const DONE = 3;
+const ERROR = 4;
+const USER = 1000;
+const HOME = "/workspace";
+/** On a volume, so that a snapshot leaves it out. */
+const STATE = "/artisan";
+
+const COMMANDS = `${STATE}/commands`;
+const HEADER_BYTES = 5;
+const CHUNK_BYTES = 64 * 1024;
+/** The longest time a timer can hold, about 24 days. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/**
+ * Starts the program without a shell reading its arguments. The first line makes the
+ * system end it, and not its supervisor, when memory runs out.
+ */
+const START = `echo 500 >/proc/self/oom_score_adj || exit 126
+cd -P "$1" || exit 126
+shift
+[ $# -gt 0 ] || exit 127
+exec "$@"`;
+
+interface StoredCommand {
+  argv: string[];
+  cwd: string;
+  env: Record<string, string>;
+  maxSeconds: number;
+}
+
+type Exit = { code: number; reason: "exited" } | { code: null; reason: "killed" | "timed_out" };
+
+/** An error with a code from `SandboxErrorCode`. */
+class CodedError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const systemCode = (error: unknown) =>
+  error instanceof Error && "code" in error ? error.code : undefined;
+
+function frame(kind: number, content: Uint8Array): Buffer {
+  const header = Buffer.alloc(HEADER_BYTES);
+  header.writeUInt8(kind);
+  header.writeUInt32BE(content.length, 1);
+  return Buffer.concat([header, content]);
+}
+
+function writeAll(file: number, data: Uint8Array) {
+  for (let done = 0; done < data.length;) done += writeSync(file, data, done);
+}
+
+const answer = (kind: number, content: Uint8Array) => {
+  writeAll(1, frame(kind, content));
+};
+const answerJson = (kind: number, value: unknown) => {
+  answer(kind, Buffer.from(JSON.stringify(value)));
+};
+
+function readInput(length: number): Buffer {
+  const data = Buffer.alloc(length);
+  for (let done = 0; done < length;) {
+    const read = readSync(0, data, done, length - done, null);
+    if (read === 0) throw new Error("The request was cut off");
+    done += read;
+  }
+  return data;
+}
+const readRequest = () => JSON.parse(readInput(readInput(4).readUInt32BE()).toString()) as unknown;
+
+/** The entry for the user that commands run as, which gives its name and home folder. */
+function findUser() {
+  for (const line of readFileSync("/etc/passwd", "utf8").split("\n")) {
+    const [name = "", , id, , , home = ""] = line.split(":");
+    if (id === String(USER)) return { name, home };
+  }
+  return undefined;
+}
+
+/** May run more than once, or twice at the same moment. */
+function setUp() {
+  chmodSync(STATE, 0o700);
+  mkdirSync(COMMANDS, { recursive: true });
+  if (!findUser()) {
+    const users = readFileSync("/etc/passwd", "utf8").replace(/\n?$/, "\n");
+    const folder = mkdtempSync("/etc/artisan-");
+    const entry = `artisan:x:${String(USER)}:${String(USER)}::/home/artisan:/bin/sh\n`;
+    writeFileSync(`${folder}/passwd`, users + entry, { mode: 0o644 });
+    renameSync(`${folder}/passwd`, "/etc/passwd");
+    rmSync(folder, { recursive: true });
+  }
+  for (const folder of [HOME, findUser()?.home ?? HOME]) {
+    mkdirSync(folder, { recursive: true });
+    chownSync(folder, USER, USER);
+  }
+}
+
+function readFile() {
+  const { path, maxBytes } = readRequest() as { path: string; maxBytes: number };
+  const tooLarge = () =>
+    new CodedError("file_too_large", `${path} is over ${String(maxBytes)} bytes`);
+  let file: number;
+  try {
+    // Does not wait if the path is a pipe that nobody writes to.
+    file = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    if (!["ENOENT", "ENOTDIR"].includes(String(systemCode(error)))) throw error;
+    throw new CodedError("file_not_found", `${path} does not exist`);
+  }
+  const info = fstatSync(file);
+  if (!info.isFile()) throw new CodedError("file_not_found", `${path} is not a file`);
+  if (info.size > maxBytes) throw tooLarge();
+
+  // Some files are longer than they say, such as those in /proc, or one that is still growing.
+  const chunk = Buffer.alloc(CHUNK_BYTES);
+  let total = 0;
+  for (;;) {
+    const read = readSync(file, chunk, 0, chunk.length, null);
+    if (read === 0) return;
+    total += read;
+    if (total > maxBytes) throw tooLarge();
+    answer(STDOUT, chunk.subarray(0, read));
+  }
+}
+
+function writeFiles() {
+  const files = readRequest() as { path: string; size: number }[];
+  for (const { path, size } of files) {
+    mkdirSync(dirname(path), { recursive: true });
+    const { O_WRONLY, O_CREAT, O_TRUNC, O_NONBLOCK } = constants;
+    const file = openSync(path, O_WRONLY | O_CREAT | O_TRUNC | O_NONBLOCK, 0o644);
+    if (!fstatSync(file).isFile()) throw new Error(`${path} is not a file`);
+    for (let left = size; left > 0;) {
+      const chunk = readInput(Math.min(left, CHUNK_BYTES));
+      writeAll(file, chunk);
+      left -= chunk.length;
+    }
+    closeSync(file);
+  }
+}
+
+const folderOf = (id: string) => `${COMMANDS}/${id}`;
+
+/** Appears all at once, and an earlier one is kept. */
+function writeOnce(path: string, content: string) {
+  const folder = mkdtempSync(`${STATE}/new-`);
+  writeFileSync(`${folder}/file`, content);
+  try {
+    linkSync(`${folder}/file`, path);
+  } catch (error) {
+    if (systemCode(error) !== "EEXIST") throw error;
+  }
+  rmSync(folder, { recursive: true });
+}
+
+const recordExit = (id: string, exit: Exit) => {
+  writeOnce(`${folderOf(id)}/exit`, JSON.stringify(exit));
+};
+
+async function start(id: string) {
+  const command = readRequest() as StoredCommand;
+  const folder = mkdtempSync(`${STATE}/new-`);
+  writeFileSync(`${folder}/command`, JSON.stringify(command));
+  writeFileSync(`${folder}/log`, "");
+  let isFirst = true;
+  try {
+    // Fails if another call with the same key got here first, because that folder is not empty.
+    renameSync(folder, folderOf(id));
+  } catch (error) {
+    if (!["ENOTEMPTY", "EEXIST"].includes(String(systemCode(error)))) throw error;
+    rmSync(folder, { recursive: true });
+    isFirst = false;
+  }
+  if (isFirst) {
+    const again = [...process.execArgv, "supervise", id];
+    spawn(process.execPath, again, { detached: true, stdio: "ignore" }).unref();
+  }
+  await waitUntilStarted(id);
+}
+
+async function waitUntilStarted(id: string) {
+  const folder = folderOf(id);
+  if (!existsSync(folder)) throw new Error(`This sandbox never ran command ${id}`);
+  for (let tries = 0; tries < 1000; tries++) {
+    if (existsSync(`${folder}/pid`) || existsSync(`${folder}/exit`)) return;
+    await delay(10);
+  }
+  throw new CodedError("unavailable", `Command ${id} did not start`);
+}
+
+/** Runs one command to its end, long after the call that started it has returned. */
+async function supervise(id: string) {
+  const folder = folderOf(id);
+  const { argv, cwd, env, maxSeconds } = JSON.parse(
+    readFileSync(`${folder}/command`, "utf8"),
+  ) as StoredCommand;
+  const log = openSync(`${folder}/log`, "a");
+  const record = (kind: number) => (data: Uint8Array) => {
+    writeAll(log, frame(kind, data));
+  };
+
+  let child: ChildProcess | undefined;
+  let closed: Promise<unknown> = Promise.resolve();
+  let isEnding = false;
+  const end = async (exit: Exit) => {
+    if (isEnding) return;
+    isEnding = true;
+    if (child?.pid !== undefined) await killAll(child.pid);
+    // The last output may still be on its way. A process that got away could hold it open.
+    await Promise.race([closed, delay(1000)]);
+    recordExit(id, exit);
+    process.exit();
+  };
+  const fail = (error: unknown) => {
+    record(STDERR)(Buffer.from(`${String(error)}\n`));
+    return end({ code: 126, reason: "exited" });
+  };
+
+  // An open connection shows that this supervisor is alive. Anything sent on one is a kill.
+  const server = createServer((connection) => {
+    connection.on("error", () => undefined);
+    connection.on("data", () => void end({ code: null, reason: "killed" }));
+  });
+  await new Promise<void>((resolve) => server.listen(`${folder}/socket`, resolve));
+
+  const { name = "", home = HOME } = findUser() ?? {};
+  try {
+    child = spawn("/bin/sh", ["-c", START, "sh", cwd, ...argv], {
+      cwd: "/",
+      env: { ...process.env, HOME: home, USER: name, LOGNAME: name, ...env },
+      uid: USER,
+      gid: USER,
+      // Starts a session, by which `killAll` finds what the command started.
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    await fail(error);
+    return;
+  }
+  const running = child;
+  closed = new Promise((resolve) => running.on("close", resolve));
+  child.stdout?.on("data", record(STDOUT));
+  child.stderr?.on("data", record(STDERR));
+  child.on("error", (error) => void fail(error));
+  child.on("exit", (code, signal) => {
+    // The same number that a shell gives.
+    const number = code ?? 128 + (signal ? system.signals[signal] : 0);
+    void end({ code: number, reason: "exited" });
+  });
+  if (child.pid !== undefined) writeOnce(`${folder}/pid`, String(child.pid));
+  setTimeout(
+    () => void end({ code: null, reason: "timed_out" }),
+    Math.min(maxSeconds * 1000, MAX_TIMER_MS),
+  );
+}
+
+function listProcesses() {
+  return readdirSync("/proc")
+    .filter((name) => /^\d+$/.test(name))
+    .flatMap((name) => {
+      try {
+        const line = readFileSync(`/proc/${name}/stat`, "utf8");
+        // The program's name comes before this, and may hold anything, including brackets.
+        const fields = line.slice(line.lastIndexOf(")") + 2).split(" ");
+        const [state, parent, , session] = fields;
+        return [{ pid: Number(name), state, parent: Number(parent), session: Number(session) }];
+      } catch {
+        return []; // It has just ended.
+      }
+    });
+}
+
+/**
+ * Kills a command and all that it started. It finds them by parent and by session, so it misses a
+ * process that left both before this began.
+ */
+async function killAll(first: number) {
+  const sessions = new Set([first]);
+  for (let tries = 0; tries < 200; tries++) {
+    const processes = listProcesses();
+    const found = new Set<number>();
+    for (let before = -1; before !== found.size;) {
+      before = found.size;
+      for (const { pid, parent, session } of processes) {
+        if (pid === first || sessions.has(session) || found.has(parent)) found.add(pid);
+      }
+    }
+    const alive = processes.filter(({ pid, state }) => found.has(pid) && state !== "Z");
+    if (alive.length === 0) return;
+    for (const { pid, session } of alive) {
+      sessions.add(session);
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // It has just ended.
+      }
+    }
+    await delay(10);
+  }
+}
+
+/** Connects to a command's supervisor. The promise settles once the supervisor is gone. */
+function watchSupervisor(id: string): { connection: Socket; gone: Promise<void> } {
+  const connection = connect(`${folderOf(id)}/socket`);
+  connection.on("error", () => undefined);
+  connection.resume();
+  const gone = new Promise<void>((resolve) => {
+    connection.on("close", () => {
+      resolve();
+    });
+  });
+  return { connection, gone };
+}
+
+/** Ends a command whose supervisor died without saying how it ended, such as for lack of memory. */
+async function endOrphan(id: string) {
+  const folder = folderOf(id);
+  if (existsSync(`${folder}/exit`)) return;
+  if (existsSync(`${folder}/pid`)) await killAll(Number(readFileSync(`${folder}/pid`, "utf8")));
+  recordExit(id, { code: null, reason: "killed" });
+}
+
+async function kill(id: string) {
+  await waitUntilStarted(id);
+  if (existsSync(`${folderOf(id)}/exit`)) return;
+  const { connection, gone } = watchSupervisor(id);
+  connection.write("kill");
+  await gone;
+  await endOrphan(id);
+}
+
+/** Sends a command's output from a byte offset, then waits for more until the command ends. */
+async function follow(id: string, afterByte: number) {
+  // The harness keeps the input open for as long as it is reading.
+  process.stdin.on("end", () => process.exit());
+  process.stdin.on("error", () => process.exit());
+  process.stdin.resume();
+
+  await waitUntilStarted(id);
+  const log = openSync(`${folderOf(id)}/log`, "r");
+  let isGone = existsSync(`${folderOf(id)}/exit`);
+  if (!isGone) {
+    void watchSupervisor(id).gone.then(() => {
+      isGone = true;
+    });
+  }
+
+  const header = Buffer.alloc(HEADER_BYTES);
+  let position = 0;
+  let offset = 0;
+  for (;;) {
+    // Taken before reading, so that output written just before the end is not missed.
+    const isLast = isGone;
+    const { size } = fstatSync(log);
+    while (position + HEADER_BYTES <= size) {
+      readSync(log, header, 0, HEADER_BYTES, position);
+      const length = header.readUInt32BE(1);
+      const content = position + HEADER_BYTES;
+      if (content + length > size) break;
+      const skip = Math.max(0, afterByte - offset);
+      if (skip < length) {
+        const data = Buffer.alloc(length - skip);
+        readSync(log, data, 0, data.length, content + skip);
+        answer(header.readUInt8(), data);
+        // Lets the end of the input be noticed while there is a lot to send.
+        await delay(0);
+      }
+      offset += length;
+      position = content + length;
+    }
+    if (isLast) break;
+    await delay(25);
+  }
+  await endOrphan(id);
+  return JSON.parse(readFileSync(`${folderOf(id)}/exit`, "utf8")) as Exit;
+}
+
+/** Joins the harness to a port in the sandbox, which has no network that reaches outside it. */
+async function relay(port: number) {
+  for (const host of ["127.0.0.1", "::1"]) {
+    const socket = connect({ port, host });
+    const isOpen = await new Promise<boolean>((resolve) => {
+      socket.once("connect", () => {
+        resolve(true);
+      });
+      socket.once("error", () => {
+        resolve(false);
+      });
+    });
+    if (!isOpen) continue;
+    socket.on("error", () => process.exit());
+    socket.on("close", () => process.exit());
+    process.stdout.on("error", () => process.exit());
+    process.stdin.pipe(socket);
+    socket.pipe(process.stdout);
+    return;
+  }
+  process.exit(1);
+}
+
+const [, action, argument = "", afterByte] = process.argv;
+if (action === "supervise") {
+  await supervise(argument);
+} else if (action === "relay") {
+  await relay(Number(argument));
+} else {
+  try {
+    let result: unknown = null;
+    if (action === "set-up") setUp();
+    else if (action === "read-file") readFile();
+    else if (action === "write-files") writeFiles();
+    else if (action === "start") await start(argument);
+    else if (action === "kill") await kill(argument);
+    else if (action === "follow") result = await follow(argument, Number(afterByte));
+    else throw new Error(`Unknown action ${String(action)}`);
+    answerJson(DONE, result);
+  } catch (error) {
+    const code = error instanceof CodedError ? error.code : null;
+    answerJson(ERROR, { code, message: error instanceof Error ? error.message : String(error) });
+  }
+  process.exit();
+}

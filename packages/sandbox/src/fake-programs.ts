@@ -1,5 +1,8 @@
 import { posix } from "node:path";
 
+import { namesFile } from "./paths.ts";
+import { limitTimer } from "./timer.ts";
+
 /**
  * Stands in for a program inside a fake sandbox and returns its exit code. Once the command was
  * killed or its sandbox lost, everything on `process` throws, so the program changes nothing more.
@@ -31,16 +34,10 @@ function expectArguments({ args }: FakeProcess, tool: string, min: number, max =
   }
 }
 
-/**
- * Throws unless each path plainly names a file. A real system looks up every part of a path such
- * as `a.txt/` or `missing/../a.txt`, and may refuse it.
- */
+/** Throws unless each path plainly names a file, because a real system may refuse others. */
 function expectFilePaths({ args }: FakeProcess, tool: string) {
   for (const path of args) {
-    const names = path.replace(/^\/|^(\.\.?\/)+/, "").split("/");
-    if (names.some((name) => name === "" || name === "." || name === "..")) {
-      throw new Error(`the fake ${tool} does not support the path ${path}`);
-    }
+    if (!namesFile(path)) throw new Error(`the fake ${tool} does not support the path ${path}`);
   }
 }
 
@@ -134,9 +131,8 @@ export const standardPrograms: Record<string, FakeProgram> = {
     const [time = ""] = process.args;
     if (!/^\d+(\.\d+)?$/.test(time)) throw new Error("the fake sleep takes a number of seconds");
     const seconds = Number(time);
-    // The global timer, which tests can replace with a fake clock.
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, seconds * 1000);
+      const timer = limitTimer(resolve, seconds * 1000);
       process.signal.addEventListener("abort", () => {
         clearTimeout(timer);
         resolve();
