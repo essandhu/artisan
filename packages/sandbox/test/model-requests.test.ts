@@ -108,6 +108,12 @@ it.each<[string, object]>([
     "a summary, which is a second request",
     { context_management: { edits: [{ type: "compact_20260112" }] } },
   ],
+  [
+    "context edits of a kind nobody knows yet",
+    { context_management: { edits: [{ type: "clear_new_20270101" }] } },
+  ],
+  ["an unknown option inside another", { context_management: { edits: [], new_option: true } }],
+  ["an unknown option for thinking", { thinking: { type: "adaptive", new_option: true } }],
   ["someone else to bill", { billing_policy: { type: "billing_policy", bill_to: "user_profile" } }],
   ["an option nobody knows yet", { new_option: true }],
   ["one inside a message", { messages: [{ role: "user", content: "hi", new_option: true }] }],

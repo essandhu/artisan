@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lookup as systemLookup } from "node:dns";
 import { mkdtempSync, rmSync } from "node:fs";
 import http, {
+  type ClientRequest,
   type IncomingHttpHeaders,
   type IncomingMessage,
   type ServerResponse,
@@ -32,8 +33,8 @@ const NO_LIMIT = 2 ** 31;
 const PLACEHOLDER = "added-by-the-egress-proxy";
 
 /**
- * The largest request to a model, and the most that those which have not been checked yet may hold
- * in memory: for one sandbox, so that it cannot stop the others, and for all of them.
+ * The largest request to a model, and the most that those which are not sent yet may hold in memory:
+ * for one sandbox, so that it cannot stop the others, and for all of them.
  */
 const MAX_REQUEST_BYTES = 32_000_000;
 const MAX_SANDBOX_BYTES = 64_000_000;
@@ -308,9 +309,39 @@ export class EgressProxy {
   async #askModel(
     request: IncomingMessage,
     response: ServerResponse,
-    { credential, path, isCount, chargedTo, waiting }: ModelCall,
+    { waiting, ...call }: ModelCall,
   ): Promise<void> {
-    const { body, ...priced } = checkRequest(await this.#readBody(request, waiting), { isCount });
+    let held = 0;
+    const hold = (bytes: number) => {
+      held += bytes;
+      waiting.bytes += bytes;
+      this.#waiting.bytes += bytes;
+      return waiting.bytes <= MAX_SANDBOX_BYTES && this.#waiting.bytes <= MAX_WAITING_BYTES;
+    };
+    const release = () => {
+      hold(-held);
+    };
+    try {
+      const outgoing = await this.#sendToModel(
+        await this.#readBody(request, hold),
+        ...([request, response, call] as const),
+      );
+      if (!outgoing) release();
+      // Until then the whole request is in memory, and the API may read it slowly.
+      else outgoing.on("finish", release).on("close", release);
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  async #sendToModel(
+    content: Buffer,
+    request: IncomingMessage,
+    response: ServerResponse,
+    { credential, path, isCount, chargedTo }: Omit<ModelCall, "waiting">,
+  ): Promise<ClientRequest | undefined> {
+    const { body, ...priced } = checkRequest(content, { isCount });
     const id = randomUUID();
     const ledger = isCount ? undefined : this.#ledger;
     await ledger?.start({ id, chargedTo, model: priced.model, maxMicroUsd: priced.maxMicroUsd });
@@ -322,7 +353,7 @@ export class EgressProxy {
     };
     if (response.destroyed) {
       end({ microUsd: 0 });
-      return;
+      return undefined;
     }
 
     const { host, header, value } = credential;
@@ -372,10 +403,11 @@ export class EgressProxy {
     // Nobody is waiting for the answer any more, so it must not go on costing money.
     response.on("close", () => outgoing.destroy());
     outgoing.end(body);
+    return outgoing;
   }
 
   /** The whole request has to be here before it can be checked. */
-  async #readBody(request: IncomingMessage, waiting: Waiting): Promise<Buffer> {
+  async #readBody(request: IncomingMessage, hold: (bytes: number) => boolean): Promise<Buffer> {
     const pieces: Buffer[] = [];
     let size = 0;
     let timer: NodeJS.Timeout | undefined;
@@ -388,11 +420,10 @@ export class EgressProxy {
         }, this.#arrivalMs);
         add = (piece) => {
           size += piece.length;
-          waiting.bytes += piece.length;
-          this.#waiting.bytes += piece.length;
+          const hasRoom = hold(piece.length);
           if (size > MAX_REQUEST_BYTES) {
             reject(new RefusedRequest("The request is too large for the egress proxy"));
-          } else if (waiting.bytes > MAX_SANDBOX_BYTES || this.#waiting.bytes > MAX_WAITING_BYTES) {
+          } else if (!hasRoom) {
             reject(new NotNow(OVERLOADED, "The egress proxy has too many large requests at once"));
           } else {
             pieces.push(piece);
@@ -407,13 +438,11 @@ export class EgressProxy {
     } finally {
       clearTimeout(timer);
       request.off("data", add);
-      waiting.bytes -= size;
-      this.#waiting.bytes -= size;
     }
   }
 }
 
-/** How much of requests to the model has arrived that was not checked yet. */
+/** How much of requests to the model is in memory, because it was not sent on yet. */
 interface Waiting {
   bytes: number;
 }

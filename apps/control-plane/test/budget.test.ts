@@ -1,7 +1,7 @@
 import { DEFAULT_LIMITS, startControlPlane, type ControlPlane } from "@artisan/control-plane";
 import { modelLedger, readMonthBudget } from "@artisan/db";
 import { recordings } from "@artisan/runner";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
 import { useRuns } from "./runs.ts";
@@ -72,6 +72,8 @@ const useModel = async (runId: string) => {
   await ledger.end(`${runId}-ended`, { microUsd: 60_000 });
   // Its harness was killed, so it may have cost this much.
   await ledger.start({ ...request, id: `${runId}-lost`, maxMicroUsd: 39_000 });
+  // Otherwise it would go on using up the month in the tests after this one.
+  onTestFinished(() => ledger.end(`${runId}-lost`, { microUsd: 0 }));
 };
 
 it("says how much is used when the agent reported less than was measured", async () => {
@@ -85,6 +87,17 @@ it("says how much is used when the agent reported less than was measured", async
   const why = await runs.whyPaused("silent");
   expect(why).toMatchObject({ reason: "run_limit", usedMicroUsd: 99_000 });
   expect(why.explanation).toContain("$0.10 of its $0.10");
+});
+
+it("warns at 80% of what was measured, even if the agent reports nothing", async () => {
+  world.script("unwarned", { attempts: [agent([300, finished()])], speed: "normal" });
+  await runs.begin("unwarned", { ...DEFAULT_LIMITS, microUsd: 70_000 });
+  await useModel("unwarned");
+  await runs.untilPassed("unwarned");
+  const warnings = await runs.find("unwarned", "budget.warned");
+  expect(warnings.map(({ payload }) => payload)).toEqual([
+    { scope: "run", spentMicroUsd: 60_000, limitMicroUsd: 70_000 },
+  ]);
 });
 
 it("says how much is used when a person pauses the run", async () => {

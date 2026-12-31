@@ -3,7 +3,7 @@ import { once } from "node:events";
 import http, { type IncomingMessage, type RequestOptions } from "node:http";
 import { connect as connectHttp2, type ClientHttp2Session } from "node:http2";
 import https from "node:https";
-import type { AddressInfo, LookupFunction } from "node:net";
+import { createServer, type AddressInfo, type LookupFunction } from "node:net";
 import { duplexPair, Readable, type Duplex } from "node:stream";
 import { text } from "node:stream/consumers";
 import { connect as connectTls } from "node:tls";
@@ -554,6 +554,43 @@ it("does not let one sandbox use up the room for the requests of others", async 
   expect((await send(sandbox(), messages)).status).toBe(200);
   for (const request of open) request.destroy();
   await Promise.allSettled(answers);
+});
+
+it("holds back large requests until the API has read those before them", async () => {
+  // It accepts connections, and never reads what is sent.
+  const stuck = createServer({ pauseOnConnect: true });
+  await once(stuck.listen(0, "127.0.0.1"), "listening");
+  const { port } = stuck.address() as AddressInfo;
+  const slow = new EgressProxy({
+    credentials: { model: anthropicKey(KEY) },
+    ...{ ledger, outside: { lookup: toOutside, port, ca: cert } },
+  });
+  const open = sandbox(network(), slow);
+  const large = ASK.replace("{", `{"stop_sequences":["${"a".repeat(25_000_000)}"],`);
+  const statuses: (number | undefined)[] = [];
+  const requests = [1, 2, 3].map(() => http.request({ createConnection: open, ...messages }));
+  for (const [index, request] of requests.entries()) {
+    request.on("error", () => undefined);
+    request.on("response", ({ statusCode }) => statuses.push(statusCode));
+    request.end(large);
+    await vi.waitFor(() => {
+      expect(ledger.requests.size + statuses.length).toBe(index + 1);
+    }, 5000);
+  }
+  expect(statuses).toEqual([529]);
+
+  // The room is free again once nobody waits for the first two.
+  for (const request of requests) request.destroy();
+  await vi.waitFor(() => {
+    expect([...ledger.requests.values()].filter(({ end }) => end)).toHaveLength(2);
+  }, 5000);
+  const last = http.request({ createConnection: open, ...messages });
+  last.on("error", () => undefined).end(large);
+  await vi.waitFor(() => {
+    expect(ledger.requests.size).toBe(3);
+  }, 5000);
+  last.destroy();
+  stuck.close();
 });
 
 it("gives up on a request that never arrives in full", async () => {

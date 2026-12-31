@@ -78,6 +78,23 @@ const REQUEST_FIELDS = new Set([
   // Only ever makes a request cheaper. The Agent SDK sends it after a refusal.
   "fallback_credit_token",
 ]);
+/** What some of these may have in turn. */
+const OPTION_FIELDS = new Map([
+  ["metadata", new Set(["user_id"])],
+  ["thinking", new Set(["type", "budget_tokens", "display", "block_binding"])],
+  ["output_config", new Set(["effort", "format", "task_budget"])],
+  ["output_format", new Set(["type", "schema"])],
+  ["tool_choice", new Set(["type", "name", "disable_parallel_tool_use"])],
+  ["context_management", new Set(["edits"])],
+  ["diagnostics", new Set(["previous_message_id"])],
+]);
+const EDIT_FIELDS = new Map([
+  ["clear_thinking_20251015", new Set(["type", "keep"])],
+  [
+    "clear_tool_uses_20250919",
+    new Set(["type", "trigger", "keep", "clear_at_least", "exclude_tools", "clear_tool_inputs"]),
+  ],
+]);
 const MESSAGE_FIELDS = new Set(["role", "content", "output_config", "clear_at"]);
 const TOOL_FIELDS = new Set([
   ...["type", "name", "description", "input_schema", "input_examples", "strict", "cache_control"],
@@ -116,6 +133,9 @@ export function checkRequest(content: Buffer, { isCount = false } = {}): Checked
 
 function check(request: Fields, isCount: boolean): CheckedRequest {
   allowOnly(request, REQUEST_FIELDS, "a request");
+  for (const [name, names] of OPTION_FIELDS) {
+    if (request[name] != null) allowOnly(request[name], names, `"${name}"`);
+  }
   // Each of these may also be left out.
   if (!["standard", null, undefined].includes(request["speed"] as never)) refuse("fast mode");
   if (!["global", null, undefined].includes(request["inference_geo"] as never)) {
@@ -129,15 +149,19 @@ function check(request: Fields, isCount: boolean): CheckedRequest {
   }
 
   for (const edit of list(fields(request["context_management"] ?? {})["edits"] ?? [])) {
-    // The other kind asks the model for a summary, which costs extra.
+    // One of the others asks the model for a summary, which costs extra.
     const type = kindOf(edit);
-    if (!type.startsWith("clear_")) refuse(`context edits of the kind "${type}"`);
+    const names = EDIT_FIELDS.get(type);
+    if (!names) refuse(`context edits of the kind "${type}"`);
+    allowOnly(edit, names, `context edits of the kind "${type}"`);
   }
   list(request["tools"] ?? []).forEach(checkTool);
   const found = { images: 0, hasPdf: false };
   checkContent(request["system"] ?? [], found);
   for (const message of list(request["messages"])) {
     allowOnly(message, MESSAGE_FIELDS, "a message");
+    const effort = fields(message)["output_config"];
+    if (effort != null) allowOnly(effort, new Set(["effort"]), "the output_config of a message");
     checkContent(fields(message)["content"] ?? [], found);
   }
 
