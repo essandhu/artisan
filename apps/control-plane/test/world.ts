@@ -1,0 +1,147 @@
+import { createHash } from "node:crypto";
+
+import {
+  type AgentEvent,
+  type AgentRef,
+  type AgentRunner,
+  type AgentWork,
+  type CodeTransfer,
+  type SandboxRef,
+  type SteerMessage,
+  type StopReason,
+} from "@artisan/core";
+import { FakeAgentRunner, type PlaybackSpeed, type RecordedAttempt } from "@artisan/runner";
+import { FakeSandboxProvider, type FakeProgram } from "@artisan/sandbox";
+
+type Event<E = AgentEvent> = E extends AgentEvent ? Omit<E, "seq"> : never;
+
+const tokens = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 };
+export const usage = (totalMicroUsd: number): Event => ({ type: "usage", totalMicroUsd, tokens });
+export const finished = (outcome: "completed" | "limit_reached" = "completed"): Event => ({
+  type: "finished",
+  outcome,
+});
+
+/** An implementer that reports these events, each after its time in milliseconds. */
+export const agent = (...events: (Event | [atMs: number, event: Event])[]): RecordedAttempt => {
+  let atMs = 0;
+  return {
+    attemptId: "scripted",
+    role: "implementer",
+    timeline: events.map((item, i) => {
+      const [at, event] = Array.isArray(item) ? item : [atMs, item];
+      atMs = at;
+      return { atMs, event: { ...event, seq: i + 1 } };
+    }),
+  };
+};
+
+/** Does some work, then keeps going until it is stopped. */
+export const endless = () =>
+  agent(
+    { type: "action_started", actionId: "a", kind: "command", summary: "Work for hours" },
+    usage(1000),
+    [3_600_000, finished()],
+  );
+
+interface Script {
+  attempts: RecordedAttempt[];
+  speed?: PlaybackSpeed;
+  /** What the repo's check command does. It passes by default. */
+  check?: FakeProgram;
+  /** Whether each attempt changes the code, in order. They all do by default. */
+  changes?: boolean[];
+  /** Limits its agents obey in place of the ones they are given, as a misbehaving one might. */
+  obeys?: AgentWork["limits"];
+  /** Reported by each agent in place of its recording, exactly as written here. */
+  reports?: AgentEvent[];
+}
+
+/**
+ * Everything outside the control plane, in memory. It gives each run its own recording and check,
+ * so that many runs can share one server.
+ */
+export class World implements AgentRunner {
+  readonly #scripts = new Map<string, Script>();
+  readonly #runners = new Map<string, FakeAgentRunner>();
+  readonly #reports = new Map<string, AgentEvent[]>();
+  readonly #runnerOf = new Map<string, FakeAgentRunner>();
+  /** Every distinct piece of work that an agent was started with. */
+  readonly started = new Map<string, { work: AgentWork; sandbox: SandboxRef }>();
+  ignoresStop = false;
+
+  readonly sandboxes: FakeSandboxProvider = new FakeSandboxProvider({
+    programs: {
+      // `pnpm check <run>` is each test repo's check command.
+      pnpm: (process) => this.#scripts.get(process.args[1] ?? "")?.check?.(process) ?? 0,
+    },
+  });
+
+  readonly code: CodeTransfer = {
+    load: async (sandbox, { commit }) => {
+      const content = new TextEncoder().encode(commit ?? "main");
+      await this.sandboxes.writeFiles(sandbox, [{ path: "commit", content }]);
+    },
+    save: async (sandbox, { idempotencyKey }) => {
+      await this.sandboxes.readFile(sandbox, "commit", 1000);
+      const [runId = "", attempt = ""] = idempotencyKey.split("/");
+      const index = Number(attempt.replace("attempt-", "")) - 1;
+      if (this.#scripts.get(runId)?.changes?.[index] === false) return null;
+      return createHash("sha1").update(idempotencyKey).digest("hex");
+    },
+  };
+
+  script(runId: string, script: Script): void {
+    this.#scripts.set(runId, script);
+    const { attempts, speed = "full" } = script;
+    this.#runners.set(runId, new FakeAgentRunner(attempts, { speed }));
+  }
+
+  /** The work given to each of a run's agents, in order. */
+  workOf(runId: string): AgentWork[] {
+    return [...this.started.values()]
+      .map(({ work }) => work)
+      .filter((work) => work.idempotencyKey.startsWith(`${runId}/`));
+  }
+
+  /** Where the newest agent of a run is working. */
+  sandboxOf(runId: string): SandboxRef {
+    const found = [...this.started.values()]
+      .filter(({ work }) => work.idempotencyKey.startsWith(`${runId}/`))
+      .at(-1);
+    if (!found) throw new Error(`No agent has started for ${runId}`);
+    return found.sandbox;
+  }
+
+  async start(work: AgentWork, sandbox: SandboxRef): Promise<AgentRef> {
+    const runId = work.idempotencyKey.split("/")[0] ?? "";
+    const script = this.#scripts.get(runId);
+    const runner = this.#runners.get(runId);
+    if (!runner) throw new Error(`There is no script for ${work.idempotencyKey}`);
+    const ref = await runner.start({ ...work, limits: script?.obeys ?? work.limits });
+    if (script?.reports) this.#reports.set(ref.id, script.reports);
+    this.started.set(work.idempotencyKey, { work, sandbox });
+    this.#runnerOf.set(ref.id, runner);
+    return ref;
+  }
+
+  async *events(ref: AgentRef, afterSeq: number): AsyncGenerator<AgentEvent> {
+    const reports = this.#reports.get(ref.id);
+    if (reports) yield* reports.filter((event) => event.seq > afterSeq);
+    else yield* this.#find(ref).events(ref, afterSeq);
+  }
+
+  steer(ref: AgentRef, message: SteerMessage): Promise<void> {
+    return this.#find(ref).steer(ref, message);
+  }
+
+  stop(ref: AgentRef, reason: StopReason): Promise<void> {
+    return this.ignoresStop ? Promise.resolve() : this.#find(ref).stop(ref, reason);
+  }
+
+  #find(ref: AgentRef): FakeAgentRunner {
+    const runner = this.#runnerOf.get(ref.id);
+    if (!runner) throw new Error(`There is no agent ${ref.id}`);
+    return runner;
+  }
+}

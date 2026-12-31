@@ -1,0 +1,162 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { fileURLToPath } from "node:url";
+
+import { DEFAULT_LIMITS, type ControlPlane } from "@artisan/control-plane";
+import { inTransaction, recordRunEvent, saveBrief } from "@artisan/db";
+import { afterEach, expect, it } from "vitest";
+
+import { useDatabase } from "../../../packages/db/test/test-database.ts";
+import { serveWorld } from "./remote.ts";
+import { useRuns } from "./runs.ts";
+import { agent, endless, finished, usage, World } from "./world.ts";
+
+const database = useDatabase();
+// Commands go to a server in another process, so only the functions that read are used here.
+const runs = useRuns(database.pool, (): ControlPlane => {
+  throw new Error("There is no server in this process");
+});
+
+const script = fileURLToPath(new URL("server.ts", import.meta.url));
+let server: ChildProcess | undefined;
+const start = (
+  world: World,
+  options: { version?: string; approve?: string; beforeReply?: (name: string) => void } = {},
+) => {
+  const { version = "v1", approve = "", beforeReply } = options;
+  server = spawn(process.execPath, [script, database.url, version, approve], {
+    stdio: ["ignore", "ignore", "inherit", "ipc"],
+    serialization: "advanced",
+  });
+  serveWorld(server, world, beforeReply);
+  return server;
+};
+const kill = async () => {
+  if (!server || server.signalCode !== null || server.exitCode !== null) return;
+  const gone = once(server, "exit");
+  server.kill("SIGKILL");
+  await gone;
+};
+afterEach(kill);
+
+/** The control plane's own way to create a run needs a server, so this writes one directly. */
+const draft = async (runId: string) => {
+  await database.pool.query(
+    `insert into repo (id, owner, name, default_branch, check_command)
+     values ($1, 'acme', $1, 'main', $2)`,
+    [runId, `pnpm check ${runId}`],
+  );
+  const base = { runId, version: 1 } as const;
+  await inTransaction(database.pool, async (tx) => {
+    await recordRunEvent(tx, {
+      ...base,
+      type: "run.created",
+      actor: { kind: "user", id: "erick" },
+      payload: {
+        repoId: runId,
+        inputs: [{ kind: "text", text: "Add CSV export" }],
+        limits: DEFAULT_LIMITS,
+      },
+    });
+    const briefVersion = await saveBrief(tx, runId, { goal: "Add CSV export" });
+    await recordRunEvent(tx, {
+      ...base,
+      type: "run.brief_ready",
+      actor: { kind: "system", id: "test" },
+      payload: { briefVersion },
+    });
+  });
+};
+
+const attempts = () => [
+  agent(
+    { type: "action_started", actionId: "a", kind: "edit", summary: "Edit a file" },
+    [100, { type: "action_finished", actionId: "a", outcome: "ok" }],
+    [200, usage(1000)],
+    [300, finished()],
+  ),
+  agent(usage(2000), finished()),
+];
+
+/** The log without what differs between two runs that went the same way. */
+const story = async (runId: string) =>
+  (await runs.events(runId)).map(({ type, attemptId, payload }) => ({
+    type,
+    attemptId,
+    payload: JSON.parse(
+      JSON.stringify(payload, (key, value: unknown) =>
+        key === "sandboxId" || key === "durationMs" || key === "commit" ? "any" : value,
+      ).replaceAll(runId, "the-run"),
+    ) as unknown,
+  }));
+
+it("continues from the last finished step, wherever the server was killed", async () => {
+  const world = new World();
+  const failsOnce = () => {
+    let checks = 0;
+    return () => (checks++ === 0 ? 1 : 0);
+  };
+  for (const runId of ["unbroken", "broken"]) {
+    world.script(runId, { attempts: attempts(), speed: "normal", check: failsOnce() });
+    await draft(runId);
+  }
+  start(world, { approve: "unbroken" });
+  await runs.untilPassed("unbroken");
+  await runs.untilEvent("unbroken", "sandbox.ended", 4);
+  await kill();
+
+  // Each time, the call has had its effect, but the server dies before it hears so.
+  const deaths = ["create", "load", "start", "next", "next", "save", "destroy", "exec", "output"];
+  const left = [...deaths];
+  start(world, {
+    approve: "broken",
+    beforeReply: function die(name) {
+      if (name !== left[0]) return;
+      left.shift();
+      const dying = server;
+      dying?.once("exit", () => start(world, { beforeReply: die }));
+      dying?.kill("SIGKILL");
+    },
+  });
+  const hasEnded = async () => {
+    const types = await runs.types("broken");
+    return types.filter((type) => type === "sandbox.ended").length >= 4;
+  };
+  // Nine restarts take a while on a busy machine.
+  await runs.until("the broken run has ended", hasEnded, 90_000);
+
+  expect(left).toEqual([]);
+  expect(await story("broken")).toEqual(await story("unbroken"));
+  expect(world.workOf("broken")).toHaveLength(2);
+}, 120_000);
+
+it("pauses a run that began with other code, after ending its work", async () => {
+  const world = new World();
+  world.script("updated", { attempts: [endless(), agent(finished())], speed: "normal" });
+  world.script("finished", { attempts: [agent(finished())] });
+  await draft("updated");
+  await draft("finished");
+  start(world, { approve: "finished" });
+  await runs.untilPassed("finished");
+  await runs.untilEvent("finished", "sandbox.ended", 2);
+  await kill();
+  start(world, { approve: "updated" });
+  await runs.untilEvent("updated", "spend.recorded");
+  await kill();
+  expect(await runs.status("updated")).toBe("running");
+
+  start(world, { version: "v2" });
+  const why = await runs.whyPaused("updated");
+  expect(why).toMatchObject({ reason: "internal_error", resumeTo: "running" });
+  expect(why.explanation).toContain("different code");
+  await expect(world.sandboxes.snapshot(world.sandboxOf("updated"))).rejects.toThrow("gone");
+  // A run whose work was done has nothing to recover, whether or not its workflow had noticed.
+  expect(await runs.status("finished")).toBe("checking");
+
+  // Going back to the old code must not wake the workflow that was given up.
+  await kill();
+  const before = await runs.types("updated");
+  start(world, { version: "v1" });
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  expect(await runs.types("updated")).toEqual(before);
+}, 60_000);

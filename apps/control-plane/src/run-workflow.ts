@@ -1,0 +1,337 @@
+import type { AttemptFailure, SandboxRef } from "@artisan/core";
+import { DBOS } from "@dbos-inc/dbos-sdk";
+
+import type { AgentBatch, AlreadyKnown, Outside } from "./outside.ts";
+import { plainText, toProblem, type Problem, type Result } from "./problem.ts";
+import {
+  closeUnfinishedWork,
+  finishBuild,
+  finishCheck,
+  readSandboxesToClose,
+  recordProgress,
+  recordSandbox,
+  startBuild,
+  startCheck,
+  type AttemptEnd,
+  type CheckEnd,
+  type EndedSandbox,
+  type StartedAttempt,
+} from "./records.ts";
+import type { Transact } from "./transact.ts";
+
+type Next = "build" | "check" | "nothing";
+
+/** Any longer and a person would wonder whether the run is stuck. */
+const MAX_RETRY_MS = 60_000;
+/** How often a call is tried before the attempt fails. Destroying a sandbox is tried for ever. */
+const TRIES = 5;
+
+export interface WorkflowOptions {
+  model: string;
+  stopGraceMs: number;
+  retryMs: number;
+}
+
+/**
+ * The work of one stretch: from an approval or resumption until the checks pass, or the run pauses
+ * or stops. It builds, checks, and goes back to building when a check fails.
+ *
+ * DBOS replays this after a restart, feeding it the saved result of each finished step. So it
+ * must take the same steps given the same results: anything that reads a clock, the database or
+ * the outside world belongs in a step or a transaction.
+ */
+export class RunWorkflow {
+  readonly #outside: Outside;
+  readonly #transact: Transact;
+  readonly #options: WorkflowOptions;
+
+  constructor(outside: Outside, transact: Transact, options: WorkflowOptions) {
+    this.#outside = outside;
+    this.#transact = transact;
+    this.#options = options;
+  }
+
+  async work(runId: string, stretch: number): Promise<void> {
+    try {
+      let next: Next = "build";
+      while (next !== "nothing") {
+        next = next === "build" ? await this.#build(runId) : await this.#check(runId);
+      }
+    } catch (error) {
+      // Rethrows here if the workflow itself was cancelled, because the next step then fails too.
+      const { message } = toProblem(error);
+      await this.close(runId, stretch, `The harness failed unexpectedly: ${message}`);
+    }
+  }
+
+  /** Ends whatever the log says is unfinished, then pauses or stops the run. */
+  async close(runId: string, stretch: number, unexpected?: string): Promise<void> {
+    const sandboxes = await this.#transact("find-unfinished", (tx) =>
+      readSandboxesToClose(tx, runId, stretch, unexpected !== undefined),
+    );
+    for (const sandbox of sandboxes) await this.#destroy(sandbox);
+    await this.#transact("close", (tx) => closeUnfinishedWork(tx, runId, stretch, unexpected));
+  }
+
+  async #build(runId: string): Promise<Next> {
+    const next = await this.#transact("start-build", (tx) =>
+      startBuild(tx, runId, this.#options.model),
+    );
+    if (next.next !== "attempt") return next.next;
+    const { attempt } = next;
+
+    const created = await this.#step("create-sandbox", () =>
+      this.#outside.createSandbox(`${runId}/${attempt.attemptId}/sandbox`, attempt.minutes),
+    );
+    if (!created.ok) return this.#finishBuild(runId, attempt, failed(created.problem));
+    const sandbox = created.value;
+
+    const { requested } = await this.#transact("record-sandbox", (tx) =>
+      recordSandbox(tx, runId, sandbox, {
+        purpose: "agent",
+        taskId: attempt.taskId,
+        attemptId: attempt.attemptId,
+      }),
+    );
+    const end = requested
+      ? ({ outcome: "interrupted" } as const)
+      : await this.#runAgent(runId, attempt, sandbox);
+    const lost = end.outcome === "failed" && end.pause.reason === "sandbox_lost";
+    await this.#destroy(sandbox);
+    return this.#finishBuild(runId, attempt, end, {
+      id: sandbox.id,
+      reason: lost ? "lost" : "finished",
+    });
+  }
+
+  async #finishBuild(
+    runId: string,
+    attempt: StartedAttempt,
+    end: AttemptEnd,
+    sandbox?: EndedSandbox,
+  ): Promise<Next> {
+    const { carryOn } = await this.#transact("finish-build", (tx) =>
+      finishBuild(tx, runId, attempt, end, sandbox),
+    );
+    return carryOn ? "build" : "nothing";
+  }
+
+  /** Runs one agent to its end and saves its work. The caller destroys the sandbox. */
+  async #runAgent(
+    runId: string,
+    attempt: StartedAttempt,
+    sandbox: SandboxRef,
+  ): Promise<AttemptEnd> {
+    const loaded = await this.#step("load-code", () =>
+      this.#outside.loadCode(runId, sandbox, attempt.commit),
+    );
+    if (!loaded.ok) return failed(loaded.problem);
+
+    const end = await this.#followAgent(runId, attempt, sandbox);
+    // The sandbox may still hold work worth keeping, however the agent ended.
+    const saved = await this.#retry("save-code", () =>
+      this.#outside.saveCode(runId, attempt, sandbox),
+    );
+    if (saved.ok) return { ...end, ...(saved.value !== null && { commit: saved.value }) };
+    // Why the agent failed says more than what followed from it.
+    if (end.outcome === "failed") return end;
+    const { reason, message } = saved.problem;
+    return failed({ reason, message: `The agent's work could not be saved. ${message}` });
+  }
+
+  async #followAgent(
+    runId: string,
+    attempt: StartedAttempt,
+    sandbox: SandboxRef,
+  ): Promise<AttemptEnd> {
+    const started = await this.#step("start-agent", () =>
+      this.#outside.startAgent(runId, attempt, sandbox),
+    );
+    if (!started.ok) return failed(started.problem);
+    const agent = started.value;
+
+    const known: AlreadyKnown = { requested: null, messages: [] };
+    let seq = 0;
+    let failures = 0;
+    let stop: { reason: "pause" | "stop" | "limit_reached"; deadline: number } | undefined;
+
+    for (;;) {
+      const until = stop?.deadline ?? attempt.endsAt;
+      const read = await this.#step("read-agent", () =>
+        this.#outside.readAgent(runId, agent, seq, known, until),
+      );
+      if (!read.ok) {
+        if (read.problem.reason === "sandbox_lost" || ++failures >= TRIES) {
+          return failed(read.problem);
+        }
+        await DBOS.sleepms(this.#wait(failures));
+        continue;
+      }
+      failures = 0;
+      const batch = read.value;
+      seq = batch.seq;
+
+      const progress = await this.#transact("record-progress", (tx) =>
+        recordProgress(tx, runId, attempt, batch.events),
+      );
+      if (batch.finished) return toAttemptEnd(batch.finished, stop?.reason);
+      if (stop && batch.now >= stop.deadline) {
+        // Destroying the sandbox ends the agent for certain.
+        return { outcome: stop.reason === "limit_reached" ? "limit_reached" : "interrupted" };
+      }
+
+      const isOver = progress.overBudget || batch.now >= attempt.endsAt;
+      const reason = progress.requested ?? (isOver ? "limit_reached" : undefined);
+      known.requested = progress.requested;
+      if (reason && !stop) {
+        stop = { reason, deadline: batch.now + this.#options.stopGraceMs };
+        // If this fails, the deadline still ends the agent.
+        await this.#step("stop-agent", () => this.#outside.stopAgent(agent, reason));
+      }
+      for (const id of progress.waitingMessages) {
+        if (stop || known.messages.includes(id)) continue;
+        known.messages.push(id);
+        // A message that does not arrive goes to the next agent.
+        await this.#step("steer-agent", () => this.#outside.steerAgent(runId, agent, id));
+      }
+      // A message that comes while the agent is stopping is not news, and waits for the next one.
+      if (stop) known.messages = progress.waitingMessages;
+    }
+  }
+
+  async #check(runId: string): Promise<Next> {
+    const check = await this.#transact("start-check", (tx) => startCheck(tx, runId));
+    if (!check) return "nothing";
+    const finish = async (end: CheckEnd, sandbox?: EndedSandbox) => {
+      const { carryOn } = await this.#transact("finish-check", (tx) =>
+        finishCheck(tx, runId, check, end, sandbox),
+      );
+      return carryOn ? "build" : "nothing";
+    };
+
+    // Always a new sandbox, so that nothing the agent did to its own can affect the result.
+    const created = await this.#step("create-check-sandbox", () =>
+      this.#outside.createSandbox(`${runId}/${check.checkId}/sandbox`, check.maxSeconds / 60),
+    );
+    if (!created.ok) return finish(couldNotRun(created.problem));
+    const sandbox = created.value;
+    const { requested } = await this.#transact("record-sandbox", (tx) =>
+      recordSandbox(tx, runId, sandbox, { purpose: "checks" }),
+    );
+
+    const run = async (): Promise<CheckEnd> => {
+      if (requested) return { result: "could_not_run", durationMs: 0 };
+      const loaded = await this.#step("load-code", () =>
+        this.#outside.loadCode(runId, sandbox, check.commit),
+      );
+      if (!loaded.ok) return couldNotRun(loaded.problem);
+      const command = await this.#step("start-check-command", () =>
+        this.#outside.startCheck(runId, sandbox, check),
+      );
+      if (!command.ok) return couldNotRun(command.problem);
+      const followed = await this.#step("follow-check", () =>
+        this.#outside.followCheck(runId, check, command.value),
+      );
+      if (!followed.ok) return couldNotRun(followed.problem);
+
+      const { kind, durationMs } = followed.value;
+      if (kind === "requested") return { result: "could_not_run", durationMs };
+      if (kind === "ended_early") {
+        const message = "The check was cut off before it finished.";
+        return { ...couldNotRun({ reason: "internal_error", message }), durationMs };
+      }
+      // A check that ran out of time has no exit code, and counts as failed.
+      const exitCode = followed.value.code;
+      return { result: exitCode === 0 ? "passed" : "failed", exitCode, durationMs, hasLog: true };
+    };
+    const end = await run();
+    const lost = "pause" in end && end.pause.reason === "sandbox_lost";
+    await this.#destroy(sandbox);
+    return finish(end, { id: sandbox.id, reason: lost ? "lost" : "finished" });
+  }
+
+  /**
+   * Keeps trying until the sandbox is gone, because until then something in it could be spending.
+   * The run goes on showing what it was doing, or that a pause or stop was requested.
+   */
+  async #destroy(sandbox: SandboxRef): Promise<void> {
+    await this.#retry("destroy-sandbox", () => this.#outside.destroySandbox(sandbox), Infinity);
+  }
+
+  #step<T>(name: string, work: () => Promise<T>): Promise<Result<T>> {
+    return DBOS.runStep(
+      async (): Promise<Result<T>> => {
+        try {
+          return { ok: true, value: await work() };
+        } catch (error) {
+          return { ok: false, problem: toProblem(error) };
+        }
+      },
+      { name },
+    );
+  }
+
+  /** Tries again after a failure, unless the sandbox is gone. */
+  async #retry<T>(name: string, work: () => Promise<T>, tries = TRIES): Promise<Result<T>> {
+    for (let failures = 1; ; failures++) {
+      const result = await this.#step(name, work);
+      if (result.ok || result.problem.reason === "sandbox_lost" || failures >= tries) return result;
+      await DBOS.sleepms(this.#wait(failures));
+    }
+  }
+
+  #wait(failures: number): number {
+    return Math.min(MAX_RETRY_MS, this.#options.retryMs * 2 ** (failures - 1));
+  }
+}
+
+function toAttemptEnd(
+  finished: NonNullable<AgentBatch["finished"]>,
+  stoppedFor: "pause" | "stop" | "limit_reached" | undefined,
+): AttemptEnd {
+  const transcript = finished.transcript && { transcript: finished.transcript };
+  switch (finished.outcome) {
+    case "needs_input":
+      return { outcome: "needs_input", question: finished.question ?? "", ...transcript };
+    case "failed": {
+      const failure: AttemptFailure = finished.failure ?? { code: "other", message: "Unknown" };
+      const reason =
+        failure.code === "model_unavailable" ? "service_unavailable" : "internal_error";
+      return {
+        outcome: "failed",
+        failure,
+        pause: pauseFor(reason, failure.message),
+        ...transcript,
+      };
+    }
+    case "interrupted":
+      // Agents need not say why they were stopped, so the harness goes by what it asked for.
+      return {
+        outcome: stoppedFor === "limit_reached" ? "limit_reached" : "interrupted",
+        ...transcript,
+      };
+    default:
+      return { outcome: finished.outcome, ...transcript };
+  }
+}
+
+const pauseFor = (reason: Problem["reason"], message: string) => {
+  const what = {
+    sandbox_lost: "The sandbox was lost.",
+    service_unavailable: "A service the run needs is unavailable.",
+    internal_error: "Something went wrong.",
+  }[reason];
+  return { reason, explanation: plainText(`${what} Resume to try again. ${message}`, 5000) };
+};
+
+const failed = ({ reason, message }: Problem): AttemptEnd => ({
+  outcome: "failed",
+  failure: { code: "other", message },
+  pause: pauseFor(reason, message),
+});
+
+const couldNotRun = ({ reason, message }: Problem): CheckEnd => ({
+  result: "could_not_run",
+  durationMs: 0,
+  pause: pauseFor(reason, message),
+});

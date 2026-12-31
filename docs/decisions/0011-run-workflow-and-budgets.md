@@ -1,0 +1,22 @@
+# 11. Give each stretch of work its own workflow, and reserve all the money that is left
+
+**Choice:**
+- `apps/control-plane` runs one DBOS workflow for each stretch of work: from an approval or resumption until the checks pass, or the run pauses or stops. A paused run has no workflow.
+- What to do next is read from the tables inside a transaction that locks the run, and not remembered by the workflow.
+- An attempt reserves all the money its run has left, or all the month has left if that is less. With under $0.05 left, nothing starts. Everyone who reserves money or creates a run takes one lock in turn.
+- An attempt counts towards the calendar month (UTC) it started in. The monthly limit is a table that only grows, so it shows who changed it.
+- A failed attempt pauses the run at once. So does a check that fails three times since a person last stepped in.
+- The workflow ends an agent by asking it to stop, then by destroying its sandbox. It keeps trying to destroy the sandbox for as long as it takes, and only then records the pause or stop. `recordRunEvent` also refuses either while an attempt or check is unfinished.
+- Approving, pausing, resuming and stopping are small workflows, because each may have to start another one. Creating and steering a run are plain transactions, so that text a person typed never enters DBOS's tables.
+- The workflow version is a hash of the source files in `apps/control-plane/src`. At startup, a run whose workflow began with other code has its work ended and is paused.
+- `CodeTransfer` in `packages/core` moves commits in and out of a sandbox. Tests use a fake one until task 13.
+
+**Why:** In a trial, DBOS did not continue a workflow after its version changed, and the run stayed marked as running. Short workflows make that rare, and pausing makes it safe. In the tests, a server is killed right after each kind of outside call, and its log comes out the same as that of a server that was never killed.
+
+**Rejected:**
+- One workflow for the whole life of a run: it could wait for weeks across many versions of the code.
+- Always continuing on new code: changed steps may not match the saved ones.
+- A version number changed by hand: forgetting it would go unnoticed.
+- Reserving a fixed share for each attempt: a run has one task, so nothing else needs the rest.
+
+**Revisit when:** A run has parallel tasks that must share its money (stage 4), attempts are retried automatically (stage 2), or two servers share one database.

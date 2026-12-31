@@ -1,4 +1,4 @@
-export { FakeAgentRunner } from "./fake-runner.ts";
+export { FakeAgentRunner, type PlaybackSpeed } from "./fake-runner.ts";
 export {
   recordedAttemptSchema,
   recordingSchema,

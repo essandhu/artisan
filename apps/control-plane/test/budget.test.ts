@@ -1,0 +1,194 @@
+import { DEFAULT_LIMITS, startControlPlane, type ControlPlane } from "@artisan/control-plane";
+import { readMonthBudget } from "@artisan/db";
+import { recordings } from "@artisan/runner";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+
+import { useDatabase } from "../../../packages/db/test/test-database.ts";
+import { useRuns } from "./runs.ts";
+import { SETUP, TIMING } from "./setup.ts";
+import { agent, endless, finished, usage, World } from "./world.ts";
+
+// The monthly limit covers every run in the database, so each test sets the limit it needs.
+// Many steps, each with several transactions, can be slow on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
+const database = useDatabase();
+const world = new World();
+let plane: ControlPlane;
+beforeAll(async () => {
+  plane = await startControlPlane({
+    ...SETUP,
+    databaseUrl: database.url,
+    runner: world,
+    sandboxes: world.sandboxes,
+    code: world.code,
+    timing: TIMING,
+  });
+});
+afterAll(() => plane.shutdown());
+const runs = useRuns(database.pool, () => plane);
+
+const DOLLAR = 1_000_000;
+const works = (microUsd = 1000) => agent(usage(microUsd), finished());
+const committed = async () => {
+  const { spentMicroUsd, heldMicroUsd } = await readMonthBudget(database.pool);
+  return spentMicroUsd + heldMicroUsd;
+};
+
+it("pauses a run that is over budget without starting anything new", async () => {
+  const attempts = recordings.overBudget.attempts.filter(({ role }) => role === "implementer");
+  world.script("over", { attempts: [...attempts, works()] });
+  await runs.begin("over", { ...DEFAULT_LIMITS, microUsd: 176_000 });
+
+  const why = await runs.whyPaused("over");
+  expect(why).toMatchObject({ reason: "run_limit", resumeTo: "running" });
+  expect(why.explanation).toContain("$0.18");
+  const types = await runs.types("over");
+  expect(types.slice(-3)).toEqual(["attempt.finished", "sandbox.ended", "run.paused"]);
+  expect(types.filter((type) => type === "attempt.started")).toHaveLength(1);
+  expect(types.filter((type) => type === "sandbox.created")).toHaveLength(1);
+  expect(types).not.toContain("run.checks_started");
+  expect(await runs.find("over", "budget.warned")).toHaveLength(1);
+
+  // Resuming without more money changes nothing, and with more it carries on.
+  await runs.resume("over");
+  await runs.untilEvent("over", "run.paused", 2);
+  expect(await runs.find("over", "attempt.started")).toHaveLength(1);
+  await runs.limit("over", DEFAULT_LIMITS);
+  await runs.resume("over");
+  await runs.untilPassed("over");
+  const [, second] = await runs.find("over", "attempt.started");
+  expect(second?.payload.reservedMicroUsd).toBe(DOLLAR - 179_600);
+});
+
+it("stops an agent that goes past its limit, even if it does not stop itself", async () => {
+  world.script("ignores-limit", {
+    attempts: [agent(usage(60_000), [3_600_000, finished()])],
+    speed: "normal",
+    obeys: { microUsd: DOLLAR, minutes: 600 },
+  });
+  await runs.begin("ignores-limit", { ...DEFAULT_LIMITS, microUsd: 60_000 });
+  expect(await runs.whyPaused("ignores-limit")).toMatchObject({ reason: "run_limit" });
+  const [ended] = await runs.find("ignores-limit", "attempt.finished");
+  expect(ended?.payload.outcome).toBe("limit_reached");
+});
+
+it("stops an agent that runs out of time, even if it does not stop itself", async () => {
+  world.script("ignores-time", {
+    attempts: [endless()],
+    speed: "normal",
+    obeys: { microUsd: DOLLAR, minutes: 6000 },
+  });
+  await runs.begin("ignores-time");
+  await runs.untilEvent("ignores-time", "spend.recorded");
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 61 * 60_000 });
+  try {
+    await runs.untilEvent("ignores-time", "attempt.finished");
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(await runs.whyPaused("ignores-time")).toMatchObject({ reason: "run_limit" });
+  const [ended] = await runs.find("ignores-time", "attempt.finished");
+  expect(ended?.payload.outcome).toBe("limit_reached");
+});
+
+it("pauses when the run is out of sandboxes, and the check waits for more", async () => {
+  world.script("sandboxes", { attempts: [works()] });
+  await runs.begin("sandboxes", { ...DEFAULT_LIMITS, sandboxes: 1 });
+  expect(await runs.whyPaused("sandboxes")).toMatchObject({
+    reason: "run_limit",
+    resumeTo: "checking",
+  });
+  await runs.limit("sandboxes", DEFAULT_LIMITS);
+  await runs.resume("sandboxes");
+  await runs.untilPassed("sandboxes");
+  expect(await runs.find("sandboxes", "attempt.started")).toHaveLength(1);
+});
+
+it("pauses when the run has worked for its limit of minutes", async () => {
+  await runs.draft("minutes");
+  // An earlier attempt that ran for an hour.
+  await database.pool.query(
+    `insert into attempt (run_id, id, role, model, reserved_micro_usd, limit_minutes,
+       started_at, finished_at, outcome)
+     values ('minutes', 'old', 'brief-writer', 'fake', 0, 60,
+       clock_timestamp() - interval '1 hour', clock_timestamp(), 'completed')`,
+  );
+  world.script("minutes", { attempts: [works()] });
+  await runs.approve("minutes");
+  const why = await runs.whyPaused("minutes");
+  expect(why.reason).toBe("run_limit");
+  expect(why.explanation).toContain("60 minutes");
+});
+
+it("refuses a new run while the month is used up, and pauses the ones there are", async () => {
+  world.script("existing", { attempts: [works()] });
+  await runs.draft("existing");
+  await runs.limitMonth(await committed());
+  try {
+    await expect(runs.draft("blocked")).rejects.toMatchObject({ name: "MonthLimitError" });
+    expect(await runs.types("blocked")).toEqual([]);
+
+    await runs.approve("existing");
+    expect(await runs.whyPaused("existing")).toMatchObject({ reason: "month_limit" });
+    expect(await runs.types("existing")).not.toContain("attempt.started");
+  } finally {
+    await runs.limitMonth(20 * DOLLAR);
+  }
+  await runs.draft("blocked");
+  await runs.resume("existing");
+  await runs.untilPassed("existing");
+});
+
+it("never reserves more than the month has left, even for runs that start together", async () => {
+  const names = ["race-1", "race-2", "race-3", "race-4"];
+  for (const name of names) {
+    world.script(name, { attempts: [endless()], speed: "normal" });
+    await runs.draft(name);
+  }
+  const limit = (await committed()) + 2.5 * DOLLAR;
+  await runs.limitMonth(limit);
+  try {
+    await Promise.all(names.map((name) => runs.approve(name)));
+    await runs.until("every run has started or paused", async () => {
+      const seen = await Promise.all(names.map((name) => runs.types(name)));
+      return seen.every(
+        (types) => types.includes("attempt.started") || types.includes("run.paused"),
+      );
+    });
+    const started = await Promise.all(names.map((name) => runs.find(name, "attempt.started")));
+    const reserved = started.flat().map((event) => event.payload.reservedMicroUsd);
+    expect(reserved.sort((a, b) => a - b)).toEqual([0.5 * DOLLAR, DOLLAR, DOLLAR]);
+    expect(await committed()).toBe(limit);
+  } finally {
+    await runs.limitMonth(20 * DOLLAR);
+  }
+  for (const name of names) {
+    await runs.stop(name);
+    await runs.untilStatus(name, "stopped");
+  }
+  // What the stopped agents did not spend is free again.
+  expect(await committed()).toBeLessThan(limit - 2 * DOLLAR);
+});
+
+it("warns once at 80% of the month, and again after the limit is raised", async () => {
+  const warningsAfter = async (runId: string, microUsd: number) => {
+    world.script(runId, { attempts: [agent(usage(microUsd - 1), usage(microUsd), finished())] });
+    await runs.begin(runId);
+    await runs.untilPassed(runId);
+    const warnings = await runs.find(runId, "budget.warned");
+    return warnings.filter((event) => event.payload.scope === "month").length;
+  };
+  const { spentMicroUsd } = await readMonthBudget(database.pool);
+  const limit = Math.ceil(spentMicroUsd / 0.8) + 200_000;
+  await runs.limitMonth(limit);
+  try {
+    expect(await warningsAfter("warn-1", 1000)).toBe(0);
+    expect(await warningsAfter("warn-2", 165_000)).toBe(1);
+    expect(await warningsAfter("warn-3", 1000)).toBe(0);
+    await runs.limitMonth(limit + 1);
+    expect(await warningsAfter("warn-4", 1000)).toBe(1);
+  } finally {
+    await runs.limitMonth(20 * DOLLAR);
+  }
+});

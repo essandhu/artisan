@@ -1,0 +1,426 @@
+import { DEFAULT_LIMITS, startControlPlane, type ControlPlane } from "@artisan/control-plane";
+import { readArtifact } from "@artisan/db";
+import { recordings } from "@artisan/runner";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { useDatabase } from "../../../packages/db/test/test-database.ts";
+import { useRuns } from "./runs.ts";
+import { SETUP, TIMING } from "./setup.ts";
+import { agent, endless, finished, usage, World } from "./world.ts";
+
+// Many steps, each with several transactions, can be slow on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
+const database = useDatabase();
+const world = new World();
+let plane: ControlPlane;
+beforeAll(async () => {
+  plane = await startControlPlane({
+    ...SETUP,
+    databaseUrl: database.url,
+    runner: world,
+    sandboxes: world.sandboxes,
+    code: world.code,
+    timing: TIMING,
+  });
+});
+afterAll(() => plane.shutdown());
+const runs = useRuns(database.pool, () => plane);
+
+const succeeding = recordings.succeeds.attempts.filter(({ role }) => role === "implementer");
+const works = () => agent(usage(1000), finished());
+/** Never ends by itself. */
+const hangs = () => new Promise<number>(() => undefined);
+
+describe("a run", () => {
+  it("goes from approval to a passed check", async () => {
+    world.script("succeeds", { attempts: succeeding });
+    await runs.begin("succeeds");
+    await runs.untilPassed("succeeds");
+
+    const types = await runs.types("succeeds");
+    expect(types.filter((type) => !type.startsWith("agent.") && type !== "spend.recorded")).toEqual(
+      [
+        "run.created",
+        "run.brief_ready",
+        "run.approved",
+        "task.created",
+        "attempt.started",
+        "sandbox.created",
+        "attempt.finished",
+        "sandbox.ended",
+        "run.checks_started",
+        "check.started",
+        "sandbox.created",
+        "check.finished",
+        "sandbox.ended",
+      ],
+    );
+    expect(await runs.status("succeeds")).toBe("checking");
+
+    // What the agent did is in the log as the recording has it, apart from its times.
+    const actions = (events: { type: string; payload: object }[]) =>
+      events
+        .filter(({ type }) => type.startsWith("agent.") || type === "spend.recorded")
+        .map(({ type, payload }) => ({ type, ...payload, durationMs: undefined }));
+    const recorded = recordings.succeeds.run.filter((event) => event.attemptId === "attempt-2");
+    expect(actions(await runs.events("succeeds"))).toEqual(actions(recorded));
+  });
+
+  it("gives a failed check's output to the next agent, then checks its work", async () => {
+    let checks = 0;
+    world.script("fails-once", {
+      attempts: [works(), works()],
+      check: (process) => {
+        process.stdout("1 test failed: totals\n");
+        return checks++ === 0 ? 1 : 0;
+      },
+    });
+    await runs.begin("fails-once");
+    await runs.untilPassed("fails-once");
+
+    const [first, second] = world.workOf("fails-once");
+    expect(first?.instructions).toContain("Add CSV export");
+    expect(first?.instructions).not.toContain("1 test failed");
+    expect(second?.instructions).toContain("1 test failed: totals");
+    expect((await runs.find("fails-once", "check.finished")).map((e) => e.payload.result)).toEqual([
+      "failed",
+      "passed",
+    ]);
+    const commits = (await runs.find("fails-once", "attempt.finished")).map(
+      (event) => event.payload.commit,
+    );
+    const checked = (await runs.find("fails-once", "check.started")).map((e) => e.payload.commit);
+    expect(checked).toEqual(commits);
+    expect(new Set(checked).size).toBe(2);
+    const log = await readArtifact(database.pool, "fails-once", "check-1-log");
+    expect(new TextDecoder().decode(log)).toBe("1 test failed: totals\n");
+  });
+
+  it("pauses when a check fails three times, and counts again after a person steps in", async () => {
+    let checks = 0;
+    world.script("keeps-failing", {
+      attempts: Array.from({ length: 4 }, works),
+      check: () => (++checks <= 3 ? 1 : 0),
+    });
+    await runs.begin("keeps-failing", { ...DEFAULT_LIMITS, sandboxes: 20 });
+    expect(await runs.whyPaused("keeps-failing")).toMatchObject({
+      reason: "check_keeps_failing",
+      resumeTo: "running",
+    });
+    expect(checks).toBe(3);
+
+    await runs.resume("keeps-failing");
+    await runs.untilPassed("keeps-failing");
+    expect(checks).toBe(4);
+  });
+
+  it("does the same thing once when a command is repeated", async () => {
+    world.script("repeated", { attempts: [works()] });
+    await runs.draft("repeated");
+    await Promise.all([runs.approve("repeated"), runs.approve("repeated")]);
+    await runs.approve("repeated");
+    await runs.untilPassed("repeated");
+    const again = { runId: "repeated", userId: "erick", repoId: "repeated", inputs: [] };
+    await plane.createRun(again);
+    const types = await runs.types("repeated");
+    expect(types.filter((type) => type === "run.approved" || type === "run.created")).toEqual([
+      "run.created",
+      "run.approved",
+    ]);
+  });
+
+  it("refuses a command that the run's state does not allow", async () => {
+    await runs.draft("refuses");
+    await expect(runs.pause("refuses")).rejects.toThrow("no work is under way");
+    await expect(runs.resume("refuses")).rejects.toThrow("allowed only when paused");
+    expect(await runs.types("refuses")).toEqual(["run.created", "run.brief_ready"]);
+  });
+});
+
+describe("a pause", () => {
+  it("ends the agent first, keeps its work, and can be resumed", async () => {
+    const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
+    const attempt = endless();
+    const last = attempt.timeline.at(-1);
+    if (last?.event.type === "finished") last.event.transcript = transcript;
+    world.script("pauses", { attempts: [attempt, works()], speed: "normal" });
+    await runs.begin("pauses");
+    await runs.untilEvent("pauses", "spend.recorded");
+
+    await runs.pause("pauses");
+    expect(await runs.whyPaused("pauses")).toMatchObject({
+      reason: "requested",
+      resumeTo: "running",
+    });
+    expect((await runs.types("pauses")).slice(-4)).toEqual([
+      "run.pause_requested",
+      "attempt.finished",
+      "sandbox.ended",
+      "run.paused",
+    ]);
+    const [ended] = await runs.find("pauses", "attempt.finished");
+    expect(ended?.payload).toMatchObject({ outcome: "interrupted", transcript });
+    await expect(world.sandboxes.snapshot(world.sandboxOf("pauses"))).rejects.toThrow("gone");
+
+    await runs.resume("pauses");
+    await runs.untilPassed("pauses");
+    expect(world.workOf("pauses")[1]?.resumeFrom).toEqual(transcript);
+  });
+
+  it("goes on to the check if the agent had finished", async () => {
+    world.script("late-pause", {
+      attempts: [agent(usage(1000), [200, finished()])],
+      speed: "normal",
+    });
+    world.ignoresStop = true;
+    try {
+      await runs.begin("late-pause");
+      await runs.untilEvent("late-pause", "spend.recorded");
+      await runs.pause("late-pause");
+      await runs.whyPaused("late-pause");
+    } finally {
+      world.ignoresStop = false;
+    }
+    await runs.resume("late-pause");
+    await runs.untilPassed("late-pause");
+    expect(await runs.find("late-pause", "attempt.started")).toHaveLength(1);
+  });
+
+  it("ends a check, which then runs again from the start", async () => {
+    let checks = 0;
+    world.script("pauses-check", {
+      attempts: [works()],
+      check: () => (++checks === 1 ? hangs() : 0),
+    });
+    await runs.begin("pauses-check");
+    await runs.until("the check has begun", () => Promise.resolve(checks === 1));
+    await runs.pause("pauses-check");
+    expect(await runs.whyPaused("pauses-check")).toMatchObject({ resumeTo: "checking" });
+    await runs.resume("pauses-check");
+    await runs.untilPassed("pauses-check");
+    const results = await runs.find("pauses-check", "check.finished");
+    expect(results.map((event) => event.payload.result)).toEqual(["could_not_run", "passed"]);
+  });
+
+  it("destroys the sandbox of an agent that will not stop", async () => {
+    world.script("stubborn", { attempts: [endless()], speed: "normal" });
+    await runs.begin("stubborn");
+    await runs.untilEvent("stubborn", "spend.recorded");
+    world.ignoresStop = true;
+    try {
+      await runs.pause("stubborn");
+      await runs.whyPaused("stubborn");
+    } finally {
+      world.ignoresStop = false;
+    }
+    await expect(world.sandboxes.snapshot(world.sandboxOf("stubborn"))).rejects.toThrow("gone");
+  });
+
+  it("is not recorded while the sandbox may still be there", async () => {
+    world.script("provider-down", { attempts: [endless()], speed: "normal" });
+    await runs.begin("provider-down");
+    await runs.untilEvent("provider-down", "spend.recorded");
+    world.sandboxes.available = false;
+    try {
+      await runs.pause("provider-down");
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      expect(await runs.status("provider-down")).toBe("running");
+      expect(await runs.find("provider-down", "attempt.finished")).toEqual([]);
+    } finally {
+      world.sandboxes.available = true;
+    }
+    expect(await runs.whyPaused("provider-down")).toMatchObject({ reason: "requested" });
+  });
+});
+
+describe("a stop", () => {
+  const stopsWith = async (runId: string) => {
+    await runs.stop(runId);
+    await runs.untilStatus(runId, "stopped");
+    const log = await runs.events(runId);
+    expect(log.at(-1)).toMatchObject({ type: "run.stopped", actor: { kind: "user", id: "erick" } });
+    const count = (type: string) => log.filter((event) => event.type === type).length;
+    expect(count("sandbox.ended")).toBe(count("sandbox.created"));
+  };
+
+  it("works before approval", async () => {
+    await runs.draft("stop-early");
+    await stopsWith("stop-early");
+  });
+
+  it("ends an agent", async () => {
+    world.script("stop-agent", { attempts: [endless()], speed: "normal" });
+    await runs.begin("stop-agent");
+    await runs.untilEvent("stop-agent", "spend.recorded");
+    await stopsWith("stop-agent");
+  });
+
+  it("ends a check, even one that never stops printing", async () => {
+    world.script("stop-check", {
+      attempts: [works()],
+      check: async (process) => {
+        for (;;) {
+          process.stdout(".".repeat(1000));
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+      },
+    });
+    await runs.begin("stop-check");
+    await runs.untilEvent("stop-check", "check.started");
+    await stopsWith("stop-check");
+  });
+
+  it("works while paused, and after the checks have passed", async () => {
+    world.script("stop-paused", { attempts: [endless()], speed: "normal" });
+    await runs.begin("stop-paused");
+    await runs.pause("stop-paused");
+    await runs.untilStatus("stop-paused", "paused");
+    await stopsWith("stop-paused");
+
+    world.script("stop-passed", { attempts: [works()] });
+    await runs.begin("stop-passed");
+    await runs.untilPassed("stop-passed");
+    await stopsWith("stop-passed");
+  });
+
+  it("replaces a pause", async () => {
+    world.script("stop-pausing", { attempts: [endless()], speed: "normal" });
+    await runs.begin("stop-pausing");
+    await runs.untilEvent("stop-pausing", "spend.recorded");
+    world.sandboxes.available = false;
+    try {
+      await runs.pause("stop-pausing");
+      await runs.stop("stop-pausing");
+    } finally {
+      world.sandboxes.available = true;
+    }
+    await runs.untilStatus("stop-pausing", "stopped");
+    expect(await runs.types("stop-pausing")).not.toContain("run.paused");
+  });
+});
+
+describe("messages", () => {
+  it("reach the agent that is working", async () => {
+    world.script("steers", {
+      attempts: [agent(usage(1000), [700, finished()])],
+      speed: "normal",
+    });
+    await runs.begin("steers");
+    await runs.untilEvent("steers", "spend.recorded");
+    await runs.steer("steers", "message-1");
+    await runs.steer("steers", "message-1");
+    await runs.untilPassed("steers");
+    expect(await runs.find("steers", "steer.sent")).toHaveLength(1);
+    expect(await runs.find("steers", "steer.delivered")).toMatchObject([
+      { attemptId: "attempt-1", payload: { messageId: "message-1" } },
+    ]);
+  });
+
+  it("that come too late go to another agent before the check", async () => {
+    world.script("late-message", { attempts: [endless(), works()], speed: "normal" });
+    await runs.begin("late-message");
+    await runs.pause("late-message");
+    await runs.untilStatus("late-message", "paused");
+    await runs.steer("late-message", "message-1");
+    // The first agent finishes at once, before the message can reach it.
+    world.script("late-message", {
+      attempts: [works(), agent([200, usage(2000)], finished())],
+      speed: "normal",
+    });
+    await runs.resume("late-message");
+    await runs.untilPassed("late-message");
+    const types = await runs.types("late-message");
+    expect(types.indexOf("steer.delivered")).toBeGreaterThan(0);
+    expect(types.indexOf("steer.delivered")).toBeLessThan(types.indexOf("run.checks_started"));
+  });
+
+  it("cannot be confirmed by an agent that was never sent them", async () => {
+    world.script("false-receipt", {
+      attempts: [works()],
+      reports: [
+        { seq: 1, type: "steer_received", messageId: "made-up" },
+        { seq: 2, type: "finished", outcome: "completed" },
+      ],
+    });
+    await runs.begin("false-receipt");
+    await runs.untilPassed("false-receipt");
+    expect(await runs.find("false-receipt", "steer.delivered")).toEqual([]);
+  });
+});
+
+describe("a run pauses and says why", () => {
+  it.each([
+    [
+      "a-question",
+      { type: "finished", outcome: "needs_input", question: "Which columns?" },
+      { reason: "question", explanation: "Which columns?" },
+    ],
+    [
+      "no-model",
+      {
+        type: "finished",
+        outcome: "failed",
+        failure: { code: "model_unavailable", message: "Overloaded" },
+      },
+      { reason: "service_unavailable" },
+    ],
+    [
+      "a-crash",
+      { type: "finished", outcome: "failed", failure: { code: "other", message: "Exit 137" } },
+      { reason: "internal_error" },
+    ],
+    ["ended-early", { type: "finished", outcome: "interrupted" }, { reason: "internal_error" }],
+  ] as const)("%s", async (runId, event, why) => {
+    world.script(runId, { attempts: [agent(usage(1000), event)] });
+    await runs.begin(runId);
+    expect(await runs.whyPaused(runId)).toMatchObject({ ...why, resumeTo: "running" });
+  });
+
+  it("when nothing changed", async () => {
+    world.script("no-change", { attempts: [works()], changes: [false] });
+    await runs.begin("no-change");
+    expect(await runs.whyPaused("no-change")).toMatchObject({ reason: "no_progress" });
+  });
+
+  it("when its sandbox is lost", async () => {
+    world.script("lost", { attempts: [agent(usage(1000), [300, finished()])], speed: "normal" });
+    await runs.begin("lost");
+    await runs.untilEvent("lost", "spend.recorded");
+    world.sandboxes.lose(world.sandboxOf("lost"));
+    expect(await runs.whyPaused("lost")).toMatchObject({ reason: "sandbox_lost" });
+    expect((await runs.find("lost", "sandbox.ended"))[0]?.payload.reason).toBe("lost");
+  });
+
+  it("when an agent's events are out of order", async () => {
+    world.script("bad-events", {
+      attempts: [works()],
+      reports: [{ seq: 7, type: "finished", outcome: "completed" }],
+    });
+    await runs.begin("bad-events");
+    expect(await runs.whyPaused("bad-events")).toMatchObject({ reason: "internal_error" });
+  });
+
+  it("starts fresh after a transcript could not be resumed", async () => {
+    const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
+    const failure = { code: "resume_failed", message: "Too old" } as const;
+    world.script("resume-fails", {
+      attempts: [
+        agent({ type: "finished", outcome: "needs_input", question: "Which?", transcript }),
+        agent({ type: "finished", outcome: "failed", failure }),
+        works(),
+      ],
+    });
+    await runs.begin("resume-fails");
+    await runs.whyPaused("resume-fails");
+    await runs.resume("resume-fails");
+    await runs.untilEvent("resume-fails", "run.paused", 2);
+    await runs.resume("resume-fails");
+    await runs.untilPassed("resume-fails");
+    expect(world.workOf("resume-fails").map((work) => work.resumeFrom)).toEqual([
+      undefined,
+      transcript,
+      undefined,
+    ]);
+  });
+});
