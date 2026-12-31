@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { RecordingPlayer } from "../src/run/player.ts";
 import { CommandRefusedError } from "../src/run/source.ts";
-import { buildRunView } from "../src/run/view.ts";
+import { buildRunView, type RunView } from "../src/run/view.ts";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -36,6 +36,8 @@ const play = (recording: Recording) => {
     );
   return { player, view, types, until, actionUnderWay, stopWatching };
 };
+
+const moreSandboxes = { microUsd: 1_000_000, minutes: 60, sandboxes: 9 };
 
 /** Every event must be one that the real log would accept. */
 const expectLegalLog = (events: RunEvent[]) => {
@@ -193,6 +195,7 @@ describe("pausing", () => {
     vi.advanceTimersByTime(60_000);
     expect(player.getFeed().events).toHaveLength(length);
 
+    await player.send({ type: "change_limits", key: "more", limits: moreSandboxes });
     await player.send({ type: "resume", key: "2" });
     until(() => view().status === "pull_request_open");
     expectLegalLog(player.getFeed().events);
@@ -206,6 +209,7 @@ describe("pausing", () => {
 
   it("can be done twice in one attempt", async () => {
     const { player, view, until, actionUnderWay } = play(recordings.succeeds);
+    await player.send({ type: "change_limits", key: "more", limits: moreSandboxes });
     until(actionUnderWay("Create src/orders/toCsv.test.ts"));
     await player.send({ type: "pause", key: "1" });
     until(() => view().status === "paused");
@@ -216,6 +220,78 @@ describe("pausing", () => {
     await player.send({ type: "resume", key: "4" });
     until(() => view().status === "pull_request_open");
     expect(view().usage.spentMicroUsd).toBe(156_500);
+    expectLegalLog(player.getFeed().events);
+  });
+});
+
+describe("limits", () => {
+  const paused = (view: RunView) => view.status === "paused";
+
+  it("pause the run when a resumed agent has used the last sandbox", async () => {
+    const { player, view, until, actionUnderWay } = play(recordings.succeeds);
+    until(actionUnderWay("Create src/orders/toCsv.ts"));
+    await player.send({ type: "pause", key: "1" });
+    until(() => paused(view()));
+    await player.send({ type: "resume", key: "2" });
+    until(() => paused(view()));
+    expect(view().usage.sandboxes).toBe(3);
+    expect(view().pause).toMatchObject({
+      reason: "run_limit",
+      explanation: "The run has used its limit of 3 sandboxes. Raise the limit to continue.",
+      resumeTo: "checking",
+    });
+
+    await player.send({ type: "change_limits", key: "3", limits: moreSandboxes });
+    await player.send({ type: "resume", key: "4" });
+    until(() => view().status === "pull_request_open");
+    expectLegalLog(player.getFeed().events);
+  });
+
+  it("pause the run again if it is resumed without enough", async () => {
+    const { player, view, types, until } = play(recordings.succeeds);
+    until(() => types().includes("check.started"));
+    await player.send({ type: "pause", key: "1" });
+    until(() => paused(view()));
+    await player.send({ type: "resume", key: "2" });
+    expect(view()).toMatchObject({ status: "paused", pause: { reason: "run_limit" } });
+    await player.send({ type: "change_limits", key: "3", limits: moreSandboxes });
+    await player.send({ type: "resume", key: "4" });
+    until(() => view().status === "pull_request_open");
+    expectLegalLog(player.getFeed().events);
+  });
+
+  it("stop a new agent when the budget is lowered, but not one at work or a check", async () => {
+    const { player, view, types, until, actionUnderWay } = play(recordings.fails);
+    until(actionUnderWay("Count failed logins in src/auth/login.ts"));
+    const limits = { ...view().usage.limits, microUsd: 60_000 };
+    await player.send({ type: "change_limits", key: "1", limits });
+    until(() => paused(view()));
+    expect(types()).toContain("check.finished");
+    expect(view().pause).toMatchObject({ reason: "run_limit", resumeTo: "running" });
+    expect(view().pause?.explanation).toContain("$0.06 limit");
+    expect(types().filter((type) => type === "attempt.started")).toHaveLength(2);
+    expectLegalLog(player.getFeed().events);
+  });
+
+  it("do not start a sandbox again when only the pull request is left", async () => {
+    const { player, view, types, until } = play(recordings.succeeds);
+    until(() => types().includes("check.finished"));
+    await player.send({ type: "pause", key: "1" });
+    until(() => paused(view()));
+    await player.send({ type: "resume", key: "2" });
+    until(() => view().status === "pull_request_open");
+    expect(view().usage.sandboxes).toBe(3);
+    expectLegalLog(player.getFeed().events);
+  });
+
+  it("say that the recording ends when a raised budget no longer explains its pause", async () => {
+    const { player, view, until, actionUnderWay } = play(recordings.overBudget);
+    until(actionUnderWay("pnpm install"));
+    await player.send({ type: "change_limits", key: "1", limits: moreSandboxes });
+    until(() => paused(view()));
+    expect(view().pause?.explanation).toBe(
+      "The recorded run reached its limit here, so there is nothing more to play.",
+    );
     expectLegalLog(player.getFeed().events);
   });
 });

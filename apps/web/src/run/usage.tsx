@@ -55,6 +55,7 @@ export function UsagePanel({ view, send }: { view: RunView; send: Send }) {
             });
           }}
         >
+          <p className={styles.note}>New limits apply from the next agent or check.</p>
           <button type="submit" className={buttonClass("accent")}>
             Save limits
           </button>

@@ -97,7 +97,7 @@ export interface RunView {
   segments: Segment[];
   files: ChangedFile[];
   usage: Usage;
-  pause: { reason: PauseReason; explanation: string } | null;
+  pause: { reason: PauseReason; explanation: string; resumeTo: ActiveStatus } | null;
   pullRequest: { number: number; url: string } | null;
 }
 
@@ -108,6 +108,24 @@ export const actionsOf = (view: RunView): Action[] =>
 
 export const checksOf = (view: RunView): Check[] =>
   view.segments.filter((segment) => segment.kind === "check");
+
+/** What a paused run does first when it goes on. The workflow in the control plane decides alike. */
+export function workAhead(view: RunView): "agent" | "check" | "nothing" {
+  const messages = view.segments.flatMap((segment) =>
+    segment.kind === "attempt"
+      ? segment.items.filter((item) => item.kind === "message")
+      : segment.messages,
+  );
+  // A check would show a waiting message to nobody.
+  if (messages.some((message) => !message.isDelivered)) return "agent";
+  const last = view.segments.findLast((segment) => segment.kind !== "wait");
+  if (view.pause?.resumeTo === "checking") {
+    return last?.kind === "check" && last.result === "passed" ? "nothing" : "check";
+  }
+  const isBuilt =
+    last?.kind === "attempt" && last.role !== "brief-writer" && last.outcome === "completed";
+  return isBuilt ? "check" : "agent";
+}
 
 const titleOf = (input: RunInput | undefined): string => {
   if (input?.kind === "text") return input.text;
@@ -183,7 +201,7 @@ export function buildRunView(events: RunEvent[], texts: AgentText[], now: number
         limits = event.payload.limits;
         break;
       case "run.paused":
-        pause = { reason: event.payload.reason, explanation: event.payload.explanation };
+        pause = event.payload;
         wait("pause", event, at);
         break;
       case "run.resumed":

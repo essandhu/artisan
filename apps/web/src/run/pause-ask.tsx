@@ -7,8 +7,8 @@ import { newKey } from "./new-key.ts";
 import { LimitsForm } from "./limits-form.tsx";
 import styles from "./pause-ask.module.css";
 import type { RunCommand } from "./source.ts";
-import type { RunView } from "./view.ts";
-import type { PauseAsk } from "./words.ts";
+import { workAhead, type RunView } from "./view.ts";
+import { needsOf, type PauseAsk } from "./words.ts";
 
 /** What a paused run needs before it can go on. */
 export function PauseAskPanel(props: {
@@ -41,7 +41,7 @@ export function PauseAskPanel(props: {
           usage={view.usage}
           // The button already says that it allows more sandboxes.
           fields={{ ...ask.shortfall, sandboxes: false }}
-          check="all"
+          check={needsOf(workAhead(view))}
           onSubmit={resume}
         >
           {button}

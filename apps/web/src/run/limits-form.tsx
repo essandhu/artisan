@@ -4,7 +4,7 @@ import type { Limits } from "@artisan/core";
 import { useId, useState, type ReactNode } from "react";
 
 import styles from "./limits-form.module.css";
-import type { Shortfall } from "./words.ts";
+import type { PerLimit } from "./words.ts";
 import { formatMoney, parseMoney, problemWith } from "./words.ts";
 import type { Usage } from "./view.ts";
 
@@ -15,9 +15,9 @@ const parseCount = (typed: string): number | null =>
 export function LimitsForm(props: {
   suggested: Limits;
   usage: Usage;
-  fields: Shortfall;
-  /** Whether limits that stay as they are must also be enough for more work. */
-  check: "all" | "changed";
+  fields: PerLimit;
+  /** The limits that must leave room for more work. */
+  check: PerLimit | "changed";
   /** For a form that replaces the button that opened it. */
   takesFocus?: boolean;
   children: ReactNode;

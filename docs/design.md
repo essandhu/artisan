@@ -455,7 +455,7 @@ When a run needs a person, one outlined panel says what for and offers the way o
 
 The screen gets everything from `buildRunView` in `apps/web`, which works out what to show from the run's events. It takes the run's state from `applyRunEvent`, the same function that the database uses. The events come through a `RunSource`, which also takes the commands. One source plays recordings, and another will read from the API.
 
-The playback adds real events when a person pauses, stops or resumes, so a recording behaves as a live run would. A recording holds only one course of events, so past its end nothing can continue, and the view says so.
+The playback adds real events when a person pauses, stops or resumes, so a recording behaves as a live run would. It also keeps to the limits: no agent or check starts without room for it, and new limits apply from the next one. A recording holds only one course of events, so past its end nothing can continue, and the view says so.
 
 ### Several people at once
 

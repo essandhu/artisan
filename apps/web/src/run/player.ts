@@ -9,7 +9,8 @@ import {
 import type { Recording } from "@artisan/runner";
 
 import { CommandRefusedError, type RunCommand, type RunFeed, type RunSource } from "./source.ts";
-import { isActive, type AgentText } from "./view.ts";
+import { buildRunView, isActive, type AgentText, type Usage } from "./view.ts";
+import { needsOf, whyLimited } from "./words.ts";
 
 type Item = { at: number; order: number } & (
   { event: RunEvent } | { attemptId: string; text: string }
@@ -282,8 +283,15 @@ export class RecordingPlayer implements RunSource {
 
   readonly #playItem = () => {
     const item = this.#items[this.#next];
-    this.#next += 1;
     if (!item) return;
+    if (
+      "event" in item &&
+      item.event.type === "sandbox.created" &&
+      this.#pauseIfLimited(item.event)
+    ) {
+      return;
+    }
+    this.#next += 1;
     if ("event" in item) {
       const event = this.#adapt(item.event);
       if (event) this.#record(event);
@@ -297,6 +305,35 @@ export class RecordingPlayer implements RunSource {
       { attemptId, at: new Date(this.#clock).toISOString(), text: item.text },
     ];
   };
+
+  get #usage(): Usage {
+    return buildRunView(this.#events, [], this.#clock).usage;
+  }
+
+  /** Work starts with its sandbox, so that is where the real workflow would stop it too. */
+  #pauseIfLimited({ payload }: { payload: EventOf<"sandbox.created">["payload"] }): boolean {
+    const work = payload.purpose === "agent" ? "agent" : "check";
+    const explanation = whyLimited(this.#usage, needsOf(work));
+    const status = this.#state?.status;
+    if (explanation === null || !status || !isActive(status)) return false;
+    this.#record({
+      type: "run.paused",
+      actor: system,
+      payload: { reason: "run_limit", explanation, resumeTo: status },
+    });
+    return true;
+  }
+
+  /** Whether the work a sandbox was made for has yet to start. */
+  #isWaitedFor(sandboxId: string): boolean {
+    for (const item of this.#items.slice(this.#next)) {
+      if (!("event" in item)) continue;
+      const { type, payload } = item.event;
+      if (type === "attempt.started" || type === "check.started") return true;
+      if (type === "sandbox.ended" && this.#rename(payload.sandboxId) === sandboxId) return false;
+    }
+    return false;
+  }
 
   #rename(id: string): string {
     return this.#renamed.get(id) ?? id;
@@ -322,6 +359,13 @@ export class RecordingPlayer implements RunSource {
         return event;
       case "spend.recorded":
         event.payload.totalMicroUsd -= this.#costBefore.get(event.attemptId) ?? 0;
+        return event;
+      case "run.paused":
+        if (this.#limits && event.payload.reason === "run_limit") {
+          event.payload.explanation =
+            whyLimited(this.#usage, needsOf("agent")) ??
+            "The recorded run reached its limit here, so there is nothing more to play.";
+        }
         return event;
       case "run.approved":
         // A limit the person set is newer than the recorded approval.
@@ -400,7 +444,9 @@ export class RecordingPlayer implements RunSource {
     this.#cutOff = {
       attempt: this.#attempt,
       check: this.#check?.event ?? null,
-      sandboxes: [...this.#sandboxes.values()],
+      sandboxes: [...this.#sandboxes.values()].filter(
+        ({ payload }) => this.#attempt ?? this.#check ?? this.#isWaitedFor(payload.sandboxId),
+      ),
     };
     if (this.#attempt) {
       this.#record({
@@ -452,8 +498,8 @@ export class RecordingPlayer implements RunSource {
     if (item) this.#shift = this.#clock + REACTION_MS - item.at;
 
     const cutOff = this.#cutOff;
+    if (!cutOff || cutOff.sandboxes.some((sandbox) => this.#pauseIfLimited(sandbox))) return;
     this.#cutOff = null;
-    if (!cutOff) return;
     this.#restarts += 1;
     const renew = (id: string) => {
       const recorded = [...this.#renamed].find(([, now]) => now === id)?.[0] ?? id;

@@ -24,6 +24,11 @@
   background: var(--line);
 }
 
+.note {
+  color: var(--muted);
+  font-size: 14px;
+}
+
 .bar span {
   display: block;
   min-width: 3px;

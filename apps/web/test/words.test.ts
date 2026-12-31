@@ -2,12 +2,13 @@ import { pauseReasonSchema, type PauseReason } from "@artisan/core";
 import { recordings, type Recording } from "@artisan/runner";
 import { describe, expect, it } from "vitest";
 
-import { buildRunView, type RunView } from "../src/run/view.ts";
+import { buildRunView, type Message, type RunView, type Wait } from "../src/run/view.ts";
 import {
   captionOf,
   detailOf,
   formatDuration,
   headlineOf,
+  needsOf,
   parseMoney,
   pauseAskOf,
   phasesAhead,
@@ -67,14 +68,16 @@ describe("a paused run", () => {
       limits: { ...view.usage.limits, microUsd: 400_000 },
       action: "Continue",
     });
-    expect(ask?.limits && problemWith(ask.limits, view.usage)).toBeNull();
-    expect(problemWith(view.usage.limits, view.usage)).toMatch(/^Enter a budget of at least \$0\./);
+    expect(ask?.limits && problemWith(ask.limits, view.usage, needsOf("agent"))).toBeNull();
+    expect(problemWith(view.usage.limits, view.usage, needsOf("agent"))).toMatch(
+      /^Enter a budget of at least \$0\./,
+    );
   });
 
   it("can check only the limits that someone changed", () => {
     const { usage } = at(succeeds, "10:01:58");
     const more = { ...usage.limits, microUsd: 2_000_000 };
-    expect(problemWith(more, usage)).toBe("Enter at least 4 sandboxes.");
+    expect(problemWith(more, usage, needsOf("agent"))).toBe("Enter at least 4 sandboxes.");
     expect(problemWith(more, usage, "changed")).toBeNull();
     expect(problemWith({ ...more, sandboxes: 2 }, usage, "changed")).toBe(
       "Enter at least 4 sandboxes.",
@@ -86,7 +89,36 @@ describe("a paused run", () => {
     const ask = pauseAskOf(view);
     expect(ask?.title).toBe("Try again with a new agent?");
     expect(ask?.explanation).toContain("one more sandbox than this run allows");
-    expect(ask?.limits && problemWith(ask.limits, view.usage)).toBeNull();
+    expect(ask?.limits && problemWith(ask.limits, view.usage, needsOf("agent"))).toBeNull();
+  });
+
+  describe("that uses its last sandbox and money", () => {
+    const paused = (time: string, resumeTo: "running" | "checking", isMessageWaiting = false) => {
+      const view = at(succeeds, time);
+      const limits = { ...view.usage.limits, microUsd: 160_000 };
+      const message: Message = { kind: "message", id: "m", at: 0, text: "Hi", isDelivered: false };
+      const wait: Wait = {
+        ...{ kind: "wait", for: "pause", id: "wait", from: 0, to: 0, isOpen: true, endedBy: null },
+        messages: isMessageWaiting ? [message] : [],
+      };
+      return pauseAskOf({
+        ...{ ...view, status: "paused", segments: [...view.segments, wait] },
+        usage: { ...view.usage, limits },
+        pause: { reason: "requested", explanation: "Why.", resumeTo },
+      });
+    };
+
+    it("asks for nothing when the check has passed", () => {
+      expect(paused("10:02:13", "checking")).toMatchObject({ limits: null, explanation: "Why." });
+    });
+    it("asks only for a sandbox when a check is next", () => {
+      const needs = { money: false, time: false, sandboxes: true };
+      expect(paused("10:01:55", "checking")?.shortfall).toEqual(needs);
+    });
+    it("asks for both when a message is waiting for an agent", () => {
+      const needs = { money: true, time: false, sandboxes: true };
+      expect(paused("10:02:13", "checking", true)?.shortfall).toEqual(needs);
+    });
   });
 
   it("has words for every reason, and asks for no limit it does not need", () => {
@@ -96,7 +128,11 @@ describe("a paused run", () => {
       limits: { microUsd: 5_000_000, minutes: 60, sandboxes: 20 },
     };
     for (const reason of pauseReasonSchema.options satisfies PauseReason[]) {
-      const view: RunView = { ...paused, usage, pause: { reason, explanation: "Why." } };
+      const view: RunView = {
+        ...paused,
+        usage,
+        pause: { reason, explanation: "Why.", resumeTo: "running" },
+      };
       expect(headlineOf(view)).toBeTruthy();
       expect(pauseAskOf(view)).toMatchObject({ explanation: "Why.", limits: null });
     }
