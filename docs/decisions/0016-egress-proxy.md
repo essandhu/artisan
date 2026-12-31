@@ -25,6 +25,6 @@
 **Rejected:**
 - A proxy in a container of its own, on a Docker network without a way out: it would hold the key, need an image and a place to save what it measures, and the sandbox could reach whatever else listens on that network.
 - Opening encrypted connections with a certificate of our own: every tool in every image would have to trust it, and only the model needs a key.
-- HTTP/2 directly on the pipe in the harness: when the pipe broke, Node ended the whole process with an internal error. It gets a local socket in between.
+- HTTP/2 directly on the pipe in the harness: when the pipe broke, Node ended the whole process with an internal error. It gets a local socket in between. Nor does an HTTP/2 server listen there, because newer versions of Node end its connections when it stops listening.
 
 **Revisit when:** A hosted provider brings its own egress control, or a sandbox needs something other than HTTPS.

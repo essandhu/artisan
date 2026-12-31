@@ -6,9 +6,16 @@ import http, {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import { createServer } from "node:http2";
+import { performServerHandshake } from "node:http2";
 import https from "node:https";
-import { BlockList, connect, isIPv4, type LookupFunction, type Socket } from "node:net";
+import {
+  BlockList,
+  connect,
+  createServer,
+  isIPv4,
+  type LookupFunction,
+  type Socket,
+} from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline, type Duplex } from "node:stream";
@@ -132,41 +139,47 @@ export class EgressProxy {
     const isWindows = process.platform === "win32";
     const folder = isWindows ? undefined : mkdtempSync(join(tmpdir(), "artisan-"));
     const path = folder ? join(folder, "proxy") : `\\\\.\\pipe\\artisan-${randomUUID()}`;
-    const settings = { maxConcurrentStreams: MAX_CONNECTIONS };
-    const streams = createServer({ settings, maxSessionMemory: 64 });
-    streams.on("stream", (stream, headers) => {
-      stream.on("error", () => undefined);
-      stream.respond();
-      if (headers[":path"] === "/ready") {
-        stream.end();
-        onReady();
-        return;
-      }
-      server.emit("connection", stream);
+    // Each end of that socket. An open sandbox must not keep the harness running, but a call that
+    // still waits for it to be ready must.
+    const ends: Socket[] = [];
+    // Not an HTTP/2 server, because newer versions of Node end its connections when it stops listening.
+    const listener = createServer((socket) => {
+      stopListening();
+      ends.push(socket);
+      const settings = { maxConcurrentStreams: MAX_CONNECTIONS };
+      const session = performServerHandshake(socket, { settings, maxSessionMemory: 64 });
+      // Whoever laid the wire notices that it broke.
+      session.on("error", stop).on("close", stop);
+      session.on("stream", (stream, headers) => {
+        stream.on("error", () => undefined);
+        stream.respond();
+        if (headers[":path"] === "/ready") {
+          stream.end();
+          for (const end of ends) end.unref();
+          onReady();
+          return;
+        }
+        server.emit("connection", stream);
+      });
     });
-    // Whoever laid the wire notices that it broke.
-    streams.on("sessionError", () => undefined);
-
-    let socket: Socket | undefined;
     const stopListening = () => {
-      streams.close();
+      listener.close();
       if (folder) rmSync(folder, { recursive: true, force: true });
     };
     const stop = () => {
-      socket?.destroy();
+      for (const end of ends) end.destroy();
       wire.destroy();
       stopListening();
     };
-    streams.on("error", stop);
+    listener.on("error", stop);
     wire.on("error", stop).on("close", stop);
-    streams.listen(path, () => {
+    listener.listen(path, () => {
       if (wire.destroyed) return;
-      socket = connect(path);
-      // It was only for this one connection.
-      socket.on("error", stop).on("close", stop).on("connect", stopListening);
+      const socket = connect(path);
+      ends.push(socket);
+      socket.on("error", stop).on("close", stop);
       wire.pipe(socket).pipe(wire);
     });
-    streams.unref();
     return stop;
   }
 

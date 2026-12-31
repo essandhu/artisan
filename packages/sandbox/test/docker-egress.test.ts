@@ -16,7 +16,8 @@ import { docker, removeSnapshots, TEST_IMAGE } from "./docker.ts";
 // What a real sandbox can reach, and what it can find out. The rules that the proxy decides by are
 // tested in egress-proxy.test.ts.
 
-vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
+// Making things ready may include downloading the image.
+vi.setConfig({ testTimeout: 40_000, hookTimeout: 120_000 });
 
 const KEY = `not-real-${randomBytes(16).toString("hex")}`;
 const LISTED = "registry.example.com";
@@ -36,6 +37,7 @@ const created: SandboxRef[] = [];
 const snapshots: SnapshotRef[] = [];
 
 beforeAll(async () => {
+  await docker("run", "--rm", "--entrypoint=true", TEST_IMAGE);
   const made = await makeCertificate([LISTED, "api.anthropic.com"]);
   cert = made.cert;
   outside = createServer(made, (request, response) => {
@@ -213,10 +215,19 @@ it("does not let connections that are not read hold up the others", async () => 
   expect(await node(ref, code)).toBe("200 reached /v1/messages");
 });
 
+const HARNESS = fileURLToPath(new URL("./harness.ts", import.meta.url));
+
+it("waits until a sandbox is ready, and then does not keep the harness running", async () => {
+  const args = [HARNESS, JSON.stringify(spec()), "no-wait"];
+  const harness = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "inherit"] });
+  const [printed, ended] = await Promise.all([text(harness.stdout), once(harness, "exit")]);
+  created.push(JSON.parse(printed) as SandboxRef);
+  expect(ended).toEqual([0, null]);
+});
+
 it("serves a sandbox again after the harness was killed", async () => {
   const wanted = spec();
-  const script = fileURLToPath(new URL("./harness.ts", import.meta.url));
-  const harness = spawn(process.execPath, [script, JSON.stringify(wanted)], {
+  const harness = spawn(process.execPath, [HARNESS, JSON.stringify(wanted)], {
     stdio: ["ignore", "pipe", "inherit"],
   });
   try {

@@ -521,11 +521,13 @@ export class DockerSandboxProvider implements SandboxProvider {
     const { child, ended } = startDocker(
       helperArgs(ref, node, ["serve-proxy", String(PROXY_PORT)]),
     );
-    // An open sandbox must not keep the harness running.
-    child.unref();
-    for (const pipe of [child.stdin, child.stdout, child.stderr]) (pipe as Socket).unref();
     const wire = Duplex.from({ readable: child.stdout, writable: child.stdin });
-    const stop = this.#proxy.serve(wire, network, onReady);
+    const stop = this.#proxy.serve(wire, network, () => {
+      // An open sandbox must not keep the harness running once no call is waiting for it.
+      child.unref();
+      for (const pipe of [child.stdin, child.stdout, child.stderr]) (pipe as Socket).unref();
+      onReady();
+    });
     const end = () => child.kill("SIGKILL");
     signal.addEventListener("abort", end);
     if (signal.aborted) end();
