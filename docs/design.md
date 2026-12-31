@@ -434,13 +434,28 @@ Every view answers one question and offers an action. Diffs, logs and prompts st
 
 | View | Question | Main actions | Stage |
 | --- | --- | --- | --- |
-| Live run and app preview | What is happening now? | Steer, pause, stop | 1 |
+| Live run and app preview | What is happening now? | Steer, pause, stop, comment on the preview | 1 |
+| Design choice | Which of these should be built? | Try, adjust, pick | After 1 |
 | Timeline and replay | What happened, and when? | Scrub, jump to a failure | 2 |
 | Step editor | What must pass before this is done? | Reorder steps, open the evidence | 3 |
 | Plan canvas | How is the work split, and why? | Merge, split, reorder, approve | 4 |
 | Repo map | Who is working where? | Open the task behind a file, resolve an overlap | 5 |
 
 The repo map links four things: an element on screen, the file that renders it, the task changing that file, and the person or agent responsible. It is for seeing and navigating work, not for editing files.
+
+### Live run
+
+The live run view answers its question three times, each with more detail:
+
+- **A headline** says what the run is doing, with the current action under it.
+- **A chart** shows time from left to right, with one row each for the person, reading, editing, running commands and checks. Each phase is a column, and phases still to come are dashed. A sentence above it says the same in words.
+- **An activity list** holds every step in order, beside tabs for the preview, the changed files and the checks.
+
+When a run needs a person, one outlined panel says what for and offers the way on. Spending stays behind a Usage button until a limit stops the run, because a running total on every screen discourages people from doing more.
+
+The screen gets everything from `buildRunView` in `apps/web`, which works out what to show from the run's events. It takes the run's state from `applyRunEvent`, the same function that the database uses. The events come through a `RunSource`, which also takes the commands. One source plays recordings, and another will read from the API.
+
+The playback adds real events when a person pauses, stops or resumes, so a recording behaves as a live run would. It also keeps to the limits: no agent or check starts without room for it, and new limits apply from the next one. A recording holds only one course of events, so past its end nothing can continue, and the view says so.
 
 ### Several people at once
 
@@ -455,6 +470,7 @@ The repo map links four things: an element on screen, the file that renders it, 
 - React Flow draws the plan canvas, and a D3 treemap draws the repo map.
 - Server-sent events carry live updates, and ordinary HTTP requests carry commands.
 - Linking an element to its file uses a development build plugin, so it covers React projects only at first.
+- The app uses plain CSS modules and a few small components of its own. It is dark unless the person picks light.
 - Every graphic has keyboard access, an equivalent list, and labels or icons as well as color.
 - A recorded sample run is published as a public replay, with private content removed.
 
@@ -507,11 +523,13 @@ Each stage ships one harness capability with the view that makes it usable. The 
 
 | Stage | Harness | View | Done when |
 | --- | --- | --- | --- |
-| 1. One verified run | Brief from text, image, file or issue; one agent; checks; pull request; spending limit | Live run and app preview | An issue in the sample app's repo becomes a pull request, an over-budget run stops, and no real key is found in the sandbox |
+| 1. One verified run | Brief from text, image, file or issue; one agent; checks; pull request; spending limit | Live run, app preview and comments on it | An issue in the sample app's repo becomes a pull request, an over-budget run stops, and no real key is found in the sandbox |
 | 2. Recovery | Saves, resume, handoff to a fresh agent, replay tests | Timeline and replay | Killing the server and the sandbox at each step still ends in exactly one pull request |
 | 3. Quality steps | Workflow file, three presets, clean checks, review | Step editor and evidence | A tampered test and a weakened workflow file are both caught |
 | 4. Adaptive planning | Planning agent, guardrails, re-planning, merging, failure cases | Plan canvas | A plan that mixes independent and overlapping tasks is divided correctly, merges cleanly, and shows its estimate beside its actual cost |
-| 5. Team use | Shared runs, overlap warnings, merge queue | Repo map, presence, preview comments | Two people's overlapping runs are flagged before the second merges, and a stale approval is rejected |
+| 5. Team use | Shared runs, overlap warnings, merge queue | Repo map and presence | Two people's overlapping runs are flagged before the second merges, and a stale approval is rejected |
+
+Choosing a design before the build comes first after stage 1. The harness offers clickable mockups while the brief is written, and the one a person picks becomes the reference for the build ([decision 13](decisions/0013-live-run-view.md)).
 
 Stage 1 starts with the fake agent on local Docker, then moves to a real model. It ends with a short trial of Vercel Sandbox and E2B. Both run the same small job and are compared on Docker support, session limits, snapshot restore time, credential injection, reattaching to a running command, and cost.
 
@@ -530,7 +548,7 @@ The app is a reading list, in [artisan-sample-app](https://github.com/essandhu/a
 
 The app's own repo does not say that the bug was planted or which issues overlap, because agents read that repo and would be given the answer.
 
-**Later:** Figma input, an embedded sketchpad, Linear and Slack triggers, generated mockup variants, a custom agent loop, and roles and invitations.
+**Later:** Figma input, an embedded sketchpad, Linear and Slack triggers, a custom agent loop, and roles and invitations.
 
 ## Risks and open questions
 

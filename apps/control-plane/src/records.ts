@@ -1,5 +1,6 @@
 import {
   hasSecret,
+  LEAST_ATTEMPT,
   type AttemptFailure,
   type NewRunEvent,
   type PauseReason,
@@ -36,8 +37,8 @@ import type { LeftByAgent, SeenEvent } from "./outside.ts";
 // decides from is still true when it writes. The workflow in run-workflow.ts joins them together.
 
 /** Below this, an attempt could not do anything useful. */
-export const LEAST_ATTEMPT_MICRO_USD = 50_000;
-const LEAST_ATTEMPT_MS = 60_000;
+export const LEAST_ATTEMPT_MICRO_USD = LEAST_ATTEMPT.microUsd;
+const LEAST_ATTEMPT_MS = LEAST_ATTEMPT.ms;
 /** How many times a check may fail before a person is asked, counted since they last stepped in. */
 export const MAX_FAILED_CHECKS = 3;
 

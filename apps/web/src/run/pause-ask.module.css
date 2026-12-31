@@ -1,0 +1,37 @@
+.panel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px 32px;
+  align-items: center;
+  padding: 18px 22px;
+  border: 1px solid var(--ask);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.words {
+  flex: 1 1 420px;
+  min-width: 0;
+}
+
+.words h2 {
+  font-size: 19px;
+  line-height: 26px;
+}
+
+.words p {
+  margin-top: 4px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+@media (max-width: 640px) {
+  .panel {
+    padding: 16px;
+  }
+
+  .words {
+    flex-basis: 260px;
+  }
+}

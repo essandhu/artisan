@@ -1,0 +1,25 @@
+.list {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 12px;
+}
+
+.list button {
+  min-height: 44px;
+  padding: 0 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.list button:hover {
+  color: var(--ink);
+}
+
+.list button[aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+}
