@@ -134,6 +134,8 @@ it("lets the web app show the page, and keeps the page from connecting elsewhere
     );
     res.setHeader("link", "<https://data.evil.example>; rel=preconnect");
     res.setHeader("speculation-rules", '"https://evil.example/rules.json"');
+    res.setHeader("connection-allowlist-report-only", '();report-to="x"');
+    res.setHeader("connection-allowlist", '("https://evil.example")');
     res.setHeader("content-security-policy", [
       "img-src 'self'; Frame-Ancestors 'none'; report-uri https://evil.example/",
       "frame-ancestors 'none'",
@@ -142,6 +144,9 @@ it("lets the web app show the page, and keeps the page from connecting elsewhere
   };
   const url = gate.open("policy", address(), gone.signal);
   const { headers } = await ask(url);
+  // The policy says nothing about WebRTC, connecting ahead of time or looking up names.
+  expect(headers["connection-allowlist"]).toBe("(response-origin)");
+  expect(headers).not.toHaveProperty("connection-allowlist-report-only");
   const policy = String(headers["content-security-policy"]);
   expect(policy).toContain(`frame-ancestors 'self' ${WEB}`);
   expect(policy).toContain("default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: ws://");

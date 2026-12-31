@@ -1,12 +1,31 @@
+"use client";
+
 import type { PreviewState } from "@artisan/core";
+import { useRef } from "react";
 
 import { buttonClass } from "../ui/button.ts";
 import { Icon } from "../ui/icon.tsx";
 import styles from "./preview.module.css";
+import { useGuardedFrame } from "./use-guarded-frame.ts";
 
 export interface PreviewSize {
   isPhone: boolean;
   isFull: boolean;
+}
+
+/** The first version of Chromium that keeps to the gate's `Connection-Allowlist`. */
+const LEAST_CHROMIUM = 152;
+
+/**
+ * Whether this browser keeps the page of an app from sending data to other servers. Only a client
+ * can tell. Others than Chromium do not say which version they are here, and do not have the rule.
+ */
+export function canKeepIn(): boolean {
+  const { userAgentData } = navigator as Navigator & {
+    userAgentData?: { brands: { brand: string; version: string }[] };
+  };
+  const chromium = userAgentData?.brands.find(({ brand }) => brand === "Chromium");
+  return Number(chromium?.version) >= LEAST_CHROMIUM;
 }
 
 /**
@@ -16,11 +35,28 @@ export interface PreviewSize {
 export function Preview(props: { preview: PreviewState | null; empty: string; isPhone: boolean }) {
   const { preview, empty, isPhone } = props;
   if (preview?.state !== "ready") return <p className={styles.empty}>{wordsFor(preview, empty)}</p>;
+  if (!canKeepIn()) {
+    return (
+      <p className={styles.empty}>
+        The preview needs Chrome or Edge 152 or later. Other browsers can’t keep the app’s page from
+        sending data to other servers.
+      </p>
+    );
+  }
+  return <App url={preview.url} isPhone={isPhone} />;
+}
+
+function App({ url, isPhone }: { url: string; isPhone: boolean }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const { loads, onPointerEnter } = useGuardedFrame(frame);
   return (
     <div className={styles.stage}>
       <iframe
+        key={loads}
+        ref={frame}
+        onPointerEnter={onPointerEnter}
         title="App preview"
-        src={preview.url}
+        src={url}
         className={styles.frame}
         data-phone={isPhone}
         // Its own origin, which is not ours, because development servers do not work without one.

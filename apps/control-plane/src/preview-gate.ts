@@ -44,7 +44,13 @@ const NOT_PASSED_BACK = [
   "nel",
   "link",
   "speculation-rules",
+  "connection-allowlist-report-only",
 ];
+/**
+ * The policy has no rule for WebRTC, for connecting ahead of time or for looking up names. This has,
+ * in Chromium since version 152, and also counts for the frames that a page makes.
+ */
+const OWN_SERVER_ONLY = "(response-origin)";
 /** They keep the app out of the frame or send reports too. */
 const DIRECTIVES_NOT_PASSED_BACK = ["frame-ancestors", "report-uri", "report-to"];
 
@@ -113,6 +119,7 @@ export function createPreviewGate(origins: string[]): PreviewGate {
       answer.on("error", () => res.destroy());
       const headers = without(answer.headers, [...HOP_BY_HOP, ...NOT_PASSED_BACK]);
       const own = policyOf(req.headers.host ?? "", origins);
+      headers["connection-allowlist"] = OWN_SERVER_ONLY;
       headers["content-security-policy"] = [own, ...cleanPolicies(answer)];
       try {
         // Node accepts more from the app than it lets us send, and throws. The app's own words for

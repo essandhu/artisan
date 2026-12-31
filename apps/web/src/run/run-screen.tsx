@@ -22,7 +22,7 @@ import { ApprovalPanel } from "./approval.tsx";
 import { Activity } from "./activity.tsx";
 import { Chart } from "./chart.tsx";
 import { PauseAskPanel } from "./pause-ask.tsx";
-import { Preview, PreviewTools } from "./preview.tsx";
+import { canKeepIn, Preview, PreviewTools } from "./preview.tsx";
 import { Changes, Checks } from "./results.tsx";
 import styles from "./run-screen.module.css";
 import { CommandRefusedError, type RunSource } from "./source.ts";
@@ -62,13 +62,14 @@ export function RunScreen(props: {
   const preview = usePreview(source, workingAgent(view));
   // Once there was one, the run stays on that tab, also between two agents.
   const [hadPreview, setHadPreview] = useState(false);
-  if (!hadPreview && preview && preview.state !== "none" && preview.state !== "off") {
+  const isPreviewed = preview !== null && preview.state !== "none" && preview.state !== "off";
+  if (!hadPreview && isPreviewed && canKeepIn()) {
     setHadPreview(true);
   }
   const [chosenTab, setChosenTab] = useState<string | null>(null);
   const tab = chosenTab ?? (hadPreview ? "preview" : "changes");
   const [size, setSize] = useState({ isPhone: false, isFull: false });
-  const isPreviewShown = tab === "preview" && preview?.state === "ready";
+  const isPreviewShown = tab === "preview" && preview?.state === "ready" && canKeepIn();
   const isFull = isPreviewShown && size.isFull;
 
   const send: Send = async (ask) => {

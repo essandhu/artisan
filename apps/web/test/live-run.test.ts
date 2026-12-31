@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
@@ -484,6 +485,73 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     expect(await page.locator("iframe").count()).toBe(0);
   });
 
+  it("keeps what is typed to the agent out of the app, though its page wants the focus", async ({
+    page,
+  }) => {
+    await page.goto(await offerRun(1));
+    await button(page, "Approve and start").click();
+    const { frame, app } = await appIn(page);
+    const heard: string[] = [];
+    page.on("console", (said) => {
+      if (said.text().startsWith("key ")) heard.push(said.text());
+    });
+    const message = page.getByLabel("Message the agent");
+    const typeAfterClick = async (text: string) => {
+      await frame.getByRole("heading", { name: "Orders" }).click();
+      await message.click();
+      await message.press("End");
+      for (const key of text) {
+        // Not waited for, because a frame that is gone never says that it had the key.
+        void page.keyboard.press(key).catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
+    // The frame is made anew when its app has to be reset.
+    const shown = page.locator("iframe");
+    await shown.evaluate((element) => {
+      element.setAttribute("data-first", "");
+    });
+    const isFirst = async () => (await shown.getAttribute("data-first")) !== null;
+    await typeAfterClick("first ");
+    expect(await message.inputValue()).toBe("first ");
+    // An app that leaves the focus alone goes on as it was.
+    expect(await isFirst()).toBe(true);
+
+    await app.evaluate(() => {
+      const field = document.createElement("input");
+      document.body.append(field);
+      window.addEventListener("keydown", ({ key }) => {
+        console.log(`key ${key}`);
+      });
+      setInterval(() => {
+        window.focus();
+        field.focus();
+      }, 5);
+    });
+    const text = "and then the rest of it";
+    await typeAfterClick(text);
+    // A key that is pressed in the moment before the app is reset can be lost.
+    expect((await message.inputValue()).length).toBeGreaterThanOrEqual(
+      "first ".length + text.length - 2,
+    );
+    expect(heard.length).toBeLessThanOrEqual(2);
+    expect(await isFirst()).toBe(false);
+  });
+
+  it("shows no app in a browser that cannot keep it in", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "userAgentData", {
+        value: { brands: [{ brand: "Chromium", version: "151" }] },
+      });
+    });
+    await page.goto(await offerRun(1));
+    await button(page, "Approve and start").click();
+    await page.getByRole("tab", { name: "Preview" }).click();
+    await page.getByText("The preview needs Chrome or Edge 152 or later").waitFor();
+    expect(await page.locator("iframe").count()).toBe(0);
+    expect(await button(page, "Full size").count()).toBe(0);
+  });
+
   it("puts the preview above the activity on a phone", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(await offerRun(1));
@@ -602,6 +670,22 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
       return frame.contentDocument?.querySelector("h1")?.textContent;
     });
     expect(own).toBe("Orders");
+
+    // The policy has no rule for WebRTC, which first asks a server for this computer's address.
+    let packets = 0;
+    const outside = createSocket("udp4", () => (packets += 1)).bind(0, "127.0.0.1");
+    await once(outside, "listening");
+    await app.evaluate(
+      async (url) => {
+        const peer = new RTCPeerConnection({ iceServers: [{ urls: url }] });
+        peer.createDataChannel("x");
+        await peer.setLocalDescription(await peer.createOffer());
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      },
+      `stun:127.0.0.1:${String(outside.address().port)}`,
+    );
+    outside.close();
+    expect(packets).toBe(0);
 
     // Nor may its frame go to a server beside the gate, where a page would have no policy, or become
     // the web app, where a click would count as the person's own.
