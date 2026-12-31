@@ -6,7 +6,8 @@
 - Commands run as user 1000, without root's powers and with no way to gain them. The image must hold every tool they need, because they cannot install system packages.
 - A small Node program does each call's work inside the container, so an image needs Node 18 or later. It is sent with each call, so it always matches the provider.
 - For each command it leaves a supervisor running as root. That keeps the output, the time limit and the exit code in a folder only root can open. A command cannot change its own result, and the result is still there after the harness restarts.
-- Root runs only a Node that user 1000 could not have replaced, wherever the image's `PATH` leads first. An image without one is refused.
+- Root runs only a Node that user 1000 could not have replaced, wherever the image's `PATH` leads first. An image without one is refused. The container's first program is `/bin/sleep`, by its full path. An image's `LD_PRELOAD` and `LD_LIBRARY_PATH` are left out, so a command that needs them must be given them.
+- An image that declares a volume is refused, because Docker leaves volumes out of a snapshot.
 - Reading and writing files, and previews, use the rights of user 1000, but in a process that still belongs to root. Otherwise a command could answer in its place.
 - A sandbox may have 4,096 processes and threads. When fewer than 256 are left, supervisors end its commands with code 137, because nothing that could end them would start any more. Linux can also limit a user's processes, but it counts them across all sandboxes, so one could make another's check fail.
 - A command ends when its program does. Whatever it left running is then killed, as it is after a kill or a timeout. Something that has to keep running, such as an app to preview, needs a command of its own.

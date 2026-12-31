@@ -50,6 +50,15 @@ const SPARE = ["--oom-score-adj=-1000", "--cap-add=SYS_RESOURCE"];
 
 /** Variables an image might set that make Node, or any program, load a file a command can change. */
 const LOADING_VARIABLES = ["NODE_OPTIONS", "LD_PRELOAD", "LD_LIBRARY_PATH"];
+/**
+ * For everything that starts from an image, even for a moment. An image made from a snapshot holds
+ * what commands left there, so its first program must not be one that they could have replaced.
+ */
+const RESTRICTED = [
+  ...["--rm", "--pull=never", "--user=0", "--workdir=/", "--network=none", "--log-driver=none"],
+  ...["--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=4096"],
+  ...["--no-healthcheck", "--entrypoint=/bin/sleep", "--env=LD_PRELOAD=", "--env=LD_LIBRARY_PATH="],
+];
 const NO_NODE = 3;
 /**
  * Prints where Node is. It passes over one that user 1000 could replace, by the file or by any
@@ -73,7 +82,9 @@ for folder in $folders; do
   case $folder in /*) ;; *) continue ;; esac
   [ -x "$folder/node" ] || continue
   node=$(readlink -f "$folder/node")
-  if is_safe "$node"; then echo "$node"; exit; fi
+  is_safe "$node" || continue
+  # An old one could not run the helper.
+  if "$node" -e 'process.exit(parseInt(process.versions.node) < 18 ? 1 : 0)'; then echo "$node"; exit; fi
 done
 exit ${String(NO_NODE)}`;
 
@@ -135,6 +146,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     }
     try {
       await this.#ask(ref, { action: ["set-up"] });
+      await this.#refuseVolumes(ref);
     } catch (error) {
       // A retry may still finish what an unavailable Docker did not.
       if (!(error instanceof SandboxError)) await this.destroy(ref);
@@ -207,7 +219,14 @@ export class DockerSandboxProvider implements SandboxProvider {
     const args = helperArgs(ref, await this.#findNode(ref), ["relay", String(port)]);
     const connections = new Set<() => void>();
     const server = createServer((socket) => {
-      const { child, ended } = startDocker(args);
+      let started: ReturnType<typeof startDocker>;
+      try {
+        started = startDocker(args);
+      } catch {
+        socket.destroy();
+        return;
+      }
+      const { child, ended } = started;
       const close = () => {
         connections.delete(close);
         socket.destroy();
@@ -264,6 +283,17 @@ export class DockerSandboxProvider implements SandboxProvider {
     throw new SandboxError("unavailable", removed.stderr);
   }
 
+  /** Docker leaves volumes out of a snapshot, so work in one would be lost without a word. */
+  async #refuseVolumes(ref: SandboxRef): Promise<void> {
+    const format = "{{range .Mounts}}{{.Destination}} {{end}}";
+    const found = await runDocker("container", "inspect", "--format", format, ref.id);
+    if (found.code !== 0) throw await this.#explain(ref, found.stderr);
+    const others = found.stdout.split(" ").filter((folder) => folder !== "" && folder !== STATE);
+    if (others.length > 0) {
+      throw new Error(`The sandbox's image must not declare a volume: ${others.join(", ")}`);
+    }
+  }
+
   async #startOrFind(name: string, spec: SandboxSpec) {
     for (let tries = 1; ; tries++) {
       let started = await this.#start(name, spec);
@@ -295,8 +325,7 @@ export class DockerSandboxProvider implements SandboxProvider {
   /** Tries it once. Docker refuses if it lacks the right itself, as rootless Docker does. */
   async #canSpareProcesses(image: string): Promise<boolean> {
     this.#sparesProcesses ??= runDocker(
-      ...["run", "--rm", "--pull=never", "--network=none", "--log-driver=none"],
-      ...[...SPARE, "--entrypoint=sleep", image, "0"],
+      ...["run", ...RESTRICTED, "--memory=64m", ...SPARE, image, "0"],
     ).then(({ code, stderr }) => {
       if (code === 0) return true;
       return /oom_score_adj|capabilit/i.test(stderr) ? false : undefined;
@@ -319,24 +348,14 @@ export class DockerSandboxProvider implements SandboxProvider {
     const options = {
       name,
       hostname: "sandbox",
-      user: "0",
-      workdir: "/",
       cpus: String(resources.cpus),
       memory,
       // The same as the memory, which leaves no swap.
       "memory-swap": memory,
-      "pids-limit": "4096",
-      network: "none",
-      "cap-drop": "ALL",
-      "security-opt": "no-new-privileges",
-      "log-driver": "none",
       mount: `type=volume,destination=${STATE}`,
-      pull: "never",
-      // The container ends itself when its time is up, even if the harness is not running.
-      entrypoint: "sleep",
     };
     return runDocker(
-      ...["run", "--detach", "--rm", "--init", "--no-healthcheck"],
+      ...["run", "--detach", "--init", ...RESTRICTED],
       ...Object.entries(options).map(([option, value]) => `--${option}=${value}`),
       // What the helper needs to run commands as another user, and to kill them.
       ...["CHOWN", "SETUID", "SETGID", "KILL"].map((name) => `--cap-add=${name}`),
@@ -347,6 +366,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       `--label=${LABEL}=true`,
       `--label=${EXPIRES_LABEL}=${String(Date.now() + seconds * 1000)}`,
       image,
+      // The container ends itself when its time is up, even if the harness is not running.
       String(seconds),
     );
   }
@@ -427,7 +447,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       }
       if (code === NO_NODE) {
         throw new Error(
-          `The sandbox's image must have Node, where user ${String(USER)} cannot change it`,
+          `The sandbox's image must have Node 18 or later, where user ${String(USER)} cannot change it`,
         );
       }
       if (!isPaused(stderr)) throw await this.#explain(ref, stderr);

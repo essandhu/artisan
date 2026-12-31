@@ -1,5 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -384,6 +385,66 @@ it("ends a command whose output fills the disk, and still says how it ended", as
   expect(exit).toEqual({ kind: "exit", code: null, reason: "killed" });
 });
 
+it("does not hang when there is no room to say how a command ended", async () => {
+  const wanted = spec();
+  await docker(
+    ...["create", "--init", `--name=${containerName(wanted.idempotencyKey)}`],
+    ...[`--label=artisan.expires=${String(Date.now() + 60_000)}`],
+    ...["--tmpfs=/artisan:size=4m,nr_inodes=40", "--entrypoint=sleep", TEST_IMAGE, "60"],
+  );
+  const ref = await provider.create(wanted);
+  created.push(ref);
+  const command = await exec(ref, "sleep", "2");
+  const fill = "mkdir /artisan/fill; i=0; while : >/artisan/fill/$i; do i=$((i+1)); done";
+  await docker("exec", ref.id, "sh", "-c", `(${fill}) 2>/dev/null; true`);
+  await expect(follow(command)).rejects.toThrow("ENOSPC");
+  await docker("exec", ref.id, "rm", "-r", "/artisan/fill");
+  expect((await follow(command)).exit).toMatchObject({ kind: "exit" });
+});
+
+/** Ends its first thread, while another adds to a file. Nothing in the image can do this. */
+const THREADED = `#include <pthread.h>
+#include <stdio.h>
+#include <unistd.h>
+static void *work(void *unused) {
+  for (;; usleep(100000)) {
+    FILE *file = fopen("/tmp/alive", "a");
+    fputc('x', file);
+    fclose(file);
+  }
+}
+int main(void) {
+  pthread_t thread;
+  pthread_create(&thread, NULL, work, NULL);
+  puts("started");
+  fflush(stdout);
+  pthread_exit(NULL);
+}`;
+const canCompile = process.platform === "linux" && spawnSync("cc", ["--version"]).status === 0;
+it.runIf(canCompile || process.env["CI"])(
+  "kills a program whose first thread has ended while others run",
+  async () => {
+    const folder = await mkdtemp(join(tmpdir(), "artisan-threads-"));
+    const program = join(folder, "threaded");
+    const args = ["-static", "-pthread", "-x", "c", "-o", program, "-"];
+    const { status, stderr } = spawnSync("cc", args, { input: THREADED });
+    expect(status, String(stderr)).toBe(0);
+    const content = await readFile(program);
+    await rm(folder, { recursive: true });
+
+    const ref = await create();
+    await provider.writeFiles(ref, [{ path: "threaded", content }]);
+    await run(ref, "chmod", "755", "threaded");
+    const command = await exec(ref, "./threaded");
+    await waitForOutput(command);
+    await delay(500);
+    await provider.kill(command);
+    const { length } = await provider.readFile(ref, "/tmp/alive", 10_000);
+    await delay(1000);
+    expect(await provider.readFile(ref, "/tmp/alive", 10_000)).toHaveLength(length);
+  },
+);
+
 it("never runs a program that a command left as root, even in a sandbox made from a snapshot", async () => {
   const folder = "/home/node/.local/bin";
   const path = await docker("run", "--rm", "--entrypoint=printenv", TEST_IMAGE, "PATH");
@@ -394,7 +455,9 @@ it("never runs a program that a command left as root, even in a sandbox made fro
   const ref = await create({ source });
   const script = `#!/bin/sh\nid -u >>/tmp/ran\nexec /usr/local/bin/node "$@"\n`;
   await provider.writeFiles(ref, [{ path: `${folder}/node`, content: Buffer.from(script) }]);
-  await run(ref, "chmod", "755", `${folder}/node`);
+  await run(ref, "cp", `${folder}/node`, `${folder}/sleep`);
+  await run(ref, "sh", "-c", `echo 'id -u >>/tmp/ran; exec /bin/sleep "$@"' >${folder}/sleep`);
+  await run(ref, "sh", "-c", `sed -i '1i #!/bin/sh' ${folder}/sleep; chmod 755 ${folder}/*`);
   const snapshot = await provider.snapshot(ref);
   snapshots.push(snapshot);
   for (const sandbox of [ref, await create({ source: snapshot })]) {
@@ -472,6 +535,38 @@ it("shows a page served in the sandbox, until the sandbox is gone", async () => 
   await expect(fetch(url)).rejects.toThrow();
 });
 
+it("shows the whole of a page when the app closes the connection right after it", async () => {
+  const ref = await create();
+  const app = `net.createServer((socket) => socket.on('error', () => {}).once('data', () =>
+      socket.end('HTTP/1.0 200 OK\\r\\n\\r\\n' + 'x'.repeat(300000))))
+    .listen(3000, '127.0.0.1', () => console.log('ready'))`;
+  await waitForOutput(await exec(ref, "node", "-e", app));
+  const { url } = await provider.preview(ref, 3000);
+  for (let round = 0; round < 5; round++) {
+    const pages = Array.from({ length: 6 }, async () => (await (await fetch(url)).text()).length);
+    expect(await Promise.all(pages)).toEqual(pages.map(() => 300_000));
+  }
+});
+
+it("leaves nothing running for a preview that was closed, even if the app keeps it open", async () => {
+  const ref = await create();
+  const app = `net.createServer({ allowHalfOpen: true }, (socket) => socket.on('error', () => {}).resume())
+    .listen(3000, '127.0.0.1', () => console.log('ready'))`;
+  await waitForOutput(await exec(ref, "node", "-e", app));
+  const { url } = await provider.preview(ref, 3000);
+  const page = new AbortController();
+  const loading = fetch(url, { signal: page.signal }).catch(() => undefined);
+  await vi.waitFor(async () => {
+    expect(await processes(ref)).toContain("relay 3000");
+  }, 10_000);
+  await delay(500);
+  page.abort();
+  await loading;
+  await vi.waitFor(async () => {
+    expect(await processes(ref)).not.toContain("relay 3000");
+  }, 5000);
+});
+
 it("gives no address for a sandbox that something else removed", async () => {
   const ref = await create();
   await new DockerSandboxProvider().destroy(ref);
@@ -500,12 +595,17 @@ it("says that it is unavailable, not that a sandbox is lost, when Docker does no
 });
 
 it("explains what is wrong with a sandbox it cannot make, and leaves nothing behind", async () => {
-  // The image of this repo's own database, which has no Node.
-  const noNode = spec({ source: { kind: "image", name: "postgres:18" } });
-  await expect(provider.create(noNode)).rejects.toThrow("must have Node");
+  const noNode = spec({ source: await buildImage("rm /usr/local/bin/node") });
+  await expect(provider.create(noNode)).rejects.toThrow("must have Node 18");
+  // Stands in for a Node that is too old to run the helper.
+  const old = "printf '#!/bin/sh\\nexit 1\\n' >/usr/local/bin/node";
+  const oldNode = spec({ source: await buildImage(old) });
+  await expect(provider.create(oldNode)).rejects.toThrow("must have Node 18");
+  const volume = spec({ source: await buildImage("true", "VOLUME /workspace") });
+  await expect(provider.create(volume)).rejects.toThrow("volume");
   const tooBig = spec({ resources: { cpus: 100_000, memoryGb: 1 } });
   await expect(provider.create(tooBig)).rejects.toThrow("could not create");
-  for (const { idempotencyKey } of [noNode, tooBig]) {
+  for (const { idempotencyKey } of [noNode, oldNode, volume, tooBig]) {
     expect(await exists(containerName(idempotencyKey))).toBe(false);
   }
 });

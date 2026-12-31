@@ -334,7 +334,7 @@ const imageVariables = (): Record<string, string> =>
   Object.fromEntries(
     readFileSync("/proc/1/environ", "utf8")
       .split("\0")
-      .filter((line) => line.includes("="))
+      .filter((line) => line.includes("=") && !/^LD_(PRELOAD|LIBRARY_PATH)=$/.test(line))
       .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
   );
 
@@ -374,9 +374,13 @@ async function supervise(id: string) {
     if (child?.pid !== undefined) await killAll(child.pid);
     // The last output may still be on its way. A process that got away could hold it open.
     await Promise.race([closed, delay(1000)]);
-    rmSync(`${folder}/spare`, { force: true });
-    recordExit(id, exit);
-    process.exit();
+    try {
+      rmSync(`${folder}/spare`, { force: true });
+      recordExit(id, exit);
+    } finally {
+      // Without room for the record this must still end, so that a reader finds out and can try.
+      process.exit();
+    }
   };
   // Without this process nothing would keep the command to its time.
   process.on("uncaughtException", () => void end({ code: null, reason: "killed" }));
@@ -442,7 +446,9 @@ function listProcesses() {
         // The program's name comes before this, and may hold anything, including brackets.
         const fields = line.slice(line.lastIndexOf(")") + 2).split(" ");
         const [state, parent, , session] = fields;
-        return [{ pid: Number(name), state, parent: Number(parent), session: Number(session) }];
+        // A program whose first thread has ended also shows as a zombie, while others still run.
+        const hasEnded = state === "Z" && Number(fields[17]) <= 1;
+        return [{ pid: Number(name), hasEnded, parent: Number(parent), session: Number(session) }];
       } catch {
         return []; // It has just ended.
       }
@@ -465,7 +471,7 @@ async function killAll(first: number) {
         if (pid === first || sessions.has(session) || found.has(parent)) found.add(pid);
       }
     }
-    const alive = processes.filter(({ pid, state }) => found.has(pid) && state !== "Z");
+    const alive = processes.filter(({ pid, hasEnded }) => found.has(pid) && !hasEnded);
     if (alive.length === 0) return;
     // All of them stand still first, so that none can start another while the rest are killed.
     const isStill = alive.every(({ pid }) => stopped.has(pid));
@@ -590,8 +596,11 @@ async function relay(port: number) {
     });
     if (!isOpen) continue;
     socket.on("error", () => process.exit());
-    socket.on("close", () => process.exit());
+    // What the app sent last may still be waiting for a full pipe.
+    socket.on("close", () => process.stdout.end(() => process.exit()));
     process.stdout.on("error", () => process.exit());
+    // The page has gone. The app might keep its own side open for ever.
+    process.stdin.on("end", () => process.exit());
     process.stdin.pipe(socket);
     socket.pipe(process.stdout);
     return;
