@@ -1,0 +1,305 @@
+import { once } from "node:events";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
+
+import { commandSchemas, type Commands } from "@artisan/core";
+import { z } from "zod";
+
+import type { ControlPlane } from "./control-plane.ts";
+import { plainText } from "./problem.ts";
+
+export interface ApiOptions {
+  plane: ControlPlane;
+  /** Everything sent to this API is recorded as this person's doing, until there is sign-in. */
+  userId: string;
+  /** 0 picks a free port. */
+  port: number;
+  /** Where the web app is served from, such as `http://localhost:3000`. No other site may call. */
+  origins?: string[];
+  /** How often an open stream looks for new events. */
+  pollMs?: number;
+}
+
+export interface Api {
+  url: string;
+  /** Ends open streams and waits for commands under way. Close this before the control plane. */
+  close(): Promise<void>;
+}
+
+/** Room for a run's largest allowed input. */
+const MAX_BODY_BYTES = 5_000_000;
+/** An idle stream sends something this often, so that both ends notice a dead connection. */
+const HEARTBEAT_MS = 15_000;
+/** How long a browser waits before it connects again. */
+const RECONNECT_MS = 1000;
+
+class HttpError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/** Refusals that a person can do something about. The class of an error may not outlive DBOS. */
+const REFUSALS: Record<string, [status: number, code: string]> = {
+  UnknownRunError: [404, "unknown_run"],
+  UnknownRepoError: [404, "unknown_repo"],
+  IllegalRunEventError: [409, "not_allowed_now"],
+  StaleBriefError: [409, "stale_brief"],
+  MonthLimitError: [409, "month_limit"],
+  SecretInIdError: [400, "invalid_request"],
+};
+
+type RunCommand = Exclude<keyof Commands, "create" | "monthLimit">;
+
+/**
+ * Serves the control plane's commands and its live events, on this machine only. There is no sign-in
+ * yet, so what protects it is that other machines cannot connect and other websites are refused.
+ */
+export async function startApi(options: ApiOptions): Promise<Api> {
+  const { plane, userId, origins = [], pollMs = 250 } = options;
+  const closing = new AbortController();
+
+  /** Each command's key includes its run, so that a key used for two runs still acts on both. */
+  const onRun: Record<
+    RunCommand,
+    (runId: string, key: string, req: IncomingMessage) => Promise<void>
+  > = {
+    async approve(runId, key, req) {
+      const { briefVersion, limits } = await readBody(req, commandSchemas.approve);
+      await plane.approveRun(`${runId}/${key}`, { runId, userId, briefVersion, limits });
+    },
+    async messages(runId, key, req) {
+      const { text } = await readBody(req, commandSchemas.messages);
+      await plane.steerRun({ runId, userId, messageId: key, text });
+    },
+    async pause(runId, key, req) {
+      await readBody(req, commandSchemas.pause);
+      await plane.pauseRun(`${runId}/${key}`, { runId, userId });
+    },
+    async stop(runId, key, req) {
+      await readBody(req, commandSchemas.stop);
+      await plane.stopRun(`${runId}/${key}`, { runId, userId });
+    },
+    async resume(runId, key, req) {
+      const body = await readBody(req, commandSchemas.resume);
+      await plane.resumeRun(`${runId}/${key}`, { runId, userId, ...body });
+    },
+    async limits(runId, key, req) {
+      const { limits } = await readBody(req, commandSchemas.limits);
+      await plane.changeLimits(`${runId}/${key}`, { runId, userId, limits });
+    },
+  };
+  const isRunCommand = (name: string): name is RunCommand => Object.hasOwn(onRun, name);
+
+  async function answer(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    refuseOtherSites(req, res, origins);
+    const { pathname, searchParams } = new URL(req.url ?? "/", "http://localhost");
+    const [, first, id, name = "", ...rest] = pathname.split("/");
+    const allow = (method: string) => {
+      if (req.method === method) return true;
+      if (req.method !== "OPTIONS") {
+        res.setHeader("allow", method);
+        throw new HttpError(405, "wrong_method", `This address takes only ${method}`);
+      }
+      // A browser asks this before it lets the web app send a command.
+      res.setHeader("access-control-allow-methods", method);
+      res.setHeader("access-control-allow-headers", "content-type, idempotency-key, last-event-id");
+      res.writeHead(204).end();
+      return false;
+    };
+
+    if (pathname === "/runs") {
+      if (!allow("POST")) return;
+      const runId = readKey(req);
+      const run = await readBody(req, commandSchemas.create);
+      await plane.createRun({ runId, userId, ...run });
+      sendJson(res, 201, { runId });
+      return;
+    }
+    if (pathname === "/month-limit") {
+      if (!allow("POST")) return;
+      const key = readKey(req);
+      const change = await readBody(req, commandSchemas.monthLimit);
+      await plane.changeMonthLimit(key, { userId, ...change });
+      res.writeHead(204).end();
+      return;
+    }
+    if (first === "runs" && id !== undefined && rest.length === 0) {
+      if (name === "events") {
+        if (!allow("GET")) return;
+        await stream(req, res, readRunId(id), searchParams.get("after"));
+        return;
+      }
+      if (isRunCommand(name)) {
+        if (!allow("POST")) return;
+        await onRun[name](readRunId(id), readKey(req), req);
+        res.writeHead(204).end();
+        return;
+      }
+    }
+    throw new HttpError(404, "unknown_address", "There is nothing at this address");
+  }
+
+  /**
+   * Sends every event after the last one the client has, and then each new one. `seq` is the id of
+   * each, and a browser sends back the last id it saw when it connects again. No event can turn up
+   * late with a lower `seq`, because writers to a run take turns, so reading on from there neither
+   * misses nor repeats one.
+   */
+  async function stream(
+    req: IncomingMessage,
+    res: ServerResponse,
+    runId: string,
+    after: string | null,
+  ): Promise<void> {
+    const gone = new AbortController();
+    res.once("close", () => {
+      gone.abort();
+    });
+    const signal = AbortSignal.any([gone.signal, closing.signal]);
+    // The header is newer than the address, which stays the same when a browser reconnects.
+    let seq = readSeq(req.headers["last-event-id"] ?? after ?? "0");
+    let events = await plane.readEvents(runId, seq);
+    res.writeHead(200, {
+      "content-type": "text/event-stream",
+      "cache-control": "no-cache, no-transform",
+    });
+    res.write(`retry: ${String(RECONNECT_MS)}\n\n`);
+
+    let sentAt = Date.now();
+    try {
+      for (;;) {
+        for (const event of events) {
+          signal.throwIfAborted();
+          seq = event.seq;
+          sentAt = Date.now();
+          // A slow client is waited for, so that its events do not pile up in memory.
+          if (!res.write(`id: ${String(seq)}\ndata: ${JSON.stringify(event)}\n\n`)) {
+            await once(res, "drain", { signal });
+          }
+        }
+        if (Date.now() - sentAt >= HEARTBEAT_MS) {
+          sentAt = Date.now();
+          res.write(": still connected\n\n");
+        }
+        await delay(pollMs, undefined, { signal });
+        events = await plane.readEvents(runId, seq);
+      }
+    } catch (error) {
+      if (!signal.aborted) logError(error);
+      // Either way the client connects again, and continues from the last event it has.
+      res.end();
+    }
+  }
+
+  const server = createServer((req, res) => {
+    answer(req, res).catch((error: unknown) => {
+      const { status, code, message } = toHttpError(error);
+      // Whatever is left of a request that was refused half way is not read.
+      if (!req.complete) res.setHeader("connection", "close");
+      sendJson(res, status, { error: { code, message } });
+    });
+  });
+  server.listen(options.port, "127.0.0.1");
+  await once(server, "listening");
+
+  return {
+    url: `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`,
+    async close() {
+      closing.abort();
+      await new Promise<void>((resolve) => {
+        server.close(() => {
+          resolve();
+        });
+      });
+    },
+  };
+}
+
+/**
+ * Any website open in the person's browser can send requests to this machine. One that uses a name
+ * of its own for this address is refused by that name, and any other by its origin.
+ */
+function refuseOtherSites(req: IncomingMessage, res: ServerResponse, origins: string[]) {
+  if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(req.headers.host ?? "")) {
+    throw new HttpError(403, "wrong_host", "This server answers only to localhost");
+  }
+  const { origin } = req.headers;
+  if (origin === undefined) return;
+  res.setHeader("vary", "origin");
+  if (!origins.includes(origin)) {
+    throw new HttpError(403, "wrong_origin", "This website may not use the control plane");
+  }
+  res.setHeader("access-control-allow-origin", origin);
+}
+
+const keySchema = z.uuid();
+const seqSchema = z
+  .string()
+  .regex(/^\d{1,10}$/)
+  .transform(Number)
+  .pipe(z.int32());
+
+function parse<T extends z.ZodType>(schema: T, value: unknown, what: string): z.infer<T> {
+  const parsed = schema.safeParse(value);
+  if (parsed.success) return parsed.data;
+  throw new HttpError(400, "invalid_request", `${what}: ${z.prettifyError(parsed.error)}`);
+}
+
+/**
+ * Requiring this header also makes browsers ask first before another site may send a command. An id
+ * of this shape cannot hold anything a person typed, so it is safe to store as it is.
+ */
+const readKey = (req: IncomingMessage): string =>
+  parse(keySchema, req.headers["idempotency-key"], "The Idempotency-Key header");
+const readRunId = (id: string): string => parse(keySchema, id, "The run's id");
+const readSeq = (seq: unknown): number => parse(seqSchema, seq, "The last event seen");
+
+async function readBody<T extends z.ZodType>(req: IncomingMessage, schema: T): Promise<z.infer<T>> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  // Leaving the loop must not close the connection, because the answer still has to go out.
+  for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) throw new HttpError(413, "too_large", "The request is too large");
+    chunks.push(chunk);
+  }
+  let body: unknown = {};
+  if (size > 0) {
+    try {
+      body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+    } catch {
+      throw new HttpError(400, "invalid_request", "The body must be JSON");
+    }
+  }
+  return parse(schema, body, "The body");
+}
+
+function toHttpError(error: unknown): HttpError {
+  if (error instanceof HttpError) return error;
+  if (error instanceof Error && Object.hasOwn(REFUSALS, error.name)) {
+    const [status, code] = REFUSALS[error.name] ?? [500, "internal_error"];
+    return new HttpError(status, code, error.message);
+  }
+  logError(error);
+  return new HttpError(500, "internal_error", "Something went wrong. The server's log says what.");
+}
+
+const logError = (error: unknown) => {
+  const text = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  console.error("The API failed:", plainText(text, 5000));
+};
+
+function sendJson(res: ServerResponse, status: number, body: unknown) {
+  if (res.headersSent) {
+    res.end();
+    return;
+  }
+  res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+}

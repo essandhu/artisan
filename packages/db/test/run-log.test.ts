@@ -9,15 +9,19 @@ import {
 } from "@artisan/core";
 import {
   inTransaction,
+  readArtifact,
   readRunEvents,
   recordRunEvent,
+  saveArtifact,
   saveBrief,
+  SecretInIdError,
   StaleBriefError,
   UnfinishedWorkError,
 } from "@artisan/db";
 import { describe, expect, it } from "vitest";
 
 import { examples } from "../../core/test/examples.ts";
+import { everySecret, MARK, secrets } from "../../core/test/secrets.ts";
 import { useDatabase } from "./test-database.ts";
 
 const { pool } = useDatabase();
@@ -440,4 +444,72 @@ it("refuses impossible rows even from other code", async () => {
   for (const sql of refused) {
     await expect(pool.query(sql, ["constraints"]), sql).rejects.toThrow(/check constraint/);
   }
+});
+
+describe("secrets", () => {
+  const stored = async (table: string) => {
+    const { rows } = await pool.query<{ row: string }>(`select t::text as row from ${table} t`);
+    return rows.map(({ row }) => row).join("\n");
+  };
+
+  it("are removed from events and from the tables they are copied to", async () => {
+    await startRunning("secrets");
+    await record(example("secrets", "attempt.started"));
+    const question = `Is this right? ${everySecret}`;
+    const { payload } = await record(
+      example("secrets", "attempt.finished", { outcome: "needs_input", question }),
+    );
+    expect(JSON.stringify(payload)).toContain("Is this right? token is [removed]");
+    expect(JSON.stringify(payload)).not.toContain(MARK);
+    expect(await stored("event")).not.toContain(MARK);
+    expect(await stored("attempt")).toContain("[removed]");
+    expect(await stored("attempt")).not.toContain(MARK);
+  });
+
+  it("are removed from every part of a brief", async () => {
+    await createRun("secret-brief");
+    const hidden = { toJSON: () => ({ [everySecret]: everySecret }) };
+    await inTransaction(pool, (tx) =>
+      saveBrief(tx, "secret-brief", {
+        goal: everySecret,
+        criteria: [{ text: everySecret, hidden }],
+      }),
+    );
+    expect(await stored("brief")).toContain("[removed]");
+    expect(await stored("brief")).not.toContain(MARK);
+  });
+
+  it("are refused as ids, because a changed id would point to nothing", async () => {
+    const [, token = ""] = secrets["a GitHub token"] ?? [];
+    await expect(record(example(token, "run.created"))).rejects.toThrow(SecretInIdError);
+    await createRun("secret-id");
+    for (const event of [
+      example("secret-id", "steer.sent", { messageId: token }),
+      { ...example("secret-id", "run.stopped"), actor: { kind: "user", id: token } } as NewRunEvent,
+    ]) {
+      const refused = record(event);
+      await expect(refused).rejects.toThrow(SecretInIdError);
+      await expect(refused).rejects.not.toThrow(MARK);
+    }
+  });
+
+  it("are removed from artifacts, also where the start is cut off", async () => {
+    await createRun("artifacts");
+    const save = (id: string, content: Uint8Array, keepLast?: number) =>
+      saveArtifact(pool, "artifacts", {
+        id,
+        mediaType: "text/plain",
+        content,
+        ...(keepLast !== undefined && { keepLast }),
+      });
+    const [, token = ""] = secrets["a GitHub token"] ?? [];
+    await save("cut", Buffer.from(`${token} the end`), 20);
+    expect(Buffer.from((await readArtifact(pool, "artifacts", "cut")) ?? []).toString()).toBe(
+      " the end",
+    );
+    // Everything else stays as it is, whatever its bytes are.
+    const bytes = Uint8Array.from({ length: 256 }, (_, i) => i);
+    await save("bytes", bytes);
+    expect(new Uint8Array((await readArtifact(pool, "artifacts", "bytes")) ?? [])).toEqual(bytes);
+  });
 });

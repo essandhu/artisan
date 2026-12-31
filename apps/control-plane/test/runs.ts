@@ -34,6 +34,21 @@ export const useRuns = (pool: Pool, plane: () => ControlPlane) => {
   const untilStatus = (runId: string, wanted: RunView["status"]) =>
     until(`${runId} is ${wanted}`, async () => (await status(runId)) === wanted);
 
+  /** Gives a run that is drafting a brief to approve. Task 12 adds the workflow that does this. */
+  const offerBrief = (
+    runId: string,
+    content: Record<string, unknown> = { goal: "Add CSV export" },
+  ) =>
+    inTransaction(pool, async (tx) => {
+      const briefVersion = await saveBrief(tx, runId, content);
+      await recordRunEvent(tx, {
+        type: "run.brief_ready",
+        version: 1,
+        runId,
+        actor: { kind: "system", id: "test" },
+        payload: { briefVersion },
+      });
+    });
   /** Creates a run in its own repo, with a brief waiting for approval. */
   const draft = async (runId: string, limits: Limits = DEFAULT_LIMITS) => {
     await pool.query(
@@ -43,16 +58,7 @@ export const useRuns = (pool: Pool, plane: () => ControlPlane) => {
     );
     const inputs = [{ kind: "text" as const, text: "Add CSV export" }];
     await plane().createRun({ runId, userId, repoId: runId, inputs, limits });
-    await inTransaction(pool, async (tx) => {
-      const briefVersion = await saveBrief(tx, runId, { goal: "Add CSV export" });
-      await recordRunEvent(tx, {
-        type: "run.brief_ready",
-        version: 1,
-        runId,
-        actor: { kind: "system", id: "test" },
-        payload: { briefVersion },
-      });
-    });
+    await offerBrief(runId);
   };
   const approve = (runId: string, limits: Limits = DEFAULT_LIMITS) =>
     plane().approveRun(`${runId}-approve`, { runId, userId, briefVersion: 1, limits });
@@ -69,6 +75,7 @@ export const useRuns = (pool: Pool, plane: () => ControlPlane) => {
     until,
     untilEvent,
     untilStatus,
+    offerBrief,
     draft,
     approve,
     begin,

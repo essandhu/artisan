@@ -217,10 +217,26 @@ Stage 1 has tables for repo, run, brief, task, attempt, check result, event, mon
 - **State changes:** only an event can change a run's state, through `applyRunEvent` in `packages/core`. A replay therefore always reaches the stored state.
 - **Authority:** each type names who may record it. Approving, editing, steering, resuming, stopping and raising limits need a user, so hidden instructions cannot approve a run.
 - **Money:** amounts are whole millionths of a dollar. An attempt's cost is recorded as a running total, so a repeated report cannot count twice.
-- **Live updates:** the browser loads the current state, then streams events after the last `seq` it has. After a dropped connection it asks for what it missed.
+- **Live updates:** the browser streams a run's events from the first one and builds the current state from them. After a dropped connection it asks for what it missed, by the last `seq` it has.
 - **Replay:** the timeline applies the same events in order, so a recorded run plays in the browser with no backend.
 - **Agent text:** streamed words are grouped into short chunks and stored apart from the main log. Full transcripts go to object storage.
-- **Privacy:** known secret patterns are removed before anything is stored.
+- **Privacy:** known secret patterns are removed before anything is stored, inside the functions that store it. What DBOS keeps is cleaned before it gets there.
+
+### API
+
+The control plane serves its commands and events over HTTP, on localhost only until there is sign-in ([decision 12](decisions/0012-api-and-secret-removal.md)).
+
+| Request | What it does |
+| --- | --- |
+| `POST /runs` | Creates a run |
+| `POST /runs/{id}/approve` | Approves the brief version seen, with limits |
+| `POST /runs/{id}/messages` | Steers the run with a message |
+| `POST /runs/{id}/pause`, `/resume`, `/stop` | Asks the run to pause, resume or stop |
+| `POST /runs/{id}/limits` | Changes the run's limits |
+| `POST /month-limit` | Changes the limit for all runs together |
+| `GET /runs/{id}/events` | Streams events after the last `seq` seen |
+
+Each command carries an `Idempotency-Key` header, so sending it again after a lost answer is safe. A refusal has a code for the web app and a message for people.
 
 ## Run lifecycle, recovery and budgets
 

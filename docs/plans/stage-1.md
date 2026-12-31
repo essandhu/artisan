@@ -63,13 +63,14 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 3, 4
   - Done when: a fake run finishes, an over-budget run pauses without starting anything new, the monthly limit blocks a new run, and a restarted server continues from the last finished step.
 
-- [ ] **6. API and live events.** Add HTTP commands for creating, approving, steering, pausing and stopping a run, plus an event stream that continues from the last `seq` seen. This is the first task to store text a person typed, so also remove known secret patterns before anything is stored. Do it inside `recordRunEvent` and `saveBrief`, so that no caller can skip it, because events and briefs can never be changed afterwards. Keep the removal in one shared function. Any task that stores agent text or transcripts, which do not pass through those two functions, must call it too and test that it does.
+- [x] **6. API and live events.** Add HTTP commands for creating, approving, steering, pausing and stopping a run, plus an event stream that continues from the last `seq` seen. This is the first task to store text a person typed, so also remove known secret patterns before anything is stored. Do it inside `recordRunEvent` and `saveBrief`, so that no caller can skip it, because events and briefs can never be changed afterwards. Keep the removal in one shared function. Any task that stores agent text or transcripts, which do not pass through those two functions, must call it too and test that it does.
   - DBOS also stores what each workflow is given and what each step returns, which includes an agent's action summaries, questions and failure messages. The `artifact` table stores check output. Remove secrets before both, and include DBOS's tables in the test. Pausing and stopping take no note yet, because it would be stored there too ([decision 11](../decisions/0011-run-workflow-and-budgets.md)).
   - Needs: 5
   - Done when: a client that disconnects mid-run receives every event exactly once after reconnecting, and tests against real Postgres find no known secret pattern in a stored event, brief or table row.
 
 - [ ] **7. Live run view. Plan first.** Show the run's phase, agent activity, changed files, check results and spend against the limit, with steer, pause and stop. Build it on the `recordings` in `packages/runner`, then connect it to the API.
   - Needs: 4 for the view, 6 to connect it
+  - Connecting it also needs a small program that starts the control plane and `startApi` with the fake agent and sandbox, and offers a brief to approve. Only tests start them today ([decision 12](../decisions/0012-api-and-secret-removal.md)).
   - Done when: a fake run can be followed and stopped in the browser, by mouse or keyboard, and the user has approved the look.
 
 ### Real sandboxes and a real agent
@@ -102,7 +103,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 ### Brief to pull request
 
-- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria.
+- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)).
   - Needs: 7, 11
   - Done when: each input type produces a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
   - Spends tokens.

@@ -15,5 +15,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [9](0009-database-and-event-log.md) | Write state and events with one function, in plain SQL |
 | [10](0010-fakes-and-recordings.md) | Test every sandbox with one suite, and record runs as two streams |
 | [11](0011-run-workflow-and-budgets.md) | Give each stretch of work its own workflow, and reserve all the money that is left |
+| [12](0012-api-and-secret-removal.md) | Serve commands and events over plain HTTP, and remove secrets where text is stored |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.

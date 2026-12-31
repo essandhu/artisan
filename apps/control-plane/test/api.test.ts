@@ -1,0 +1,333 @@
+import { randomUUID } from "node:crypto";
+import { request } from "node:http";
+
+import type { RunEvent } from "@artisan/core";
+import {
+  DEFAULT_LIMITS,
+  startApi,
+  startControlPlane,
+  type Api,
+  type ControlPlane,
+} from "@artisan/control-plane";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import { useDatabase } from "../../../packages/db/test/test-database.ts";
+import { useRuns } from "./runs.ts";
+import { SETUP, TIMING } from "./setup.ts";
+import { agent, endless, finished, usage, World } from "./world.ts";
+
+// Many steps, each with several transactions, can be slow on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
+const WEB = "http://localhost:3000";
+const database = useDatabase();
+const world = new World();
+let plane: ControlPlane;
+let api: Api;
+beforeAll(async () => {
+  plane = await startControlPlane({
+    ...SETUP,
+    databaseUrl: database.url,
+    runner: world,
+    sandboxes: world.sandboxes,
+    code: world.code,
+    timing: TIMING,
+  });
+  api = await startApi({ plane, userId: "erick", port: 0, origins: [WEB], pollMs: 10 });
+});
+afterAll(async () => {
+  await api.close();
+  await plane.shutdown();
+});
+const runs = useRuns(database.pool, () => plane);
+
+const send = (path: string, body: unknown = {}, key: string = randomUUID()) =>
+  fetch(`${api.url}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "idempotency-key": key },
+    body: JSON.stringify(body),
+  });
+const refusal = async (response: Response) => {
+  const { error } = (await response.json()) as { error: { code: string; message: string } };
+  return { status: response.status, code: error.code };
+};
+
+/** Reads a run's stream as a browser does: only whole messages count. */
+async function* follow(
+  runId: string,
+  { after, lastId, signal }: { after?: number; lastId?: number; signal?: AbortSignal } = {},
+): AsyncGenerator<RunEvent> {
+  const query = after === undefined ? "" : `?after=${String(after)}`;
+  const response = await fetch(`${api.url}/runs/${runId}/events${query}`, {
+    headers: { ...(lastId !== undefined && { "last-event-id": String(lastId) }) },
+    ...(signal && { signal }),
+  });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toBe("text/event-stream");
+  let buffered = "";
+  for await (const text of (response.body ?? new ReadableStream()).pipeThrough(
+    new TextDecoderStream(),
+  )) {
+    const messages = (buffered + text).split("\n\n");
+    buffered = messages.pop() ?? "";
+    for (const message of messages) {
+      const fields = new Map(
+        message.split("\n").map((line) => {
+          const at = line.indexOf(": ");
+          return [line.slice(0, at), line.slice(at + 2)];
+        }),
+      );
+      const data = fields.get("data");
+      if (data === undefined) continue;
+      const event = JSON.parse(data) as RunEvent;
+      expect(fields.get("id")).toBe(String(event.seq));
+      yield event;
+    }
+  }
+}
+
+describe("commands", () => {
+  it("take a run from its creation to a stop, once each however often they are sent", async () => {
+    const runId = randomUUID();
+    world.script(runId, { attempts: [endless(), endless()], speed: "normal" });
+    const twice = async (path: string, body?: unknown, key: string = randomUUID()) => {
+      const first = await send(path, body, key);
+      const second = await send(path, body, key);
+      expect(second.status).toBe(first.status);
+      return first;
+    };
+
+    const inputs = [{ kind: "text", text: "Add CSV export" }];
+    const created = await twice("/runs", { repoId: "repo-1", inputs }, runId);
+    expect(created.status).toBe(201);
+    expect(await created.json()).toEqual({ runId });
+    const [first] = await runs.events(runId);
+    expect(first).toMatchObject({
+      actor: { kind: "user", id: "erick" },
+      payload: { repoId: "repo-1", inputs, limits: DEFAULT_LIMITS },
+    });
+
+    await runs.offerBrief(runId);
+    const approval = { briefVersion: 1, limits: DEFAULT_LIMITS };
+    expect((await twice(`/runs/${runId}/approve`, approval)).status).toBe(204);
+    await runs.untilEvent(runId, "spend.recorded");
+    const messageId = randomUUID();
+    await twice(`/runs/${runId}/messages`, { text: "Keep the old order" }, messageId);
+    await runs.untilEvent(runId, "steer.delivered");
+    // The same key for another command is another command.
+    const key = randomUUID();
+    await twice(`/runs/${runId}/pause`, {}, key);
+    await runs.untilStatus(runId, "paused");
+    const limits = { ...DEFAULT_LIMITS, minutes: 90 };
+    await twice(`/runs/${runId}/limits`, { limits }, key);
+    await twice(`/runs/${runId}/resume`, {}, key);
+    await runs.untilEvent(runId, "attempt.started", 2);
+    await twice(`/runs/${runId}/stop`, {}, key);
+    await runs.untilStatus(runId, "stopped");
+
+    const people = (await runs.events(runId)).filter(({ actor }) => actor.kind === "user");
+    expect(people.map(({ type }) => type)).toEqual([
+      "run.created",
+      "run.approved",
+      "steer.sent",
+      "run.pause_requested",
+      "run.paused",
+      "run.limits_changed",
+      "run.resumed",
+      "run.stop_requested",
+      "run.stopped",
+    ]);
+    expect(people[2]?.payload).toEqual({ messageId, text: "Keep the old order" });
+  });
+
+  it("act on both runs when two are sent the same key", async () => {
+    const [a, b, key] = [randomUUID(), randomUUID(), randomUUID()];
+    for (const runId of [a, b]) {
+      await runs.draft(runId);
+      expect((await send(`/runs/${runId}/stop`, {}, key)).status).toBe(204);
+      expect(await runs.status(runId)).toBe("stopped");
+    }
+  });
+
+  it("change the monthly limit", async () => {
+    expect((await send("/month-limit", { microUsd: 30_000_000 })).status).toBe(204);
+    const { rows } = await database.pool.query(
+      "select micro_usd::int as limit, set_by from month_limit order by id desc limit 1",
+    );
+    expect(rows).toEqual([{ limit: 30_000_000, set_by: "erick" }]);
+  });
+
+  it("say why they are refused", async () => {
+    const runId = randomUUID();
+    await runs.draft(runId);
+    const approval = { briefVersion: 1, limits: DEFAULT_LIMITS };
+    const inputs = [{ kind: "text", text: "Add CSV export" }];
+    const cases: [Promise<Response>, number, string][] = [
+      [send(`/runs/${runId}/pause`), 409, "not_allowed_now"],
+      [send(`/runs/${runId}/approve`, { ...approval, briefVersion: 2 }), 409, "stale_brief"],
+      [send(`/runs/${runId}/approve`, { ...approval, userId: "eve" }), 400, "invalid_request"],
+      [send(`/runs/${runId}/messages`, { text: "" }), 400, "invalid_request"],
+      [send(`/runs/${runId}/stop`, {}, "not-a-uuid"), 400, "invalid_request"],
+      [send(`/runs/not-a-uuid/stop`), 400, "invalid_request"],
+      [send("/runs", { repoId: "nowhere", inputs }), 404, "unknown_repo"],
+      [send(`/runs/${runId}/delete`), 404, "unknown_address"],
+      [send(`/runs/${runId}/toString`), 404, "unknown_address"],
+      [fetch(`${api.url}/runs/${runId}/stop`), 405, "wrong_method"],
+      [send(`/runs/${runId}/events`), 405, "wrong_method"],
+      ...["approve", "messages", "pause", "resume", "stop", "limits"].map(
+        (name): [Promise<Response>, number, string] => {
+          const bodies: Record<string, unknown> = {
+            approve: approval,
+            messages: { text: "Hello" },
+            limits: { limits: DEFAULT_LIMITS },
+          };
+          return [send(`/runs/${randomUUID()}/${name}`, bodies[name]), 404, "unknown_run"];
+        },
+      ),
+    ];
+    for (const [response, status, code] of cases) {
+      expect(await refusal(await response)).toEqual({ status, code });
+    }
+    expect(await runs.types(runId)).toEqual(["run.created", "run.brief_ready"]);
+  });
+
+  it("refuse a body that is not JSON or is far too large", async () => {
+    const post = (body: string) =>
+      fetch(`${api.url}/runs`, {
+        method: "POST",
+        headers: { "idempotency-key": randomUUID() },
+        body,
+      });
+    expect(await refusal(await post("{"))).toEqual({ status: 400, code: "invalid_request" });
+    expect(await refusal(await post(" ".repeat(5_000_001)))).toEqual({
+      status: 413,
+      code: "too_large",
+    });
+  });
+});
+
+describe("other websites", () => {
+  const ask = (headers: Record<string, string>, method = "POST") =>
+    new Promise<{ status: number | undefined; allowed: string | undefined }>((resolve, reject) => {
+      const path = `${api.url}/runs/${randomUUID()}/stop`;
+      request(path, { method, headers: { "idempotency-key": randomUUID(), ...headers } }, (res) => {
+        res.resume();
+        resolve({
+          status: res.statusCode,
+          allowed: res.headers["access-control-allow-origin"],
+        });
+      })
+        .on("error", reject)
+        .end();
+    });
+
+  it("cannot call, but the web app can", async () => {
+    // The run does not exist, so 404 means that the request was let in.
+    expect(await ask({ origin: WEB })).toEqual({ status: 404, allowed: WEB });
+    expect(await ask({ origin: WEB }, "OPTIONS")).toEqual({ status: 204, allowed: WEB });
+    for (const origin of ["https://evil.example", "http://localhost:3001", "null"]) {
+      expect(await ask({ origin })).toEqual({ status: 403, allowed: undefined });
+      expect(await ask({ origin }, "OPTIONS")).toEqual({ status: 403, allowed: undefined });
+    }
+  });
+
+  it("cannot call by pointing a name of their own at this machine", async () => {
+    expect(await ask({ host: "evil.example" })).toMatchObject({ status: 403 });
+    expect(await ask({ host: "localhost.evil.example:80" })).toMatchObject({ status: 403 });
+    expect(await ask({ host: "localhost:4000" })).toMatchObject({ status: 404 });
+  });
+});
+
+describe("the event stream", () => {
+  it("gives a client that keeps disconnecting mid-run every event exactly once", async () => {
+    const runId = randomUUID();
+    const steps = Array.from({ length: 40 }, (_, i) => [
+      [
+        i * 20,
+        { type: "action_started", actionId: `a${String(i)}`, kind: "edit", summary: "Edit" },
+      ],
+      [i * 20 + 10, usage(1000 + i)],
+    ]).flat() as Parameters<typeof agent>;
+    world.script(runId, { attempts: [agent(...steps, [820, finished()])], speed: "normal" });
+    await runs.draft(runId);
+
+    const seen: RunEvent[] = [];
+    let connections = 0;
+    const isDone = () => {
+      const last = seen.at(-1);
+      return last?.type === "check.finished" && last.payload.result === "passed";
+    };
+    const following = (async () => {
+      while (!isDone()) {
+        connections++;
+        const cut = new AbortController();
+        // Cut at some moment rather than after some event, so that it can fall within a message.
+        const timer = setTimeout(
+          () => {
+            cut.abort();
+          },
+          5 + Math.random() * 60,
+        );
+        const from = seen.at(-1)?.seq;
+        try {
+          const options = { after: 0, signal: cut.signal };
+          for await (const event of follow(runId, {
+            ...options,
+            ...(from !== undefined && { lastId: from }),
+          })) {
+            seen.push(event);
+            if (isDone()) break;
+          }
+        } catch (error) {
+          if (!cut.signal.aborted) throw error;
+        } finally {
+          clearTimeout(timer);
+          cut.abort();
+        }
+      }
+    })();
+    await runs.approve(runId);
+    await following;
+
+    expect(connections).toBeGreaterThan(5);
+    const log = await runs.events(runId);
+    expect(log.length).toBeGreaterThan(80);
+    expect(seen).toEqual(log.slice(0, seen.length));
+    expect(log.slice(seen.length).map(({ type }) => type)).toEqual(
+      log.length > seen.length ? ["sandbox.ended"] : [],
+    );
+  });
+
+  it("starts after the event named in the address, unless the client has seen more", async () => {
+    const runId = randomUUID();
+    await runs.draft(runId);
+    const firstSeq = async (options: Parameters<typeof follow>[1]) => {
+      for await (const event of follow(runId, options)) return event.seq;
+      return undefined;
+    };
+    expect(await firstSeq({})).toBe(1);
+    expect(await firstSeq({ after: 1 })).toBe(2);
+    expect(await firstSeq({ after: 0, lastId: 1 })).toBe(2);
+  });
+
+  it("refuses an unknown run and a position that is not one", async () => {
+    const get = async (path: string) => refusal(await fetch(`${api.url}/runs/${path}`));
+    const unknown = { status: 404, code: "unknown_run" };
+    expect(await get(`${randomUUID()}/events`)).toEqual(unknown);
+    for (const after of ["-1", "x", "1.5", "9999999999"]) {
+      expect(await get(`${randomUUID()}/events?after=${after}`)).toEqual({
+        status: 400,
+        code: "invalid_request",
+      });
+    }
+  });
+
+  it("ends when the server closes, so that the client connects to the next one", async () => {
+    const runId = randomUUID();
+    await runs.draft(runId);
+    const other = await startApi({ plane, userId: "erick", port: 0, pollMs: 10 });
+    const response = await fetch(`${other.url}/runs/${runId}/events`);
+    await other.close();
+    expect(await response.text()).toContain("id: 2\n");
+  });
+});
