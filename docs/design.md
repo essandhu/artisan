@@ -174,7 +174,9 @@ Every source produces the same brief material, marked with where it came from. O
 
 ### Code transfer
 
-`CodeTransfer` puts a repo into a sandbox at a given commit, and saves an agent's work outside the sandbox as a new one. The integrator will provide the real version, and tests use a fake.
+`CodeTransfer` puts a repo into a sandbox at a given commit, and saves an agent's work outside the sandbox as a new one. The real version is `GitCode` in the control plane, and most tests use a fake ([decision 23](decisions/0023-code-transfer.md)).
+
+The harness downloads a repo into a copy of its own, without checked-out files, and sends the sandbox what it needs. After an attempt it takes the names and content of the changed files, whether the agent committed them or not, and makes one commit from them. The agent's own commits stay in its sandbox. A copy is deleted once no unfinished run needs it.
 
 ## Data model and event log
 
@@ -487,9 +489,10 @@ The harness treats everything inside a sandbox as untrusted, including the repo'
 | Repo content is sent elsewhere | Only listed hosts are reachable, by name and never by IP range | An allowed host, such as a package registry, could still receive data |
 | The agent weakens its own checks | Workflow comes from main; checks run in a clean sandbox against locked tests | Weak tests still pass weak code |
 | Bad code reaches main | Only the integrator can push, and only to its own branches; main is protected on GitHub | A person can approve a bad change |
+| Files from a sandbox attack the harness | They are only read as data and put in a commit, never written out as files or run. Paths and links that leave the repo, and too much at once, are refused ([decision 23](decisions/0023-code-transfer.md)) | A security bug in git itself, so keep git up to date |
 | A preview page attacks the web app | Each preview has a site of its own, a sandboxed frame, a link that ends with its sandbox, and a policy that lets the page connect only to its own app ([decision 18](decisions/0018-app-preview.md)) | Anyone on this machine who holds a live link can open it until then, and WebRTC is not covered by the policy |
 
-- **GitHub access:** a GitHub App installed only on chosen repos. Sandboxes get read access to one repo; the integrator gets write access.
+- **GitHub access:** a GitHub App installed only on chosen repos. Sandboxes get no access, because the harness brings them the code. Downloads use a token that can only read; the integrator gets write access.
 - **Sign-in:** GitHub login with an allowlist of accounts.
 - **Claude API:** short-lived tokens where possible, from a CLI sign-in on a person's own computer and from Workload Identity Federation once hosted ([decision 20](decisions/0020-claude-api-sign-in.md)). For now it is an API key.
 - **Test secrets:** a repo's tests may need values inside the sandbox. Only low-value test credentials belong there.

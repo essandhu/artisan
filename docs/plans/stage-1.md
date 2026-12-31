@@ -137,9 +137,19 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Done when: each input type produces a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
   - Spends tokens.
 
-- [ ] **13. Integrator. Plan first.** Take committed changes out of the sandbox, run the check command in a clean sandbox, push a branch and open a pull request through a GitHub App. Implement `CodeTransfer` from `packages/core`, and continue the run workflow where it ends today, once the checks have passed.
+- [x] **13a. Move code in and out of sandboxes. Plan first.** Implement `CodeTransfer` from `packages/core` with git: download a repo into a copy that the harness keeps, load a commit from it into a sandbox, and save an agent's files as a commit of the harness's own ([decision 23](../decisions/0023-code-transfer.md)).
   - Needs: 9a, 10
+  - Done when: work saved from one Docker sandbox loads unchanged into another, a retry gives the same commit, and a test for each safeguard in the decision passes.
+  - Nothing outside the tests makes a `GitCode` yet. The program that task 11 adds for real runs is the first to need one.
+
+- [ ] **13b. Open pull requests.** Once the checks have passed, push a branch and open a pull request, ready for review, through a GitHub App. The approach was agreed with 13a. Continue the run workflow where it ends today.
+  - Needs: 13a
   - Done when: failing checks block the pull request, a retry finds the existing one instead of opening another, and a push to main is refused.
+  - Push only to the run's own `artisan/` branch, never forced, and refuse the default branch before contacting GitHub. If someone else has changed the branch, pause the run.
+  - A person can pause or stop until the push begins. A run whose newest work has passed its check now has something left to do, so change `mustClose` in `records.ts`, which leaves such a run alone.
+  - Give `GitCode` a token that can only read, and the push another that can write. Before a download, also check the size that GitHub reports.
+  - The app gets no right to change GitHub Actions files. A run that edits one pauses and says why.
+  - At the end, the user creates the app, adds a rule on the sample app's `main`, and runs one command that opens a small real pull request, tries again, and confirms the rule. It uses no model.
 
 - [x] **14. App preview.** Show the sandbox's running app inside the live view, in a sandboxed frame on a separate origin.
   - Needs: 7a, 8
@@ -155,7 +165,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 ### Finish
 
 - [ ] **15. Full run.** Turn a real issue in the sample app into a pull request and check all three "done when" items for the stage.
-  - Needs: 11, 12, 13, 14, 14b
+  - Needs: 11, 12, 13b, 14, 14b
   - Done when: the evidence is saved in the repo with private content removed, and measured costs replace the estimates in the design.
   - Spends tokens.
 
@@ -172,7 +182,7 @@ Work through tasks 1 to 4 one at a time, because everything else depends on them
 | --- | --- |
 | 5, then 6 | 7a, or 10 |
 | 8, then 9a, then 9b | 7b, then 7c |
-| 11, then 13 | 14, then 14b |
+| 11 with 13a, then 13b | 14, then 14b |
 
 Tasks 12, 15 and 16 are best done alone.
 

@@ -24,5 +24,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [18](0018-app-preview.md) | Show the app through a gate of its own, and run it only while someone looks |
 | [19](0019-model-use.md) | Count model use in the egress proxy, and allow only requests whose cost is known |
 | [20](0020-claude-api-sign-in.md) | Reach the Claude API with short-lived tokens where possible |
+| [23](0023-code-transfer.md) | Keep a bare copy of each repo in the harness, and make commits from plain files |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.
