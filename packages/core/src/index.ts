@@ -8,6 +8,7 @@ export * from "./sandbox.ts";
 export * from "./secrets.ts";
 export {
   artifactRefSchema,
+  LEAST_ATTEMPT,
   limitsSchema,
   tokenCountsSchema,
   type ArtifactRef,

@@ -1,5 +1,6 @@
 import js from "@eslint/js";
 import prettier from "eslint-config-prettier";
+import reactHooks from "eslint-plugin-react-hooks";
 import { defineConfig, globalIgnores } from "eslint/config";
 import tseslint from "typescript-eslint";
 
@@ -7,7 +8,7 @@ import tseslint from "typescript-eslint";
 const testFiles = ["test/**/*.test.ts", "{apps,packages}/*/test/**/*.test.ts"];
 
 export default defineConfig(
-  globalIgnores(["**/dist/", "**/.next/", "**/coverage/"]),
+  globalIgnores(["**/dist/", "**/.next/", "**/coverage/", "**/next-env.d.ts"]),
   js.configs.recommended,
   {
     files: ["**/*.{ts,tsx,mts,cts}"],
@@ -43,5 +44,6 @@ export default defineConfig(
       ],
     },
   },
+  { files: ["apps/web/**/*.{ts,tsx}"], extends: [reactHooks.configs.flat["recommended-latest"]] },
   prettier,
 );

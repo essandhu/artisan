@@ -42,6 +42,9 @@ export const limitsSchema = z.strictObject({
 });
 export type Limits = z.infer<typeof limitsSchema>;
 
+/** The least a run must have left for more work to start. */
+export const LEAST_ATTEMPT = { microUsd: 50_000, ms: 60_000 };
+
 export const tokenCountsSchema = z.strictObject({
   input: count,
   output: count,

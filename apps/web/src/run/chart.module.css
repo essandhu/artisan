@@ -1,0 +1,270 @@
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  --row: 28px;
+}
+
+.caption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  justify-content: space-between;
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.legend {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.legend::before {
+  content: "";
+  width: 18px;
+  height: 14px;
+  border: 2px solid var(--fail);
+  border-radius: 3px;
+}
+
+.scroller {
+  overflow-x: auto;
+}
+
+.chart {
+  display: flex;
+  border-bottom: 1px solid var(--line);
+}
+
+.labels {
+  position: sticky;
+  z-index: 2;
+  left: 0;
+  flex: 0 0 72px;
+  background: var(--bg);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.head {
+  height: 48px;
+  padding: 4px 8px 0;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.head strong,
+.head span {
+  display: block;
+}
+
+.head strong {
+  font-size: 15px;
+}
+
+.head span {
+  color: var(--muted);
+}
+
+.row {
+  position: relative;
+  height: var(--row);
+  border-top: 1px solid var(--line);
+  line-height: calc(var(--row) - 1px);
+}
+
+.row[data-row="read"] {
+  color: var(--muted);
+}
+
+.row[data-row="edit"] {
+  color: var(--edit);
+}
+
+.row[data-row="run"] {
+  color: var(--run);
+}
+
+.column {
+  position: relative;
+  border-left: 1px solid var(--line);
+}
+
+.column[data-kind="attempt"] {
+  flex: var(--length) 1 0;
+  min-width: 112px;
+}
+
+.column[data-kind="check"] {
+  flex: var(--length) 1 0;
+  min-width: 124px;
+}
+
+.column[data-kind="wait"] {
+  flex: 0 0 124px;
+}
+
+.column[data-kind="ahead"] {
+  flex: 0 0 118px;
+}
+
+.column[data-kind="wait"] .head strong,
+.column[data-state="ahead"] .head strong {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.column[data-kind="wait"] .head strong {
+  font-size: 13px;
+}
+
+.column[data-state="now"] {
+  border-right: 2px solid var(--accent);
+  background: var(--accent-tint);
+}
+
+.column[data-state="now"] .head strong {
+  color: var(--accent);
+}
+
+.column[data-state="failed"] .head strong {
+  color: var(--fail);
+}
+
+.column[data-state="done"] .head strong {
+  color: var(--pass);
+}
+
+.column[data-state="ahead"] {
+  border-left: 1px dashed var(--edge);
+}
+
+.column[data-state="ahead"] .row {
+  opacity: 0.5;
+}
+
+.mark {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 3px;
+}
+
+.mark[data-work="read"] {
+  background: var(--read);
+}
+
+.mark[data-work="edit"] {
+  background: var(--edit);
+}
+
+.mark[data-work="run"] {
+  background: var(--run);
+}
+
+.mark[data-error="true"] {
+  border: 2px solid var(--fail);
+  background: transparent;
+  color: var(--fail);
+}
+
+.mark[data-running="true"] {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.check {
+  position: absolute;
+  inset: 3px 4px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 2px solid var(--edge);
+  border-radius: 3px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.check[data-result="passed"] {
+  border-color: var(--pass);
+  background: var(--pass);
+  color: var(--on-pass);
+}
+
+.check[data-result="failed"] {
+  border-color: var(--fail);
+  background: var(--fail);
+  color: var(--on-fail);
+}
+
+.check[data-result="running"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.chip {
+  --width: 104px;
+  position: absolute;
+  z-index: 1;
+  top: calc((var(--row) - 21px) / 2);
+  left: clamp(4px, var(--at), max(4px, calc(100% - var(--width))));
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 10px;
+  background: var(--ink);
+  color: var(--bg);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .section {
+    --row: 24px;
+  }
+
+  .labels {
+    flex-basis: 48px;
+  }
+
+  .column[data-kind="attempt"],
+  .column[data-kind="check"] {
+    min-width: 92px;
+  }
+
+  .column[data-kind="wait"] {
+    flex-basis: 34px;
+  }
+
+  .column[data-kind="wait"] .head * {
+    display: none;
+  }
+
+  .column[data-kind="ahead"] {
+    flex-basis: 100px;
+  }
+
+  /* There is no room for words, so a dot marks the moment. */
+  .chip {
+    --width: 16px;
+    top: calc((var(--row) - 13px) / 2);
+    width: 12px;
+    height: 12px;
+    padding: 0;
+    overflow: hidden;
+    text-indent: 20px;
+  }
+}

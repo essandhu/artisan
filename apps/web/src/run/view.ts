@@ -1,0 +1,377 @@
+import {
+  applyRunEvent,
+  type ActionKind,
+  type ActiveStatus,
+  type AgentRole,
+  type AttemptOutcome,
+  type Limits,
+  type PauseReason,
+  type RunEvent,
+  type RunInput,
+  type RunState,
+  type RunStatus,
+} from "@artisan/core";
+
+/** Words an agent wrote. They are not run events, and the view works without them. */
+export interface AgentText {
+  attemptId: string;
+  at: string;
+  text: string;
+}
+
+export interface Action {
+  kind: "action";
+  id: string;
+  does: ActionKind;
+  summary: string;
+  from: number;
+  to: number;
+  /** Null while it runs, or when its agent ended before it did. */
+  outcome: "ok" | "error" | null;
+  isRunning: boolean;
+}
+
+export interface Message {
+  kind: "message";
+  id: string;
+  at: number;
+  text: string;
+  isDelivered: boolean;
+}
+
+export type AttemptItem = Action | Message | { kind: "text"; id: string; at: number; text: string };
+
+interface Span {
+  id: string;
+  from: number;
+  /** The present, while it is open. */
+  to: number;
+  isOpen: boolean;
+}
+
+export interface Attempt extends Span {
+  kind: "attempt";
+  role: AgentRole;
+  phase: "brief" | "build" | "fix";
+  outcome: AttemptOutcome | null;
+  items: AttemptItem[];
+}
+
+export interface Check extends Span {
+  kind: "check";
+  command: string;
+  commit: string;
+  result: "passed" | "failed" | "could_not_run" | null;
+  isSentBack: boolean;
+  messages: Message[];
+}
+
+/** Time in which nothing worked, because the run needed a person. */
+export interface Wait extends Span {
+  kind: "wait";
+  for: "approval" | "pause";
+  endedBy: "approved" | "resumed" | null;
+  messages: Message[];
+}
+
+export type Segment = Attempt | Check | Wait;
+
+export interface ChangedFile {
+  path: string;
+  change: "added" | "modified" | "deleted";
+}
+
+export interface Usage {
+  spentMicroUsd: number;
+  workedMs: number;
+  sandboxes: number;
+  limits: Limits;
+}
+
+/** Everything the screen shows about a run. */
+export interface RunView {
+  title: string;
+  repoId: string;
+  status: RunStatus;
+  requested: "pause" | "stop" | null;
+  segments: Segment[];
+  files: ChangedFile[];
+  usage: Usage;
+  pause: { reason: PauseReason; explanation: string; resumeTo: ActiveStatus } | null;
+  pullRequest: { number: number; url: string } | null;
+}
+
+export const actionsOf = (view: RunView): Action[] =>
+  view.segments.flatMap((segment) =>
+    segment.kind === "attempt" ? segment.items.filter((item) => item.kind === "action") : [],
+  );
+
+export const checksOf = (view: RunView): Check[] =>
+  view.segments.filter((segment) => segment.kind === "check");
+
+/** What a paused run does first when it goes on. The workflow in the control plane decides alike. */
+export function workAhead(view: RunView): "agent" | "check" | "nothing" {
+  const messages = view.segments.flatMap((segment) =>
+    segment.kind === "attempt"
+      ? segment.items.filter((item) => item.kind === "message")
+      : segment.messages,
+  );
+  // A check would show a waiting message to nobody.
+  if (messages.some((message) => !message.isDelivered)) return "agent";
+  const last = view.segments.findLast((segment) => segment.kind !== "wait");
+  if (view.pause?.resumeTo === "checking") {
+    return last?.kind === "check" && last.result === "passed" ? "nothing" : "check";
+  }
+  const isBuilt =
+    last?.kind === "attempt" && last.role !== "brief-writer" && last.outcome === "completed";
+  return isBuilt ? "check" : "agent";
+}
+
+const titleOf = (input: RunInput | undefined): string => {
+  if (input?.kind === "text") return input.text;
+  if (input?.kind === "github-issue") return `Issue #${String(input.number)} in ${input.repo}`;
+  return "New run";
+};
+
+/** What two changes to one file amount to. */
+function combine(
+  before: ChangedFile["change"] | undefined,
+  after: ChangedFile["change"],
+): ChangedFile["change"] | null {
+  if (before === "added") return after === "deleted" ? null : "added";
+  if (before === "deleted" && after === "added") return "modified";
+  return after;
+}
+
+/**
+ * Turns a run's events into what the screen shows at a moment. The run's state comes only from
+ * `applyRunEvent`, so the screen cannot disagree with the stored run.
+ */
+export function buildRunView(events: RunEvent[], texts: AgentText[], now: number): RunView {
+  const [first] = events;
+  if (first?.type !== "run.created") throw new Error("A run starts with run.created");
+
+  let state: RunState | null = null;
+  let title = titleOf(first.payload.inputs[0]);
+  let limits = first.payload.limits;
+  let sandboxes = 0;
+  let pause: RunView["pause"] = null;
+  let pullRequest: RunView["pullRequest"] = null;
+  const segments: Segment[] = [];
+  const attempts = new Map<string, Attempt>();
+  const checks = new Map<string, Check>();
+  const actions = new Map<string, Action>();
+  const messages = new Map<string, Message>();
+  const costs = new Map<string, number>();
+  const worked = new Map<string, number>();
+  const files = new Map<string, ChangedFile["change"]>();
+
+  const wait = (reason: Wait["for"], event: RunEvent, at: number) => {
+    const id = `wait-${String(event.seq)}`;
+    segments.push({
+      kind: "wait",
+      id,
+      for: reason,
+      from: at,
+      to: now,
+      isOpen: true,
+      endedBy: null,
+      messages: [],
+    });
+  };
+  const endWait = (at: number, endedBy: Wait["endedBy"]) => {
+    const last = segments.at(-1);
+    if (last?.kind === "wait" && last.isOpen)
+      Object.assign(last, { to: at, isOpen: false, endedBy });
+  };
+
+  for (const event of events) {
+    state = applyRunEvent(state, event);
+    const at = Date.parse(event.at);
+
+    switch (event.type) {
+      case "run.brief_ready":
+        wait("approval", event, at);
+        break;
+      case "run.approved":
+        limits = event.payload.limits;
+        endWait(at, "approved");
+        break;
+      case "run.limits_changed":
+        limits = event.payload.limits;
+        break;
+      case "run.paused":
+        pause = event.payload;
+        wait("pause", event, at);
+        break;
+      case "run.resumed":
+        pause = null;
+        endWait(at, "resumed");
+        break;
+      case "run.stopped":
+        pause = null;
+        endWait(at, null);
+        break;
+      case "run.sent_back": {
+        const check = checks.get(event.payload.checkId);
+        if (check) check.isSentBack = true;
+        break;
+      }
+      case "run.pull_request_opened":
+        pullRequest = { number: event.payload.number, url: event.payload.url };
+        break;
+
+      case "task.created":
+        title = event.payload.title;
+        break;
+      case "sandbox.created":
+        sandboxes += 1;
+        break;
+
+      case "attempt.started": {
+        const { role } = event.payload;
+        const lastCheck = [...checks.values()].findLast((check) => check.result !== null);
+        const phase =
+          role === "brief-writer" ? "brief" : lastCheck?.result === "failed" ? "fix" : "build";
+        const attempt: Attempt = {
+          kind: "attempt",
+          id: event.attemptId,
+          role,
+          phase,
+          from: at,
+          to: now,
+          isOpen: true,
+          outcome: null,
+          items: [],
+        };
+        attempts.set(attempt.id, attempt);
+        segments.push(attempt);
+        break;
+      }
+      case "attempt.finished": {
+        const attempt = attempts.get(event.attemptId);
+        if (!attempt) break;
+        Object.assign(attempt, { to: at, isOpen: false, outcome: event.payload.outcome });
+        if (event.payload.workedMs !== undefined) worked.set(attempt.id, event.payload.workedMs);
+        for (const item of attempt.items) {
+          if (item.kind === "action" && item.isRunning) {
+            Object.assign(item, { to: at, isRunning: false });
+          }
+        }
+        break;
+      }
+
+      case "agent.action_started": {
+        const { actionId, kind, summary } = event.payload;
+        const action: Action = {
+          kind: "action",
+          id: actionId,
+          does: kind,
+          summary,
+          from: at,
+          to: now,
+          outcome: null,
+          isRunning: true,
+        };
+        // Two attempts may use the same action id, because agents choose them.
+        actions.set(`${event.attemptId}/${actionId}`, action);
+        attempts.get(event.attemptId)?.items.push(action);
+        break;
+      }
+      case "agent.action_finished": {
+        const action = actions.get(`${event.attemptId}/${event.payload.actionId}`);
+        if (action) {
+          Object.assign(action, { to: at, outcome: event.payload.outcome, isRunning: false });
+        }
+        break;
+      }
+      case "file.changed": {
+        const { path } = event.payload;
+        const change = combine(files.get(path), event.payload.change);
+        if (change) files.set(path, change);
+        else files.delete(path);
+        break;
+      }
+      case "spend.recorded":
+        costs.set(event.attemptId, event.payload.totalMicroUsd);
+        break;
+
+      case "steer.sent": {
+        const { messageId, text } = event.payload;
+        const message: Message = { kind: "message", id: messageId, at, text, isDelivered: false };
+        messages.set(messageId, message);
+        const last = segments.at(-1);
+        if (last?.kind === "attempt") last.items.push(message);
+        else last?.messages.push(message);
+        break;
+      }
+      case "steer.delivered": {
+        const message = messages.get(event.payload.messageId);
+        if (message) message.isDelivered = true;
+        break;
+      }
+
+      case "check.started": {
+        const { checkId, command, commit } = event.payload;
+        const check: Check = {
+          kind: "check",
+          id: checkId,
+          command,
+          commit,
+          result: null,
+          isSentBack: false,
+          from: at,
+          to: now,
+          isOpen: true,
+          messages: [],
+        };
+        checks.set(checkId, check);
+        segments.push(check);
+        break;
+      }
+      case "check.finished": {
+        const { checkId, result, durationMs } = event.payload;
+        const check = checks.get(checkId);
+        if (!check) break;
+        Object.assign(check, { to: at, isOpen: false, result });
+        worked.set(checkId, durationMs);
+        break;
+      }
+    }
+  }
+
+  // Agent text has its own clock, so each piece goes where its time puts it.
+  texts.forEach(({ attemptId, at, text }, i) => {
+    attempts
+      .get(attemptId)
+      ?.items.push({ kind: "text", id: `text-${String(i)}`, at: Date.parse(at), text });
+  });
+  const time = (item: AttemptItem) => (item.kind === "action" ? item.from : item.at);
+  for (const attempt of attempts.values()) attempt.items.sort((a, b) => time(a) - time(b));
+
+  const workedMs = segments
+    .filter((segment) => segment.kind !== "wait")
+    .reduce((sum, { id, from, to }) => sum + (worked.get(id) ?? to - from), 0);
+
+  if (!state) throw new Error("A run has at least one event");
+  return {
+    title,
+    repoId: first.payload.repoId,
+    status: state.status,
+    requested: "requested" in state ? state.requested : null,
+    segments,
+    files: [...files].map(([path, change]) => ({ path, change })),
+    usage: {
+      spentMicroUsd: [...costs.values()].reduce((sum, cost) => sum + cost, 0),
+      workedMs,
+      sandboxes,
+      limits,
+    },
+    pause,
+    pullRequest,
+  };
+}
+
+/** A run that can still be paused, stopped or steered into doing something else. */
+export const isActive = (status: RunStatus): status is ActiveStatus =>
+  status === "drafting" || status === "running" || status === "checking";

@@ -21,5 +21,7 @@
 
     "skipLibCheck": true
   },
-  "include": ["*.ts", "test", "apps/*/src", "apps/*/test", "packages/*/src", "packages/*/test"]
+  "include": ["*.ts", "test", "apps/*/src", "apps/*/test", "packages/*/src", "packages/*/test"],
+  // It has React and the browser's types, so it has its own settings.
+  "exclude": ["apps/web"]
 }

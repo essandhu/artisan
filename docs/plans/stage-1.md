@@ -18,7 +18,7 @@ Status: in progress.
 | One task per run, on one branch | Resuming the agent after its sandbox dies (stage 2) |
 | One check command per repo, stored in its settings | Workflow file, presets and review step (stage 3) |
 | Checks in a clean sandbox | Locked tests (stage 3) |
-| Live run and app preview; steer, pause, stop | Replay timeline (stage 2) |
+| Live run and app preview; steer, pause, stop; comments on the preview | Choosing a design before the build (first after stage 1), replay timeline (stage 2) |
 | Limits per run and per month | Presence and repo map (stage 5) |
 | Control plane on localhost, one user | Sign-in, needed before anything is hosted |
 
@@ -68,11 +68,20 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 5
   - Done when: a client that disconnects mid-run receives every event exactly once after reconnecting, and tests against real Postgres find no known secret pattern in a stored event, brief or table row.
 
-- [ ] **7. Live run view. Plan first.** Show the run's phase, agent activity, changed files, check results and spend against the limit, with steer, pause and stop. Build it on the `recordings` in `packages/runner`, then connect it to the API.
-  - Needs: 4 for the view, 6 to connect it
+- [x] **7a. Live run view on recordings. Plan first.** Show the run's phase, agent activity, changed files, check results and spend against the limit, with steer, pause and stop. Build it on the `recordings` in `packages/runner` ([decision 13](../decisions/0013-live-run-view.md)).
+  - Needs: 4
+  - Done when: a recorded run can be followed and stopped in the browser, by mouse or keyboard, and the user has approved the look.
+
+- [ ] **7b. Store and stream what the agent writes.** Save the agent's own words apart from the event log, in short chunks, and stream them to the browser with the events, so that a live run can show them as a recording does.
+  - Needs: 6
+  - Remove secrets from the text before it is stored, with the shared function in `packages/core`. Remove them before the text is cut into chunks, because a secret split between two chunks would not be recognised.
+  - Done when: a client that reconnects gets each chunk exactly once, in order with the events, and a test against real Postgres finds no known secret pattern in the stored text, even when the agent wrote the secret in pieces.
+
+- [ ] **7c. Connect the live run view.** Write a `RunSource` that reads a run from the API and sends it commands, next to the one that plays recordings.
+  - Needs: 7a, 7b
   - Stream events from `eventsUrl` and send commands to `url`, so that open pages cannot hold up a stop. Decide how more than six runs are followed at once ([decision 12](../decisions/0012-api-and-secret-removal.md)).
   - Connecting it also needs a small program that starts the control plane and `startApi` with the fake agent and sandbox, and offers a brief to approve. Only tests start them today ([decision 12](../decisions/0012-api-and-secret-removal.md)).
-  - Done when: a fake run can be followed and stopped in the browser, by mouse or keyboard, and the user has approved the look.
+  - Done when: a fake run on the control plane can be followed and stopped in the browser, with the agent's words, and the page catches up after a dropped connection.
 
 ### Real sandboxes and a real agent
 
@@ -107,7 +116,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 ### Brief to pull request
 
 - [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)).
-  - Needs: 7, 11
+  - Needs: 7c, 11
   - Done when: each input type produces a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
   - Spends tokens.
 
@@ -116,13 +125,19 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Done when: failing checks block the pull request, a retry finds the existing one instead of opening another, and a push to main is refused.
 
 - [ ] **14. App preview.** Show the sandbox's running app inside the live view, in a sandboxed frame on a separate origin.
-  - Needs: 7, 8
+  - Needs: 7a, 8
   - Done when: the preview updates as the agent edits, and its page cannot reach the web app's session or API.
+  - The view has an empty Preview tab for this. Once there is a preview, open runs on that tab instead of Changes, and show it above the activity on a phone. Add the buttons for phone width and full size from the approved mockup.
+
+- [ ] **14b. Comment on the preview. Plan first.** Let a person click an element in the preview and write what should change. Send it to the agent as a message that names the element, its file and its component.
+  - Needs: 11, 14
+  - The element's details come from a page that an agent wrote, so they are untrusted data. Only the person's own words are an instruction.
+  - Done when: a comment on a button reaches the agent with the right file, and text hidden in the page is passed on as quoted data.
 
 ### Finish
 
 - [ ] **15. Full run.** Turn a real issue in the sample app into a pull request and check all three "done when" items for the stage.
-  - Needs: 11, 12, 13, 14
+  - Needs: 11, 12, 13, 14, 14b
   - Done when: the evidence is saved in the repo with private content removed, and measured costs replace the estimates in the design.
   - Spends tokens.
 
@@ -137,11 +152,15 @@ Work through tasks 1 to 4 one at a time, because everything else depends on them
 
 | Harness | Interface and sample app |
 | --- | --- |
-| 5, then 6 | 7 on recordings, or 10 |
-| 8, then 9 | 7 connected to the API |
-| 11, then 13 | 14 |
+| 5, then 6 | 7a, or 10 |
+| 8, then 9 | 7b, then 7c |
+| 11, then 13 | 14, then 14b |
 
 Tasks 12, 15 and 16 are best done alone.
+
+## First after stage 1
+
+**Choosing a design before the build.** While the brief is being written, the harness offers a few clickable mockups built from the app's own pages. A person tries them, adjusts them with a few controls, and picks one, which joins the brief as its reference. It gets its own plan before stage 2 starts ([decision 13](../decisions/0013-live-run-view.md)).
 
 ## Checked before planning
 

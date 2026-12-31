@@ -26,5 +26,6 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @artisan/web exec playwright install --with-deps chromium-headless-shell
       - run: pnpm db:up
       - run: pnpm check
