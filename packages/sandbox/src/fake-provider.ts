@@ -30,8 +30,9 @@ interface FakeSandbox {
   timeLimit: NodeJS.Timeout;
 }
 
+/** Always copies. A `Buffer` would not, because its `slice` shares memory with the original. */
 const toBytes = (data: string | Uint8Array) =>
-  typeof data === "string" ? new TextEncoder().encode(data) : data.slice();
+  typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
 
 /** Folders exist only through the files in them, apart from the one where commands start. */
 const isFolder = (files: Files, path: string) =>
@@ -115,7 +116,7 @@ export class FakeSandboxProvider implements SandboxProvider {
     return this.#call(() => {
       const sandbox = this.#find(ref);
       for (const { path, content } of files) {
-        sandbox.files.set(posix.resolve(HOME, path), content.slice());
+        sandbox.files.set(posix.resolve(HOME, path), toBytes(content));
       }
     });
   }
@@ -219,6 +220,7 @@ export class FakeSandboxProvider implements SandboxProvider {
     };
 
     try {
+      if (!isFolder(sandbox.files, folder)) throw new Error(`there is no folder ${folder}`);
       command.end({ kind: "exit", code: await run(argv), reason: "exited" });
     } catch (error) {
       // A program that was cut off has already ended.

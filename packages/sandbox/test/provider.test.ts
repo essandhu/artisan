@@ -111,6 +111,17 @@ describe.each(providers)("$name sandbox provider", ({ image, connect }) => {
       expect(await read(ref, "deep/er/binary")).toBe("replaced");
     });
 
+    it("keeps its own copy of what it is given and what it returns", async () => {
+      const ref = await create();
+      const content = Buffer.from("before");
+      await provider.writeFiles(ref, [{ path: "a.txt", content }]);
+      const source = await provider.snapshot(ref);
+      content.fill("X");
+      (await provider.readFile(ref, "a.txt", 100)).fill(0);
+      expect(await read(ref, "a.txt")).toBe("before");
+      expect(await read(await create({ source }), "a.txt")).toBe("before");
+    });
+
     it("starts relative paths from the folder where commands start", async () => {
       const ref = await create();
       await write(ref, "src/a.txt", "hello");
@@ -166,6 +177,17 @@ describe.each(providers)("$name sandbox provider", ({ image, connect }) => {
       const { exit } = await run(await create(), ["no-such-program"]);
       expect(exit).toMatchObject({ reason: "exited" });
       expect(exit.code).toBeGreaterThan(0);
+    });
+
+    it("ends with a failing exit code when its start folder is missing or is a file", async () => {
+      const ref = await create();
+      await write(ref, "a.txt", "hello");
+      for (const cwd of ["missing", "a.txt"]) {
+        const { stdout, exit } = await run(ref, ["echo", "ran"], { cwd });
+        expect(stdout, cwd).not.toContain("ran");
+        expect(exit, cwd).toMatchObject({ reason: "exited" });
+        expect(exit.code, cwd).toBeGreaterThan(0);
+      }
     });
 
     it("sees the variables it was given, and none of the harness's own", async () => {
