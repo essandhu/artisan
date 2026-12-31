@@ -57,6 +57,12 @@ interface Script {
   obeys?: AgentWork["limits"];
   /** Runs while code is loaded into each of its sandboxes. */
   whileLoading?: () => Promise<void>;
+  /** How many times in a row its agents' events cannot be read. */
+  brokenReads?: number;
+  /** Whether every answer to starting its agents is lost, though they do start. */
+  startsUnheard?: boolean;
+  /** Whether the first message and the first stop sent to its agents fail to arrive. */
+  failsFirstCalls?: boolean;
   /** Whether messages to its agents vanish, as if the agent never confirmed them. */
   losesMessages?: boolean;
   /** Reported by each agent in place of its recording, exactly as written here. */
@@ -71,6 +77,8 @@ export class World implements AgentRunner {
   readonly #scripts = new Map<string, Script>();
   readonly #runners = new Map<string, FakeAgentRunner>();
   readonly #deaf = new Set<string>();
+  readonly #brokenReads = new Map<string, number>();
+  readonly #failsOnce = new Set<string>();
   readonly #reports = new Map<string, AgentEvent[]>();
   readonly #runnerOf = new Map<string, FakeAgentRunner>();
   /** Every distinct piece of work that an agent was started with. */
@@ -132,9 +140,14 @@ export class World implements AgentRunner {
     if (!runner) throw new Error(`There is no script for ${work.idempotencyKey}`);
     const ref = await runner.start({ ...work, limits: script?.obeys ?? work.limits });
     if (script?.losesMessages) this.#deaf.add(ref.id);
+    if (script?.brokenReads) this.#brokenReads.set(ref.id, script.brokenReads);
+    if (script?.failsFirstCalls) {
+      this.#failsOnce.add(`steer ${ref.id}`).add(`stop ${ref.id}`);
+    }
     if (script?.reports) this.#reports.set(ref.id, script.reports);
     this.started.set(work.idempotencyKey, { work, sandbox });
     this.#runnerOf.set(ref.id, runner);
+    if (script?.startsUnheard) throw new Error("Timed out");
     return ref;
   }
 
@@ -144,16 +157,23 @@ export class World implements AgentRunner {
   }
 
   async *events(ref: AgentRef, afterSeq: number): AsyncGenerator<AgentEvent> {
+    const broken = this.#brokenReads.get(ref.id) ?? 0;
+    if (broken > 0) {
+      this.#brokenReads.set(ref.id, broken - 1);
+      throw new Error("The connection was lost");
+    }
     const reports = this.#reports.get(ref.id);
     if (reports) yield* reports.filter((event) => event.seq > afterSeq);
     else yield* this.#find(ref).events(ref, afterSeq);
   }
 
   steer(ref: AgentRef, message: SteerMessage): Promise<void> {
+    if (this.#failsOnce.delete(`steer ${ref.id}`)) return Promise.reject(new Error("Timed out"));
     return this.#deaf.has(ref.id) ? Promise.resolve() : this.#find(ref).steer(ref, message);
   }
 
   stop(ref: AgentRef, reason: StopReason): Promise<void> {
+    if (this.#failsOnce.delete(`stop ${ref.id}`)) return Promise.reject(new Error("Timed out"));
     return this.ignoresStop ? Promise.resolve() : this.#find(ref).stop(ref, reason);
   }
 

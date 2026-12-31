@@ -9,6 +9,7 @@
 - The workflow ends an agent by asking it to stop, then by destroying its sandbox. It keeps trying to destroy the sandbox for as long as it takes, and only then records the pause or stop. `recordRunEvent` also refuses either while an attempt or check is unfinished.
 - Starting an attempt or a check records that a sandbox is about to exist, and gives it its key. If the server dies before it learns of the sandbox, recovery asks for it again with that key and destroys it. If the provider cannot answer, the sandbox's own time limit ends it. No agent runs in a sandbox that is not in the log.
 - Recovery first stops the agent, records what it spent while nobody was following it, and saves its work. `AgentRunner` has a `find` call for this, so an agent is found by its key even if the server died while starting it.
+- An agent that the workflow can no longer reach is ended the same way, because it may still be spending.
 - A pause, a stop and a recovery can all close the same run, so they take turns. An interrupted recovery continues after a restart instead of starting again.
 - A transcript is kept only if the code it describes was saved. Otherwise the next agent would believe that lost edits are done.
 - The next agent gets every message that is not in the transcript it continues, because an agent that crashed may have left no trace of one.

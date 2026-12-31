@@ -1,4 +1,4 @@
-import type { AttemptFailure, SandboxRef } from "@artisan/core";
+import type { AttemptFailure, SandboxRef, TranscriptRef } from "@artisan/core";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 
 import type { AgentBatch, AlreadyKnown, Outside } from "./outside.ts";
@@ -101,15 +101,7 @@ export class RunWorkflow {
     const kept: KeptWork[] = [];
     for (const { id: attemptId, sandbox, branch } of work.attempts) {
       if (!sandbox || branch === null) continue;
-      const left = await this.#retry("end-agent", () =>
-        this.#outside.endAgent(runId, attemptId, sandbox),
-      );
-      const { usage, transcript } = left.ok ? left.value : {};
-      if (usage) {
-        await this.#transact("record-left-spend", (tx) =>
-          recordLeftSpend(tx, runId, attemptId, usage),
-        );
-      }
+      const transcript = await this.#endAgent(runId, attemptId, sandbox);
       const saved = await this.#retry("save-code", () =>
         this.#outside.saveCode(runId, { attemptId, branch }, sandbox),
       );
@@ -148,6 +140,24 @@ export class RunWorkflow {
     await this.#transact("close", (tx) =>
       closeUnfinishedWork(tx, runId, stretch, kept, unexpected),
     );
+  }
+
+  /** Stops an agent that nothing is following, records what it spent and returns its transcript. */
+  async #endAgent(
+    runId: string,
+    attemptId: string,
+    sandbox: SandboxRef,
+  ): Promise<TranscriptRef | undefined> {
+    const left = await this.#retry("end-agent", () =>
+      this.#outside.endAgent(runId, attemptId, sandbox),
+    );
+    const { usage, transcript } = left.ok ? left.value : {};
+    if (usage) {
+      await this.#transact("record-left-spend", (tx) =>
+        recordLeftSpend(tx, runId, attemptId, usage),
+      );
+    }
+    return transcript;
   }
 
   async #build(runId: string): Promise<Next> {
@@ -220,10 +230,15 @@ export class RunWorkflow {
     attempt: StartedAttempt,
     sandbox: SandboxRef,
   ): Promise<AttemptEnd> {
+    // An agent that cannot be reached may still be working and spending.
+    const giveUp = async (problem: Problem): Promise<AttemptEnd> => {
+      const transcript = await this.#endAgent(runId, attempt.attemptId, sandbox);
+      return { ...failed(problem), ...(transcript && { transcript }) };
+    };
     const started = await this.#retry("start-agent", () =>
       this.#outside.startAgent(runId, attempt, sandbox),
     );
-    if (!started.ok) return failed(started.problem);
+    if (!started.ok) return giveUp(started.problem);
     const agent = started.value;
     if (attempt.messages.length > 0) {
       await this.#transact("record-messages", (tx) => recordMessagesGiven(tx, runId, attempt));
@@ -241,7 +256,7 @@ export class RunWorkflow {
       );
       if (!read.ok) {
         if (read.problem.reason === "sandbox_lost" || ++failures >= TRIES) {
-          return failed(read.problem);
+          return giveUp(read.problem);
         }
         await DBOS.sleepms(this.#wait(failures));
         continue;

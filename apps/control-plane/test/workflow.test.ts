@@ -463,6 +463,20 @@ describe("messages", () => {
     expect(await runs.find("in-setup", "steer.delivered")).toHaveLength(1);
   });
 
+  it("reach the agent that is working even if sending one fails at first", async () => {
+    world.script("resent", {
+      attempts: [agent(usage(1000), [1000, finished()])],
+      speed: "normal",
+      failsFirstCalls: true,
+    });
+    await runs.begin("resent");
+    await runs.untilEvent("resent", "spend.recorded");
+    await runs.steer("resent", "message-1");
+    await runs.untilPassed("resent");
+    expect(world.workOf("resent")).toHaveLength(1);
+    expect(await runs.find("resent", "steer.delivered")).toHaveLength(1);
+  });
+
   it("cannot be confirmed by an agent that was never sent them", async () => {
     world.script("false-receipt", {
       attempts: [works()],
@@ -541,6 +555,43 @@ describe("a run pauses and says why", () => {
     await runs.begin("bad-after-spend");
     expect(await runs.whyPaused("bad-after-spend")).toMatchObject({ reason: "internal_error" });
     expect((await readRunBudget(database.pool, "bad-after-spend")).spentMicroUsd).toBe(70_000);
+  });
+
+  it.each([
+    ["whose events cannot be read", { brokenReads: 5 }],
+    ["whose start was never confirmed", { startsUnheard: true }],
+  ])("stops an agent %s, and counts what it spent", async (name, trouble) => {
+    const runId = name.replaceAll(" ", "-");
+    const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
+    world.script(runId, {
+      attempts: [
+        agent(usage(500_000), [3_600_000, { type: "finished", outcome: "completed", transcript }]),
+      ],
+      speed: "normal",
+      ...trouble,
+    });
+    await runs.begin(runId);
+    await runs.whyPaused(runId);
+    expect((await readRunBudget(database.pool, runId)).spentMicroUsd).toBe(500_000);
+    const [ended] = await runs.find(runId, "attempt.finished");
+    expect(ended?.payload).toMatchObject({ outcome: "failed", transcript });
+  });
+
+  it("stops an agent in time to keep its transcript even if stopping fails at first", async () => {
+    const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
+    world.script("restopped", {
+      attempts: [
+        agent(usage(1000), [3_600_000, { type: "finished", outcome: "completed", transcript }]),
+      ],
+      speed: "normal",
+      failsFirstCalls: true,
+    });
+    await runs.begin("restopped");
+    await runs.untilEvent("restopped", "spend.recorded");
+    await runs.pause("restopped");
+    await runs.whyPaused("restopped");
+    const [ended] = await runs.find("restopped", "attempt.finished");
+    expect(ended?.payload).toMatchObject({ outcome: "interrupted", transcript });
   });
 
   it("starts fresh after the edits that a transcript describes were lost", async () => {
