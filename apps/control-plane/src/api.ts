@@ -3,11 +3,18 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo, Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { apiAddresses, commandSchemas, type ApiAddresses, type Commands } from "@artisan/core";
+import {
+  apiAddresses,
+  commandSchemas,
+  type ApiAddresses,
+  type Commands,
+  type PreviewState,
+} from "@artisan/core";
 import type { FeedItem, FeedPosition } from "@artisan/db";
 import { z } from "zod";
 
 import type { ControlPlane } from "./control-plane.ts";
+import { startPreviewGate } from "./preview-gate.ts";
 import { plainText } from "./problem.ts";
 
 export interface ApiOptions {
@@ -71,6 +78,7 @@ type RunCommand = Exclude<keyof Commands, "create" | "monthLimit">;
 export async function startApi(options: ApiOptions): Promise<Api> {
   const { plane, userId, origins = [], pollMs = 250, closeGraceMs = 5000 } = options;
   const closing = new AbortController();
+  const gate = await startPreviewGate(origins);
 
   /** Each command's key includes its run, so that a key used for two runs still acts on both. */
   const onRun: Record<
@@ -141,6 +149,18 @@ export async function startApi(options: ApiOptions): Promise<Api> {
       if (name === "events") {
         if (!allow("GET")) return;
         await stream(req, res, readRunId(id), searchParams.get("after"));
+        return;
+      }
+      if (name === "preview") {
+        // Not a GET, because it can start the app, and any website can make a browser send a GET. It
+        // needs no key, because the app is started once for each agent, however often this is asked.
+        if (!allow("POST")) return;
+        const found = await plane.openPreview(readRunId(id));
+        const answer: PreviewState =
+          found.state === "ready"
+            ? { state: "ready", url: gate.open(found.id, found.address, found.gone) }
+            : found;
+        sendJson(res, 200, answer);
         return;
       }
       if (isRunCommand(name)) {
@@ -260,6 +280,7 @@ export async function startApi(options: ApiOptions): Promise<Api> {
     ...apiAddresses((server.address() as AddressInfo).port),
     async close() {
       closing.abort();
+      gate.close();
       for (const socket of unused) socket.destroy();
       // A client that stopped reading, or never finishes its request, would hold this up for ever.
       const timer = setTimeout(() => {

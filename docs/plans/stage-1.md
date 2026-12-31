@@ -123,7 +123,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 ### Brief to pull request
 
-- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)). It cannot list runs either, so a live run is opened by its address. The live view approves a brief without showing it, and calls the work after the run's id, until the brief has a title.
+- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)) and can include a preview command and port ([decision 18](../decisions/0018-app-preview.md)). It cannot list runs either, so a live run is opened by its address. The live view approves a brief without showing it, and calls the work after the run's id, until the brief has a title.
   - Needs: 7c, 11
   - Done when: each input type produces a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
   - Spends tokens.
@@ -132,10 +132,11 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 9a, 10
   - Done when: failing checks block the pull request, a retry finds the existing one instead of opening another, and a push to main is refused.
 
-- [ ] **14. App preview.** Show the sandbox's running app inside the live view, in a sandboxed frame on a separate origin.
+- [x] **14. App preview.** Show the sandbox's running app inside the live view, in a sandboxed frame on a separate origin.
   - Needs: 7a, 8
   - Done when: the preview updates as the agent edits, and its page cannot reach the web app's session or API.
-  - The view has an empty Preview tab for this. Once there is a preview, open runs on that tab instead of Changes, and show it above the activity on a phone. Add the buttons for phone width and full size from the approved mockup.
+  - Once there is a preview, runs show that tab instead of Changes, and on a phone it is above the activity. It has the buttons for phone width and full size from the approved mockup.
+  - A repo's settings hold the command that starts its app, and its port ([decision 18](../decisions/0018-app-preview.md)). Nothing writes those settings yet, which is part of task 12.
 
 - [ ] **14b. Comment on the preview. Plan first.** Let a person click an element in the preview and write what should change. Send it to the agent as a message that names the element, its file and its component.
   - Needs: 11, 14

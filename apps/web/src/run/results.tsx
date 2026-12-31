@@ -3,11 +3,6 @@ import styles from "./results.module.css";
 import { checksOf, type ChangedFile, type RunView } from "./view.ts";
 import { formatDuration } from "./words.ts";
 
-/** Empty until the app preview is built, which is a task of its own. */
-export function Preview() {
-  return <p className={styles.empty}>There’s no preview for this run.</p>;
-}
-
 const CHANGE_WORDS = { added: "Added", modified: "Changed", deleted: "Deleted" };
 
 export function Changes({ files }: { files: ChangedFile[] }) {

@@ -36,8 +36,11 @@ const database = values.database ?? (await fakeDatabase());
 const pool = new Pool({ connectionString: database });
 await migrate(pool);
 await pool.query(
-  `insert into repo (id, owner, name, default_branch, check_command)
-   values ($1, 'acme', $1, 'main', 'pnpm test') on conflict do nothing`,
+  `insert into repo
+     (id, owner, name, default_branch, check_command, preview_command, preview_port)
+   values ($1, 'acme', $1, 'main', 'pnpm test', 'pnpm dev', 3000)
+   -- An older version of this program made it without a preview.
+   on conflict (id) do update set preview_command = 'pnpm dev', preview_port = 3000`,
   [REPO],
 );
 
