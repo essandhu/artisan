@@ -1,5 +1,5 @@
 import { DEFAULT_LIMITS, startControlPlane, type ControlPlane } from "@artisan/control-plane";
-import { readMonthBudget } from "@artisan/db";
+import { modelLedger, readMonthBudget } from "@artisan/db";
 import { recordings } from "@artisan/runner";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
@@ -59,6 +59,42 @@ it("pauses a run that is over budget without starting anything new", async () =>
   await runs.untilPassed("over");
   const [, second] = await runs.find("over", "attempt.started");
   expect(second?.payload.reservedMicroUsd).toBe(DOLLAR - 179_600);
+});
+
+/** Uses the model as a program in the sandbox can, without the agent's knowledge. */
+const useModel = async (runId: string) => {
+  await runs.untilEvent(runId, "attempt.started");
+  const [attempt] = await runs.find(runId, "attempt.started");
+  const chargedTo = { runId, attemptId: attempt?.attemptId ?? "" };
+  const ledger = modelLedger(database.pool);
+  const request = { chargedTo, model: "claude-haiku-5-5" };
+  await ledger.start({ ...request, id: `${runId}-ended`, maxMicroUsd: 90_000 });
+  await ledger.end(`${runId}-ended`, { microUsd: 60_000 });
+  // Its harness was killed, so it may have cost this much.
+  await ledger.start({ ...request, id: `${runId}-lost`, maxMicroUsd: 39_000 });
+};
+
+it("says how much is used when the agent reported less than was measured", async () => {
+  world.script("silent", {
+    attempts: [agent([300, finished()]), works()],
+    check: () => 1,
+    speed: "normal",
+  });
+  await runs.begin("silent", { ...DEFAULT_LIMITS, microUsd: 100_000 });
+  await useModel("silent");
+  const why = await runs.whyPaused("silent");
+  expect(why).toMatchObject({ reason: "run_limit", usedMicroUsd: 99_000 });
+  expect(why.explanation).toContain("$0.10 of its $0.10");
+});
+
+it("says how much is used when a person pauses the run", async () => {
+  world.script("paused", { attempts: [endless()] });
+  await runs.begin("paused");
+  await useModel("paused");
+  await runs.pause("paused");
+  expect(await runs.whyPaused("paused")).toMatchObject({
+    ...{ reason: "requested", usedMicroUsd: 99_000 },
+  });
 });
 
 it("stops an agent that goes past its limit, even if it does not stop itself", async () => {

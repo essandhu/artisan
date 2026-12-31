@@ -31,9 +31,17 @@ const NO_LIMIT = 2 ** 31;
 /** What a sandbox is given in place of a key, for programs that refuse to start without one. */
 const PLACEHOLDER = "added-by-the-egress-proxy";
 
-/** The largest request to a model, and the most that all of them may hold in memory at once. */
+/**
+ * The largest request to a model, and the most that those which have not been checked yet may hold
+ * in memory: for one sandbox, so that it cannot stop the others, and for all of them.
+ */
 const MAX_REQUEST_BYTES = 32_000_000;
-const MAX_WAITING_BYTES = 128_000_000;
+const MAX_SANDBOX_BYTES = 64_000_000;
+const MAX_WAITING_BYTES = 256_000_000;
+/** How long a request may take to arrive from a sandbox. */
+const ARRIVAL_MS = 60_000;
+/** How long the rest of a refused request is still accepted, so that its sender reads why. */
+const DISCARD_MS = 5000;
 /** The API's own status for having too much to do. */
 const OVERLOADED = 529;
 
@@ -66,6 +74,8 @@ export interface EgressProxyOptions {
   ledger?: ModelLedger;
   /** Tests use these to put a server of their own in place of the internet. */
   outside?: { lookup?: LookupFunction; port?: number; ca?: string };
+  /** How long a request to a model may take to arrive. */
+  arrivalMs?: number;
 }
 
 /**
@@ -82,10 +92,17 @@ export class EgressProxy {
   readonly #port: number;
   readonly #agent: https.Agent;
   readonly #ledger: ModelLedger | undefined;
-  /** How much of requests to the model has arrived that was not checked yet. */
-  #waitingBytes = 0;
+  /** From all sandboxes together. */
+  readonly #waiting = { bytes: 0 };
+  readonly #arrivalMs: number;
 
-  constructor({ credentials = {}, ledger, outside = {} }: EgressProxyOptions = {}) {
+  constructor({
+    credentials = {},
+    ledger,
+    outside = {},
+    arrivalMs = ARRIVAL_MS,
+  }: EgressProxyOptions = {}) {
+    this.#arrivalMs = arrivalMs;
     if (!ledger && Object.keys(credentials).length > 0) {
       throw new Error("The egress proxy needs a ledger to use a credential");
     }
@@ -149,8 +166,9 @@ export class EgressProxy {
    * for `/ready` says that programs can connect from now on. Returns what ends it.
    */
   serve(wire: Duplex, network: Network, onReady = () => {}): () => void {
+    const waiting = { bytes: 0 };
     const server = http.createServer((request, response) => {
-      this.#addCredential(request, response, network);
+      this.#addCredential(request, response, network, waiting);
     });
     server.on("connect", (request: IncomingMessage, client: Duplex, first: Buffer) => {
       this.#connect(request.url ?? "", client, first, network);
@@ -239,7 +257,12 @@ export class EgressProxy {
     });
   }
 
-  #addCredential(request: IncomingMessage, response: ServerResponse, network: Network) {
+  #addCredential(
+    request: IncomingMessage,
+    response: ServerResponse,
+    network: Network,
+    waiting: Waiting,
+  ) {
     const refuse = (status: number, message: string) => {
       sendError(response, status, message);
     };
@@ -269,11 +292,11 @@ export class EgressProxy {
     void this.#askModel(request, response, {
       credential,
       path: path + query,
-      isCount,
-      chargedTo,
+      ...{ isCount, chargedTo, waiting },
     }).catch((error: unknown) => {
       if (response.headersSent) response.destroy();
       else if (error instanceof RefusedRequest) refuse(400, error.message);
+      else if (error instanceof NotNow) refuse(error.status, error.message);
       else refuse(503, "The egress proxy could not note what this request may cost");
     });
   }
@@ -285,9 +308,9 @@ export class EgressProxy {
   async #askModel(
     request: IncomingMessage,
     response: ServerResponse,
-    { credential, path, isCount, chargedTo }: ModelCall,
+    { credential, path, isCount, chargedTo, waiting }: ModelCall,
   ): Promise<void> {
-    const { body, ...priced } = checkRequest(await this.#readBody(request), { isCount });
+    const { body, ...priced } = checkRequest(await this.#readBody(request, waiting), { isCount });
     const id = randomUUID();
     const ledger = isCount ? undefined : this.#ledger;
     await ledger?.start({ id, chargedTo, model: priced.model, maxMicroUsd: priced.maxMicroUsd });
@@ -317,22 +340,28 @@ export class EgressProxy {
     outgoing.on("socket", (socket) => {
       socket.once("secureConnect", () => (wasReached = true));
     });
-    let readCost: (() => Cost) | undefined;
+    let hasAnswer = false;
     outgoing.on("close", () => {
-      end(readCost?.() ?? { microUsd: wasReached ? priced.maxMicroUsd : 0 });
+      if (!hasAnswer) end({ microUsd: wasReached ? priced.maxMicroUsd : 0 });
     });
     outgoing.on("error", () => {
       if (response.headersSent || response.destroyed) response.destroy();
       else sendError(response, 502, `The egress proxy could not reach ${host}`);
     });
     outgoing.on("response", (answer) => {
+      hasAnswer = true;
       const status = answer.statusCode ?? 502;
+      let readCost = (): Cost => ({ microUsd: priced.maxMicroUsd });
+      // The connection may close earlier, while the end of the answer still waits to be read here.
+      answer.on("close", () => {
+        end(readCost());
+      });
       if (status === 200) {
         const reader = new CostReader(priced, answer.headers["content-type"]);
         answer.on("data", (piece: Buffer) => {
           reader.add(piece);
         });
-        readCost = () => reader.cost(answer.complete);
+        readCost = () => reader.cost(answer.readableEnded);
       } else if ((status >= 400 && status < 500) || status === OVERLOADED) {
         // Turned away before the model saw it. After other errors, it may have been at work.
         readCost = () => ({ microUsd: 0 });
@@ -346,22 +375,55 @@ export class EgressProxy {
   }
 
   /** The whole request has to be here before it can be checked. */
-  async #readBody(request: IncomingMessage): Promise<Buffer> {
+  async #readBody(request: IncomingMessage, waiting: Waiting): Promise<Buffer> {
     const pieces: Buffer[] = [];
     let size = 0;
+    let timer: NodeJS.Timeout | undefined;
+    let add: (piece: Buffer) => void = () => undefined;
     try {
-      for await (const piece of request as AsyncIterable<Buffer>) {
-        size += piece.length;
-        this.#waitingBytes += piece.length;
-        if (size > MAX_REQUEST_BYTES || this.#waitingBytes > MAX_WAITING_BYTES) {
-          throw new RefusedRequest("The request is too large for the egress proxy");
-        }
-        pieces.push(piece);
-      }
+      // Not with `for await`, which ends the connection after an error, before anyone can say why.
+      await new Promise<void>((resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new NotNow(408, "The request took too long to reach the egress proxy"));
+        }, this.#arrivalMs);
+        add = (piece) => {
+          size += piece.length;
+          waiting.bytes += piece.length;
+          this.#waiting.bytes += piece.length;
+          if (size > MAX_REQUEST_BYTES) {
+            reject(new RefusedRequest("The request is too large for the egress proxy"));
+          } else if (waiting.bytes > MAX_SANDBOX_BYTES || this.#waiting.bytes > MAX_WAITING_BYTES) {
+            reject(new NotNow(OVERLOADED, "The egress proxy has too many large requests at once"));
+          } else {
+            pieces.push(piece);
+          }
+        };
+        request.on("data", add).on("end", resolve).on("error", reject);
+        request.on("close", () => {
+          reject(new Error("The request was broken off"));
+        });
+      });
       return Buffer.concat(pieces);
     } finally {
-      this.#waitingBytes -= size;
+      clearTimeout(timer);
+      request.off("data", add);
+      waiting.bytes -= size;
+      this.#waiting.bytes -= size;
     }
+  }
+}
+
+/** How much of requests to the model has arrived that was not checked yet. */
+interface Waiting {
+  bytes: number;
+}
+
+/** Trying the same request again may work. */
+class NotNow extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
   }
 }
 
@@ -370,13 +432,27 @@ interface ModelCall {
   path: string;
   isCount: boolean;
   chargedTo: ChargedTo;
+  waiting: Waiting;
 }
 
 function sendError(response: ServerResponse, status: number, message: string) {
-  // What is left of the request is not read, so the connection cannot be used again.
-  response.writeHead(status, { "content-type": "application/json", connection: "close" });
   const error = { type: "egress_proxy_error", message };
-  response.end(JSON.stringify({ type: "error", error }));
+  const body = JSON.stringify({ type: "error", error });
+  response.writeHead(status, {
+    ...{ "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+    connection: "close",
+  });
+  response.write(body);
+  // Many programs send all of a request before they read an answer. If the connection closed under
+  // them they would never see it, and would try the same again.
+  const { req: request } = response;
+  const timer = setTimeout(() => response.end(), DISCARD_MS);
+  const end = () => {
+    clearTimeout(timer);
+    response.end();
+  };
+  if (request.readableEnded) end();
+  else request.on("end", end).on("close", end).resume();
 }
 
 /** The API could otherwise be told to charge someone else, or to answer in a way we cannot read. */

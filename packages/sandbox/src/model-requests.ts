@@ -35,6 +35,10 @@ const PRICES = new Map<string, Price>([
   ],
 ]);
 const MAX_INPUT_TOKENS = 1_000_000;
+/** The most that each of these models can write in one answer. */
+const MAX_OUTPUT_TOKENS = 128_000;
+/** Far more than a real request has. Reading millions would keep the harness busy for seconds. */
+const MAX_VALUES = 200_000;
 /** What running in one region costs more. The API's own settings can choose that too. */
 const REGION_FACTOR = 1.1;
 
@@ -74,6 +78,29 @@ const REQUEST_FIELDS = new Set([
   // Only ever makes a request cheaper. The Agent SDK sends it after a refusal.
   "fallback_credit_token",
 ]);
+const MESSAGE_FIELDS = new Set(["role", "content", "output_config", "clear_at"]);
+const TOOL_FIELDS = new Set([
+  ...["type", "name", "description", "input_schema", "input_examples", "strict", "cache_control"],
+  ...["defer_loading", "eager_input_streaming", "allowed_callers"],
+]);
+const SOURCE_FIELDS = new Set(["type", "media_type", "data", "content"]);
+/** The kinds of content, and what each may have. What is said to or by a tool can be anything. */
+const BLOCK_FIELDS = new Map(
+  Object.entries({
+    text: ["text", "citations"],
+    thinking: ["thinking", "signature"],
+    redacted_thinking: ["data"],
+    tool_use: ["id", "name", "input", "caller", "toolset_name"],
+    tool_result: ["tool_use_id", "content", "is_error", "status", "toolset_name"],
+    tool_reference: ["tool_name"],
+    tool_addition: ["tool"],
+    tool_removal: ["tool"],
+    // `source` is only a label here. The API does not open it.
+    search_result: ["source", "title", "content", "citations"],
+    image: ["source", "transformations"],
+    document: ["source", "title", "context", "citations"],
+  }).map(([type, names]) => [type, new Set(["type", "cache_control", ...names])]),
+);
 
 /** Fails with `RefusedRequest` unless the request is safe to send and its price is known. */
 export function checkRequest(content: Buffer, { isCount = false } = {}): CheckedRequest {
@@ -88,9 +115,7 @@ export function checkRequest(content: Buffer, { isCount = false } = {}): Checked
 }
 
 function check(request: Fields, isCount: boolean): CheckedRequest {
-  for (const [name, value] of Object.entries(request)) {
-    if (value !== null && !REQUEST_FIELDS.has(name)) refuse(`the option "${name}"`);
-  }
+  allowOnly(request, REQUEST_FIELDS, "a request");
   // Each of these may also be left out.
   if (!["standard", null, undefined].includes(request["speed"] as never)) refuse("fast mode");
   if (!["global", null, undefined].includes(request["inference_geo"] as never)) {
@@ -112,6 +137,7 @@ function check(request: Fields, isCount: boolean): CheckedRequest {
   const found = { images: 0, hasPdf: false };
   checkContent(request["system"] ?? [], found);
   for (const message of list(request["messages"])) {
+    allowOnly(message, MESSAGE_FIELDS, "a message");
     checkContent(fields(message)["content"] ?? [], found);
   }
 
@@ -119,7 +145,9 @@ function check(request: Fields, isCount: boolean): CheckedRequest {
   if (typeof maxOutputTokens !== "number" || !Number.isSafeInteger(maxOutputTokens)) {
     throw new RefusedRequest("max_tokens must be a whole number");
   }
-  if (maxOutputTokens < 0) throw new RefusedRequest("max_tokens must not be negative");
+  if (maxOutputTokens < 0 || maxOutputTokens > MAX_OUTPUT_TOKENS) {
+    throw new RefusedRequest(`max_tokens must be from 0 to ${String(MAX_OUTPUT_TOKENS)}`);
+  }
 
   const body = JSON.stringify(request);
   // No token is shorter than a byte. A PDF is compressed, so its size says nothing.
@@ -136,7 +164,30 @@ function refuse(what: string): never {
   throw new RefusedRequest(`The egress proxy does not allow ${what}`);
 }
 
+/**
+ * Fails for JSON with too many values, whose number and not size makes it slow to read. This looks
+ * only at the signs around them, and skips text.
+ */
+function requireFewValues(content: Buffer): void {
+  const [quote, escape] = [0x22, 0x5c];
+  let count = 0;
+  let isText = false;
+  for (let i = 0; i < content.length; i++) {
+    const byte = content[i];
+    if (isText) {
+      if (byte === escape) i++;
+      else if (byte === quote) isText = false;
+    } else if (byte === quote) {
+      isText = true;
+      // A comma, or the start of a list or an object.
+    } else if (byte === 0x2c || byte === 0x5b || byte === 0x7b) {
+      if (++count > MAX_VALUES) throw new RefusedRequest("The request has too many values");
+    }
+  }
+}
+
 function parse(content: Buffer): Fields {
+  requireFewValues(content);
   try {
     return fields(JSON.parse(content.toString("utf8")));
   } catch (error) {
@@ -155,12 +206,20 @@ function list(value: unknown): unknown[] {
   throw new RefusedRequest("The request does not have the shape of a request to a model");
 }
 
+/** An option that is null is not set. */
+function allowOnly(value: unknown, names: ReadonlySet<string>, where: string): void {
+  for (const [name, option] of Object.entries(fields(value))) {
+    if (option !== null && !names.has(name)) refuse(`the option "${name}" in ${where}`);
+  }
+}
+
 const kindOf = (value: unknown): string => String(fields(value)["type"]);
 
 /** Allows only tools that run in the sandbox. The API's servers run some of the others. */
 function checkTool(tool: unknown): void {
   const { type = null, name } = fields(tool);
   if (type !== null && type !== "custom") refuse(`the tool type ${JSON.stringify(type)}`);
+  allowOnly(tool, TOOL_FIELDS, "a tool");
   if (typeof name !== "string") refuse("a tool without a name");
 }
 
@@ -169,23 +228,18 @@ function checkContent(content: unknown, found: { images: number; hasPdf: boolean
   if (typeof content === "string") return;
   for (const block of list(content)) {
     const type = kindOf(block);
+    const names = BLOCK_FIELDS.get(type);
+    if (!names) refuse(`content of the kind "${type}"`);
+    allowOnly(block, names, `content of the kind "${type}"`);
     const { source, content: inner, tool } = fields(block);
     switch (type) {
-      case "text":
-      case "thinking":
-      case "redacted_thinking":
-      case "tool_use":
-      case "tool_reference":
-      case "tool_removal":
-        break;
       case "tool_result":
-        checkContent(inner ?? [], found);
-        break;
       case "search_result":
-        // `source` is only a label here. The API does not open it.
         checkContent(inner ?? [], found);
         break;
       case "tool_addition":
+      case "tool_removal":
+        allowOnly(tool, new Set(["type", "name", "definition"]), `a "${type}"`);
         if (kindOf(tool) === "tool_definition") checkTool(fields(tool)["definition"]);
         else if (kindOf(tool) !== "tool_reference") refuse("tools from another server");
         break;
@@ -199,8 +253,6 @@ function checkContent(content: unknown, found: { images: number; hasPdf: boolean
         if (kind === "content") checkContent(fields(source)["content"] ?? [], found);
         break;
       }
-      default:
-        refuse(`content of the kind "${type}"`);
     }
   }
 }
@@ -209,6 +261,7 @@ function checkContent(content: unknown, found: { images: number; hasPdf: boolean
 function requireInside(source: unknown, allowed: string[], what: string): string {
   const kind = kindOf(source);
   if (!allowed.includes(kind)) refuse(`the content of this ${what} to be somewhere else`);
+  allowOnly(source, SOURCE_FIELDS, `the source of this ${what}`);
   return kind;
 }
 

@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { checkRequest, CostReader, RefusedRequest } from "../src/model-requests.ts";
 
@@ -110,10 +110,22 @@ it.each<[string, object]>([
   ],
   ["someone else to bill", { billing_policy: { type: "billing_policy", bill_to: "user_profile" } }],
   ["an option nobody knows yet", { new_option: true }],
+  ["one inside a message", { messages: [{ role: "user", content: "hi", new_option: true }] }],
+  ["one inside content", says({ type: "text", text: "hi", source: URL_SOURCE })],
+  ["one inside a tool", { tools: [{ name: "a", input_schema: {}, url: "https://example.com" }] }],
+  ["one inside an image", says({ type: "image", source: { ...PIXEL, url: "https://a.test" } })],
+  [
+    "a remote server's tool, taken away in a message",
+    says({
+      type: "tool_removal",
+      tool: { type: "mcp_tool_reference", name: "a", server_name: "b" },
+    }),
+  ],
   ["a model with no known price", { model: "claude-unknown-9" }],
   ["a model whose name is not text", { model: ["claude-sonnet-5-6"] }],
   ["no limit on the output", { max_tokens: undefined }],
   ["a negative limit", { max_tokens: -1 }],
+  ["a limit above what a model can write", { max_tokens: 128_001 }],
   ["messages that are not a list", { messages: { 0: "hi" } }],
 ])("refuses %s", (_, change) => {
   expect(() => check(change)).toThrow(RefusedRequest);
@@ -125,6 +137,25 @@ it("refuses what is not JSON, or is nested too deeply to look through", () => {
   const inside = `${start.repeat(5e4)}${"]}".repeat(5e4)}`;
   const deep = `{"model":"claude-sonnet-5-6","max_tokens":1,"messages":[{"role":"user","content":[${inside}]}]}`;
   expect(() => checkRequest(Buffer.from(deep))).toThrow(RefusedRequest);
+});
+
+it.each([
+  ["list", "{},"],
+  ["object", '"a":1,'],
+])("refuses a %s with millions of values without reading them all", (kind, value) => {
+  const many = value.repeat(5e6).slice(0, -1);
+  const input = kind === "list" ? `[${many}]` : `{${many}}`;
+  const parsing = vi.spyOn(JSON, "parse");
+  expect(() => checkRequest(Buffer.from(`{"metadata":${input}}`))).toThrow("too many values");
+  expect(parsing).not.toHaveBeenCalled();
+  parsing.mockRestore();
+});
+
+it("does not take text for values", () => {
+  const text = 'a, "b", [c], {d} \\ '.repeat(100_000);
+  expect(JSON.parse(check(says({ type: "text", text })).body)).toMatchObject(
+    says({ type: "text", text }),
+  );
 });
 
 it("sends only what it checked when a name appears twice", () => {

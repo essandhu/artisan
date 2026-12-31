@@ -59,12 +59,15 @@ const recorder =
 
 export const dollars = (microUsd: number): string => `$${(microUsd / 1_000_000).toFixed(2)}`;
 
+/** Also counts requests to a model that never ended, because they may have cost that much. */
+const usedMicroUsd = (run: Money): number => run.spentMicroUsd + run.heldMicroUsd;
+
 /** Says why no more work may start, if so. Without a month, money is not needed. */
 function whyLimited(run: RunBudget, month?: Money): Pause | undefined {
   if (month && moneyLeft(run) < LEAST_ATTEMPT_MICRO_USD) {
     return {
       reason: "run_limit",
-      explanation: `The run has spent ${dollars(run.spentMicroUsd)} of its ${dollars(run.limitMicroUsd)} limit, so nothing more can start. Raise the limit to continue.`,
+      explanation: `The run has spent ${dollars(usedMicroUsd(run))} of its ${dollars(run.limitMicroUsd)} limit, so nothing more can start. Raise the limit to continue.`,
     };
   }
   if (month && moneyLeft(month) < LEAST_ATTEMPT_MICRO_USD) {
@@ -112,7 +115,11 @@ async function pause(
     run.id,
   )({
     type: "run.paused",
-    payload: { reason, explanation: plainText(explanation, 5000), resumeTo },
+    payload: {
+      ...{ reason, explanation: plainText(explanation, 5000), resumeTo },
+      // By now every attempt has ended, so nothing is only reserved.
+      usedMicroUsd: usedMicroUsd(await readRunBudget(tx, run.id)),
+    },
   });
 }
 
@@ -130,7 +137,10 @@ async function settleRequest(tx: Transaction, run: RunView) {
     )({
       type: "run.paused",
       actor,
-      payload: { reason: "requested", explanation: "Paused on request.", resumeTo: status },
+      payload: {
+        ...{ reason: "requested", explanation: "Paused on request.", resumeTo: status },
+        usedMicroUsd: usedMicroUsd(await readRunBudget(tx, run.id)),
+      },
     });
   }
 }

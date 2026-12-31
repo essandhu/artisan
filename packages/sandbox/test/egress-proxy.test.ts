@@ -4,7 +4,7 @@ import http, { type IncomingMessage, type RequestOptions } from "node:http";
 import { connect as connectHttp2, type ClientHttp2Session } from "node:http2";
 import https from "node:https";
 import type { AddressInfo, LookupFunction } from "node:net";
-import { duplexPair, type Duplex } from "node:stream";
+import { duplexPair, Readable, type Duplex } from "node:stream";
 import { text } from "node:stream/consumers";
 import { connect as connectTls } from "node:tls";
 
@@ -88,10 +88,14 @@ afterEach(() => {
 });
 
 /** Lays a wire as a sandbox would have, and returns what opens a connection through it. */
-function sandbox(given = network()) {
+function sandbox(given = network(), by = proxy) {
   const [inside, wire] = duplexPair();
-  proxy.serve(wire, given);
-  const session = connectHttp2("http://harness", { createConnection: () => inside });
+  by.serve(wire, given);
+  const session = connectHttp2("http://harness", {
+    createConnection: () => inside,
+    // As in docker-helper.ts.
+    maxSessionMemory: 64,
+  });
   sessions.push(session);
   return () => asBytes(session.request({ ":method": "POST" }, { endStream: false }));
 }
@@ -418,6 +422,20 @@ it("counts an answer that does not stream", async () => {
   expect((await cost()).microUsd).toBe(20 + 150 + 160 + 100 + 10);
 });
 
+it("counts a whole answer as it is, however slowly the sandbox reads it", async () => {
+  // Enough to fill every buffer on the way, so that the end waits after the connection has closed.
+  const words = event("content_block_delta", { text: "a".repeat(1000) }).repeat(300);
+  answer = (_, response) => {
+    stream(response).end(START + words + DELTA + event("message_stop", {}));
+  };
+  const request = http.request({ createConnection: sandbox(), ...messages });
+  request.end(ASK);
+  const [response] = (await once(request, "response")) as [IncomingMessage];
+  await new Promise((done) => setTimeout(done, 200));
+  expect(await text(response)).toContain("message_stop");
+  expect((await cost()).tokens?.output).toBe(50);
+});
+
 it("counts all the output that an answer could have had if it was cut off", async () => {
   answer = (_, response) => {
     stream(response).write(START);
@@ -507,4 +525,45 @@ it("keeps back headers that could charge someone else, or hide the answer", asyn
 
 it("needs somewhere to keep the cost of a credential", () => {
   expect(() => new EgressProxy({ credentials: { model: anthropicKey(KEY) } })).toThrow("a ledger");
+});
+
+it("says why a request is too large, after reading what the sandbox still sends", async () => {
+  const refused = await send(sandbox(), messages, "a".repeat(33_000_000));
+  expect(refused.status).toBe(400);
+  expect(refused.body).toContain("too large");
+  expect(ledger.requests.size).toBe(0);
+});
+
+it("does not let one sandbox use up the room for the requests of others", async () => {
+  const greedy = sandbox();
+  const open = Array.from({ length: 5 }, () => {
+    const request = http.request({ createConnection: greedy, ...messages });
+    const pieces = Readable.from(Array.from({ length: 31 }, () => "a".repeat(1_000_000)));
+    pieces.pipe(
+      request.on("error", () => undefined),
+      { end: false },
+    );
+    return request;
+  });
+  const answers = open.map(async (request) => {
+    const [response] = (await once(request, "response")) as [IncomingMessage];
+    return response.statusCode;
+  });
+  // Whichever request is one too many is told to try again later.
+  expect(await Promise.race(answers)).toBe(529);
+  expect((await send(sandbox(), messages)).status).toBe(200);
+  for (const request of open) request.destroy();
+  await Promise.allSettled(answers);
+});
+
+it("gives up on a request that never arrives in full", async () => {
+  const impatient = new EgressProxy({
+    credentials: { model: anthropicKey(KEY) },
+    ...{ ledger, arrivalMs: 50 },
+  });
+  const request = http.request({ createConnection: sandbox(network(), impatient), ...messages });
+  request.write("{");
+  const [response] = (await once(request, "response")) as [IncomingMessage];
+  expect(response.statusCode).toBe(408);
+  request.destroy();
 });
