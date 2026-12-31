@@ -281,6 +281,9 @@ export class SecretStream {
     } else if (isCutOff) {
       while (to > this.#returned && /\S/.test(this.#text.charAt(to - 1))) to--;
     }
+    // A quoted value can have spaces, and the start of one can be too short to recognise. With more
+    // text after it, which is not returned, it is found if it could have gone on.
+    if (isCutOff) this.#text += "0".repeat(8);
     const isKeyNew = key >= this.#returned;
     const rest = this.#take(to) + (isKeyNew ? REMOVED : "");
     this.#text = "";

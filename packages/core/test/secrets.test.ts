@@ -448,6 +448,12 @@ describe("removing secrets from text that arrives in pieces", () => {
     // A mark at the end does not show that the word is whole.
     expect(cutOff("The password: Hunter!")).toBe("The password: ");
     expect(cutOff("DB password: Tr.")).toBe("DB password: ");
+    // Nor does a space, between quotes.
+    const quoted = 'Set DB_PASSWORD="Tr0ub4 dor and three" there';
+    for (let end = quoted.indexOf("Tr0"); end <= quoted.indexOf('" '); end++) {
+      expect(cutOff(quoted.slice(0, end))).not.toContain("Tr0");
+    }
+    expect(cutOff('Set the password: "at least 8 ')).toBe('Set the password: "at least 8 ');
     expect(cutOff("One.\n")).toBe("One.\n");
   });
 
