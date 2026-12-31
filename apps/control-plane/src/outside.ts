@@ -129,8 +129,8 @@ const MAX_LOG_BYTES = 100_000;
 const LOG_MARGIN_BYTES = 32_000;
 /** How much of a failed check's output the agent is given. */
 const MAX_SHOWN_BYTES = 20_000;
-/** A sandbox outlives its work by this much, so that the work can still be saved. */
-const SPARE_MINUTES = 10;
+/** A sandbox outlives its work by this much, to load the code before it and save the work after it. */
+const SPARE_MINUTES = 30;
 
 const agentKey = (runId: string, attemptId: string) => `${runId}/${attemptId}`;
 

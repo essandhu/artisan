@@ -818,6 +818,7 @@ describe("a run pauses and says why", () => {
   it.each([
     ["whose events cannot be read", { brokenReads: 5 }],
     ["whose start was never confirmed", { startsUnheard: true }],
+    ["that also cannot be looked up", { brokenReads: 5, brokenFinds: 5 }],
   ])("stops an agent %s, and counts what it spent", async (name, trouble) => {
     const runId = name.replaceAll(" ", "-");
     const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
@@ -833,6 +834,25 @@ describe("a run pauses and says why", () => {
     expect((await readRunBudget(database.pool, runId)).spentMicroUsd).toBe(500_000);
     const [ended] = await runs.find(runId, "attempt.finished");
     expect(ended?.payload).toMatchObject({ outcome: "failed", transcript });
+  });
+
+  it("asks the question of an agent that finished while it could not be reached", async () => {
+    const question = "Which columns?";
+    world.script("unheard-question", {
+      attempts: [agent(usage(1000), { type: "finished", outcome: "needs_input", question })],
+      brokenReads: 5,
+    });
+    await runs.begin("unheard-question");
+    expect(await runs.whyPaused("unheard-question")).toMatchObject({
+      ...{ reason: "question", explanation: question },
+    });
+  });
+
+  it("checks the work of an agent that finished while it could not be reached", async () => {
+    world.script("unheard-end", { attempts: [works()], brokenReads: 5 });
+    await runs.begin("unheard-end");
+    await runs.untilPassed("unheard-end");
+    expect(world.workOf("unheard-end")).toHaveLength(1);
   });
 
   it("pauses even if the call to stop the agent never answers", async () => {

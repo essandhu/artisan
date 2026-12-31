@@ -260,6 +260,28 @@ it("stops an agent that runs out of time, even if it does not stop itself", asyn
   expect(ended?.payload.outcome).toBe("limit_reached");
 });
 
+it("gives an agent all of its time, however long the setup took", async () => {
+  let loads = 0;
+  world.script("slow-setup", {
+    attempts: [agent([300, finished()])],
+    speed: "normal",
+    whileLoading: () => {
+      // The check loads the code too, which is after the clock is set right.
+      if (loads++ === 0) vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 10 * 60_000 });
+      return Promise.resolve();
+    },
+  });
+  try {
+    await runs.begin("slow-setup", { ...DEFAULT_LIMITS, minutes: 5 });
+    await runs.untilPassed("slow-setup");
+  } finally {
+    vi.useRealTimers();
+  }
+  const [ended] = await runs.find("slow-setup", "attempt.finished");
+  expect(ended?.payload.outcome).toBe("completed");
+  expect(ended?.payload.workedMs).toBeLessThan(60_000);
+});
+
 it("stops an agent that spends too much while a message to it never arrives", async () => {
   world.script("hanging-steer", {
     attempts: [agent(usage(1000), [600, usage(70_000)], [3_600_000, finished()])],

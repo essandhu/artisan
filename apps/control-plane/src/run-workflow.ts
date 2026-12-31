@@ -106,7 +106,7 @@ export class RunWorkflow {
       const keep: KeptWork = { attemptId, workedMs };
       kept.push(keep);
       if (!sandbox || branch === null) continue;
-      const ended = await this.#endAgent(runId, attemptId, sandbox, Infinity);
+      const ended = await this.#endAgent(runId, attemptId, sandbox);
       // Without an agent there is no work, and the code may have been only partly loaded.
       if (!ended) continue;
       const saved = await this.#retry("save-code", () =>
@@ -116,6 +116,7 @@ export class RunWorkflow {
       if (!saved.ok) continue;
       if (ended.transcript) keep.transcript = ended.transcript;
       if (saved.value !== null) keep.commit = saved.value;
+      if (ended.end) keep.end = ended.end;
     }
     for (const sandbox of work.sandboxes) await this.#destroy(sandbox);
     for (const { id } of work.attempts) await this.#settleModelUse(runId, id);
@@ -148,20 +149,20 @@ export class RunWorkflow {
   }
 
   /**
-   * Stops an agent that nothing is following, records what it left and returns its transcript.
-   * Returns nothing if no agent was found. `tries` is how often to look for it: recovery never gives
-   * up, because it would then destroy work without knowing that there is any.
+   * Stops an agent that nothing is following, records what it left and returns its transcript, and
+   * how it ended if that was before it was stopped. Returns nothing if there is no agent. It never
+   * gives up looking for one, because the caller would then destroy work, and leave out what it
+   * cost, without knowing that there is any.
    */
   async #endAgent(
     runId: string,
     attemptId: string,
     sandbox: SandboxRef,
-    tries = TRIES,
-  ): Promise<{ transcript?: TranscriptRef } | undefined> {
+  ): Promise<{ transcript?: TranscriptRef; end?: AttemptEnd } | undefined> {
     const found = await this.#retry(
       "find-agent",
       () => this.#outside.findAgent(runId, attemptId, sandbox),
-      { tries },
+      { tries: Infinity },
     );
     const agent = found.ok ? found.value : null;
     if (!agent) {
@@ -180,8 +181,11 @@ export class RunWorkflow {
       return {};
     }
     await this.#transact("record-left", (tx) => recordLeft(tx, runId, attemptId, left.value));
-    const { transcript } = left.value;
-    return { ...(transcript && { transcript }) };
+    const { transcript, finished } = left.value;
+    return {
+      ...(transcript && { transcript }),
+      ...(finished && finished.outcome !== "interrupted" && { end: toAttemptEnd(finished) }),
+    };
   }
 
   /** Records what an agent wrote and spent, as far as it was read before it went out of reach. */
@@ -277,7 +281,8 @@ export class RunWorkflow {
     // An agent that cannot be reached may still be working and spending.
     const giveUp = async (problem: Problem): Promise<AttemptEnd> => {
       const ended = await this.#endAgent(runId, attempt.attemptId, sandbox);
-      return { ...failed(problem), ...ended };
+      const transcript = ended?.transcript;
+      return ended?.end ?? { ...failed(problem), ...(transcript && { transcript }) };
     };
     const started = await this.#retry("start-agent", () =>
       this.#outside.startAgent(runId, attempt, sandbox),
@@ -294,10 +299,16 @@ export class RunWorkflow {
     let stop: { reason: "pause" | "stop" | "limit_reached"; deadline: number } | undefined;
 
     for (;;) {
-      const until = stop?.deadline ?? attempt.endsAt;
+      // Only time in which the agent was followed counts, and not the setup before it.
+      const leftMs = attempt.minutes * 60_000 - worked.ms;
+      const deadline = stop?.deadline;
       const read = await this.#step(
         "read-agent",
-        () => this.#outside.readAgent(runId, attempt.attemptId, agent, seq, known, until),
+        () =>
+          this.#outside.readAgent(
+            ...([runId, attempt.attemptId, agent, seq, known] as const),
+            deadline ?? Date.now() + leftMs,
+          ),
         Infinity,
       );
       worked.ms += read.ms;
@@ -313,7 +324,7 @@ export class RunWorkflow {
       seq = batch.seq;
 
       const progress = await this.#transact("record-progress", (tx) =>
-        recordProgress(tx, runId, attempt, batch.events),
+        recordProgress(tx, runId, attempt, batch.events, worked.ms),
       );
       if (batch.finished) return toAttemptEnd(batch.finished, stop?.reason);
       if (stop && batch.now >= stop.deadline) {
@@ -334,7 +345,7 @@ export class RunWorkflow {
         return { outcome: stop.reason === "limit_reached" ? "limit_reached" : "interrupted" };
       }
 
-      const isOver = progress.overBudget || batch.now >= attempt.endsAt;
+      const isOver = progress.overBudget || worked.ms >= attempt.minutes * 60_000;
       const reason = progress.requested ?? (isOver ? "limit_reached" : undefined);
       known.requested = progress.requested;
       if (reason && !stop) {
@@ -507,7 +518,7 @@ export class RunWorkflow {
 
 function toAttemptEnd(
   finished: NonNullable<AgentBatch["finished"]>,
-  stoppedFor: "pause" | "stop" | "limit_reached" | undefined,
+  stoppedFor?: "pause" | "stop" | "limit_reached",
 ): AttemptEnd {
   const transcript = finished.transcript && { transcript: finished.transcript };
   switch (finished.outcome) {
