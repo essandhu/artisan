@@ -13,5 +13,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [7](0007-workspace-tooling.md) | Run TypeScript source directly, with one set of checks |
 | [8](0008-events-and-run-states.md) | Change a run's state only through events |
 | [9](0009-database-and-event-log.md) | Write state and events with one function, in plain SQL |
+| [10](0010-fakes-and-recordings.md) | Test every sandbox with one suite, and record runs as two streams |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.
