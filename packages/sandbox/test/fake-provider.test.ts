@@ -134,6 +134,20 @@ it("refuses options that its echo does not have", async () => {
   expect(exit.code).toBe(1);
 });
 
+it("holds a program to the same rules for paths as writeFiles", async () => {
+  const save: FakeProgram = (process) => {
+    process.write(process.args[0] ?? "", "new");
+    return 0;
+  };
+  const provider = new FakeSandboxProvider({ programs: { save } });
+  const ref = await provider.create(spec);
+  await provider.writeFiles(ref, [{ path: "dir/a.txt", content: Buffer.from("old") }]);
+  for (const path of ["dir", ".", "new/", "dir/a.txt/b"]) {
+    expect((await run(provider, ref, "save", path)).exit.code, path).toBe(1);
+  }
+  expect((await run(provider, ref, "save", "new/b.txt")).exit.code).toBe(0);
+});
+
 it("shows a program's own error in the output", async () => {
   const broken: FakeProgram = () => {
     throw new Error("a mistake in the test");

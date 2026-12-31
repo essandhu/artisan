@@ -132,6 +132,15 @@ describe.each(providers)("$name sandbox provider", ({ image, connect }) => {
       expect((await run(ref, ["cat", "a.txt"], { cwd: `${folder}/src` })).stdout).toBe("hello");
     });
 
+    it("refuses to write a file where a folder is, or inside another file", async () => {
+      const ref = await create();
+      await write(ref, "dir/a.txt", "hello");
+      for (const path of ["dir", ".", "dir/a.txt/b"]) {
+        await expect(write(ref, path, "new"), path).rejects.toThrow();
+      }
+      expect(await read(ref, "dir/a.txt")).toBe("hello");
+    });
+
     it("reads a file that a command wrote", async () => {
       const ref = await create();
       await write(ref, "a.txt", "hello");

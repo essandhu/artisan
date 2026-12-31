@@ -38,6 +38,16 @@ const toBytes = (data: string | Uint8Array) =>
 const isFolder = (files: Files, path: string) =>
   path === "/" || path === HOME || [...files.keys()].some((file) => file.startsWith(`${path}/`));
 
+/** Creates missing folders, and throws where a real file system would refuse the path. */
+function writeFile(files: Files, from: string, path: string, content: string | Uint8Array) {
+  const target = posix.resolve(from, path);
+  if (path.endsWith("/") || isFolder(files, target)) throw new Error(`${path} is a folder`);
+  for (let parent = posix.dirname(target); parent !== "/"; parent = posix.dirname(parent)) {
+    if (files.has(parent)) throw new Error(`cannot write ${path}, because ${parent} is a file`);
+  }
+  files.set(target, toBytes(content));
+}
+
 /**
  * Keeps sandboxes in memory for tests, and runs nothing real. Commands are small functions: a few
  * standard tools, plus the `programs` a test supplies. Resources and network rules are ignored.
@@ -116,7 +126,7 @@ export class FakeSandboxProvider implements SandboxProvider {
     return this.#call(() => {
       const sandbox = this.#find(ref);
       for (const { path, content } of files) {
-        sandbox.files.set(posix.resolve(HOME, path), toBytes(content));
+        writeFile(sandbox.files, HOME, path, content);
       }
     });
   }
@@ -208,7 +218,7 @@ export class FakeSandboxProvider implements SandboxProvider {
         },
         write: (path, content) => {
           signal.throwIfAborted();
-          sandbox.files.set(posix.resolve(folder, path), toBytes(content));
+          writeFile(sandbox.files, folder, path, content);
         },
         isFolder: (path) => {
           signal.throwIfAborted();
