@@ -6,8 +6,9 @@
 - Commands run as user 1000, without root's powers and with no way to gain them. The image must hold every tool they need, because they cannot install system packages.
 - A small Node program does each call's work inside the container, so an image needs Node 18 or later. It is sent with each call, so it always matches the provider.
 - For each command it leaves a supervisor running as root. That keeps the output, the time limit and the exit code in a folder only root can open. A command cannot change its own result, and the result is still there after the harness restarts.
+- Root runs only a Node that user 1000 could not have replaced, wherever the image's `PATH` leads first. An image without one is refused.
 - Reading and writing files, and previews, use the rights of user 1000, but in a process that still belongs to root. Otherwise a command could answer in its place.
-- Commands may have 8,192 processes and threads, and root 1,024 more, so a command that has used all of its own can still be killed. Linux counts user 1000 across the whole machine, so sandboxes share this number, also with a developer who is user 1000.
+- A sandbox may have 4,096 processes and threads. When fewer than 256 are left, supervisors end its commands with code 137, because nothing that could end them would start any more. Linux can also limit a user's processes, but it counts them across all sandboxes, so one could make another's check fail.
 - A command ends when its program does. Whatever it left running is then killed, as it is after a kill or a timeout. Something that has to keep running, such as an app to preview, needs a command of its own.
 - When memory runs out, the system ends a command before anything else, and spares the sandbox's own processes. In a test without this, it also ended the container's first process once, and the sandbox was lost. Docker needs extra rights on its host to spare them, which rootless Docker and Claude Code's cloud sessions lack. There the sandbox works, but can still be lost in this way.
 - A container's name comes from the idempotency key, so Docker itself refuses a second one.
@@ -19,7 +20,7 @@
 **Why:** Docker can run a command in a container, but it does not keep the output for a reader that comes back. Something inside has to, and code written by an agent must not be able to change what it kept.
 
 **Limits:**
-- Disk space is not limited. Neither is a command's output, which is kept until the sandbox is gone.
+- Disk space is not limited. Neither is a command's output, which is kept until the sandbox is gone. If the disk is full, a command that prints more is killed.
 - A process that leaves its command's session, and whose parent has ended, survives that command. It ends with the sandbox.
 - Each call, and each running command, has a Node process of about 45 MB in the sandbox, most of it shared between them.
 - A key is remembered only while its sandbox exists. A create that arrives after that makes a new sandbox, which ends when its time is up.

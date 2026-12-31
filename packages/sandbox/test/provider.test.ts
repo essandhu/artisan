@@ -274,6 +274,14 @@ describe.each(providers)("$name sandbox provider", (underTest) => {
       }
     });
 
+    it("passes on variables whose names a shell would not accept", async () => {
+      const ref = await create();
+      const env = { "npm_config_@acme:registry": "a b", "MY-VAR": "$HOME", OK: "yes" };
+      for (const [name, value] of Object.entries(env)) {
+        expect((await run(ref, ["printenv", name], { env })).stdout, name).toBe(`${value}\n`);
+      }
+    });
+
     it("runs once for a repeated key", async () => {
       const ref = await create();
       await write(ref, "a.txt", "old");

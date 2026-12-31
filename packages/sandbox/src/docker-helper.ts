@@ -16,6 +16,7 @@ import {
   constants,
   existsSync,
   fstatSync,
+  lchownSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
@@ -25,6 +26,7 @@ import {
   readSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -40,6 +42,8 @@ const DONE = 3;
 const ERROR = 4;
 const USER = 1000;
 const HOME = "/workspace";
+/** With fewer left than this, helpers could soon not start, so commands are ended. */
+const MIN_FREE_PROCESSES = 256;
 /** On a volume, so that a snapshot leaves it out. */
 const STATE = "/artisan";
 
@@ -84,8 +88,26 @@ function frame(kind: number, content: Uint8Array): Buffer {
   return Buffer.concat([header, content]);
 }
 
+/**
+ * Waits for a pipe that is full or empty. Node makes its standard pipes fail instead of wait once
+ * anything touches `process.stdin` or `process.stdout`, which importing `node:process` also does.
+ */
+function whenReady(work: () => number): number {
+  for (;;) {
+    try {
+      return work();
+    } catch (error) {
+      if (systemCode(error) !== "EAGAIN") throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+    }
+  }
+}
+
 function writeAll(file: number, data: Uint8Array) {
-  for (let done = 0; done < data.length;) done += writeSync(file, data, done);
+  for (let done = 0; done < data.length;) {
+    const from = done;
+    done += whenReady(() => writeSync(file, data, from));
+  }
 }
 
 const answer = (kind: number, content: Uint8Array) => {
@@ -98,7 +120,8 @@ const answerJson = (kind: number, value: unknown) => {
 function readInput(length: number): Buffer {
   const data = Buffer.alloc(length);
   for (let done = 0; done < length;) {
-    const read = readSync(0, data, done, length - done, null);
+    const from = done;
+    const read = whenReady(() => readSync(0, data, from, length - from, null));
     if (read === 0) throw new Error("The request was cut off");
     done += read;
   }
@@ -127,10 +150,20 @@ function setUp() {
     renameSync(`${folder}/passwd`, "/etc/passwd");
     rmSync(folder, { recursive: true });
   }
-  for (const folder of [HOME, findUser()?.home ?? HOME]) {
-    mkdirSync(folder, { recursive: true });
-    chownSync(folder, USER, USER);
+  mkdirSync(HOME, { recursive: true });
+  chownSync(HOME, USER, USER);
+  // An existing folder stays as it is, because an image may name any, such as `/`.
+  const { home = HOME } = findUser() ?? {};
+  if (!existsSync(home)) {
+    mkdirSync(home, { recursive: true });
+    lchownSync(home, USER, USER);
   }
+}
+
+/** The user's own home folder, or the one where commands start if it has none it can use. */
+function findHome(): string {
+  const { home = "" } = findUser() ?? {};
+  return home !== "" && existsSync(home) && statSync(home).uid === USER ? home : HOME;
 }
 
 /**
@@ -212,6 +245,8 @@ async function start(id: string) {
   const folder = mkdtempSync(`${STATE}/new-`);
   writeFileSync(`${folder}/command`, JSON.stringify(command));
   writeFileSync(`${folder}/log`, "");
+  // Given up when the disk is full, so that there is room to say how the command ended.
+  writeFileSync(`${folder}/spare`, Buffer.alloc(CHUNK_BYTES, 1));
   let isFirst = true;
   try {
     // Fails if another call with the same key got here first, because that folder is not empty.
@@ -294,6 +329,22 @@ function withHigherScore<T>(work: () => T): T {
   }
 }
 
+/** What the image sets for its programs. The helper's own differ, so that no file can change it. */
+const imageVariables = (): Record<string, string> =>
+  Object.fromEntries(
+    readFileSync("/proc/1/environ", "utf8")
+      .split("\0")
+      .filter((line) => line.includes("="))
+      .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+  );
+
+/** Some shells drop variables whose names they would not accept, so `env` sets those again. */
+function withOddVariables(argv: string[], env: Record<string, string>): string[] {
+  const odd = Object.entries(env).filter(([name]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name));
+  if (odd.length === 0 || argv.length === 0) return argv;
+  return ["env", "--", ...odd.map(([name, value]) => `${name}=${value}`), ...argv];
+}
+
 /** Runs one command to its end, long after the call that started it has returned. */
 async function supervise(id: string) {
   if (!claim(id)) return;
@@ -302,8 +353,16 @@ async function supervise(id: string) {
     readFileSync(`${folder}/command`, "utf8"),
   ) as StoredCommand;
   const log = openSync(`${folder}/log`, "a");
+  let isFull = false;
   const record = (kind: number) => (data: Uint8Array) => {
-    writeAll(log, frame(kind, data));
+    if (isFull) return;
+    try {
+      writeAll(log, frame(kind, data));
+    } catch {
+      // Output with a gap would mislead, so nothing more is kept.
+      isFull = true;
+      void end({ code: null, reason: "killed" });
+    }
   };
 
   let child: ChildProcess | undefined;
@@ -315,9 +374,12 @@ async function supervise(id: string) {
     if (child?.pid !== undefined) await killAll(child.pid);
     // The last output may still be on its way. A process that got away could hold it open.
     await Promise.race([closed, delay(1000)]);
+    rmSync(`${folder}/spare`, { force: true });
     recordExit(id, exit);
     process.exit();
   };
+  // Without this process nothing would keep the command to its time.
+  process.on("uncaughtException", () => void end({ code: null, reason: "killed" }));
   const fail = (error: unknown) => {
     record(STDERR)(Buffer.from(`${String(error)}\n`));
     return end({ code: 126, reason: "exited" });
@@ -330,12 +392,13 @@ async function supervise(id: string) {
   });
   await new Promise<void>((resolve) => server.listen(`${folder}/socket`, resolve));
 
-  const { name = "", home = HOME } = findUser() ?? {};
+  const { name = "" } = findUser() ?? {};
+  const allEnv = { ...imageVariables(), HOME: findHome(), USER: name, LOGNAME: name, ...env };
   try {
     child = withHigherScore(() =>
-      spawn("/bin/sh", ["-c", START, "sh", cwd, ...argv], {
+      spawn("/bin/sh", ["-c", START, "sh", cwd, ...withOddVariables(argv, allEnv)], {
         cwd: "/",
-        env: { ...process.env, HOME: home, USER: name, LOGNAME: name, ...env },
+        env: allEnv,
         uid: USER,
         gid: USER,
         // Starts a session, by which `killAll` finds what the command started.
@@ -358,6 +421,12 @@ async function supervise(id: string) {
     void end({ code: number, reason: "exited" });
   });
   if (child.pid !== undefined) writeOnce(`${folder}/pid`, String(child.pid));
+  // Looks from here, because with no process left, nothing that could end the command would start.
+  setInterval(() => {
+    if (countFreeProcesses() >= MIN_FREE_PROCESSES || isEnding) return;
+    record(STDERR)(Buffer.from("The sandbox ran out of processes, so its commands were ended\n"));
+    void end({ code: 128 + system.signals.SIGKILL, reason: "exited" });
+  }, 250);
   setTimeout(
     () => void end({ code: null, reason: "timed_out" }),
     Math.min(maxSeconds * 1000, MAX_TIMER_MS),
@@ -413,6 +482,22 @@ async function killAll(first: number) {
   }
 }
 
+/** How many more processes and threads the sandbox may have, if the system says. */
+function countFreeProcesses(): number {
+  // The second is where older systems keep it.
+  for (const folder of ["/sys/fs/cgroup", "/sys/fs/cgroup/pids"]) {
+    try {
+      const [most, now] = ["max", "current"].map((name) =>
+        Number(readFileSync(`${folder}/pids.${name}`, "utf8")),
+      );
+      if (most !== undefined && now !== undefined && most > 0) return most - now;
+    } catch {
+      // Not kept here.
+    }
+  }
+  return Infinity;
+}
+
 /** Connects to a command's supervisor. The promise settles once the supervisor is gone. */
 function watchSupervisor(id: string): { connection: Socket; gone: Promise<void> } {
   const connection = connect(`${folderOf(id)}/socket`);
@@ -431,6 +516,7 @@ async function endOrphan(id: string) {
   const folder = folderOf(id);
   if (existsSync(`${folder}/exit`)) return;
   if (existsSync(`${folder}/pid`)) await killAll(Number(readFileSync(`${folder}/pid`, "utf8")));
+  rmSync(`${folder}/spare`, { force: true });
   recordExit(id, { code: null, reason: "killed" });
 }
 

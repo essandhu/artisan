@@ -71,8 +71,22 @@ async function waitForOutput(ref: ExecRef) {
 }
 const containerName = (key: string) =>
   `artisan-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
-const exists = async (name: string) =>
-  (await docker("ps", "--all", "--quiet", "--filter", `name=${name}`)) !== "";
+/** Takes an id or a name. */
+const exists = (container: string) =>
+  docker("container", "inspect", container).then(
+    () => true,
+    () => false,
+  );
+/** Makes an image from the test image, by running a script in it as root. */
+async function buildImage(script: string, ...changes: string[]) {
+  const container = `artisan-test-${randomUUID()}`;
+  const id = `artisan-snapshot:${randomUUID()}`;
+  await docker("run", `--name=${container}`, "--entrypoint=sh", TEST_IMAGE, "-c", script);
+  await docker("commit", ...changes.map((change) => `--change=${change}`), container, id);
+  await docker("rm", container);
+  snapshots.push({ kind: "snapshot", id });
+  return { kind: "image" as const, name: id };
+}
 /** The command lines of everything running in a sandbox. */
 const processes = (ref: SandboxRef) => docker("top", ref.id, "-eo", "pid,args");
 
@@ -270,20 +284,28 @@ it("kills everything that a command started, even in a session of its own", asyn
   expect(await processes(ref)).not.toContain("sleep 1234");
 });
 
-it("can still kill a command that has used up every process it may have", async () => {
-  const ref = await create({ resources: { cpus: 2, memoryGb: 4 } });
-  const fill = `$| = 1;
+it("ends a command that uses up the sandbox's processes, and disturbs no other sandbox", async () => {
+  const [ref, other] = await Promise.all([
+    create({ resources: { cpus: 2, memoryGb: 2 } }),
+    create({ resources: { cpus: 1, memoryGb: 1 } }),
+  ]);
+  const fill = `sleep 1;
     for (;;) {
       my $child = fork;
-      if (!defined $child) { print "full\n" unless $full++; select undef, undef, undef, 0.01 }
+      if (!defined $child) { select undef, undef, undef, 0.01 }
       elsif (!$child) { sleep 1000 while 1 }
     }`;
-  const command = await exec(ref, "perl", "-e", fill);
-  await waitForOutput(command);
-  await provider.kill(command);
-  expect((await follow(command)).exit.reason).toBe("killed");
+  const filling = run(ref, "perl", "-e", fill);
+  // Starts programs all the while, which fails if the two share a limit.
+  const script = "for i in $(seq 300); do sleep 0.01 || exit 9; done; echo fine";
+  const beside = run(other, "sh", "-c", script);
+
+  const { output, exit } = await filling;
+  expect(output).toContain("ran out of processes");
+  expect(exit).toEqual({ kind: "exit", code: 137, reason: "exited" });
   expect(await processes(ref)).not.toContain("perl");
   expect((await run(ref, "echo", "still here")).output).toBe("still here\n");
+  expect((await beside).output).toBe("fine\n");
 });
 
 it("ends a command with its program, and does not wait for what that left running", async () => {
@@ -341,6 +363,52 @@ it("leaves nothing running for a reader that goes while there is a lot left to r
   await vi.waitFor(async () => {
     expect(await processes(ref)).not.toContain(`follow ${command.id}`);
   }, 10_000);
+});
+
+it("ends a command whose output fills the disk, and still says how it ended", async () => {
+  const wanted = spec();
+  await docker(
+    ...["create", "--init", `--name=${containerName(wanted.idempotencyKey)}`],
+    ...[`--label=artisan.expires=${String(Date.now() + 60_000)}`],
+    ...["--mount=type=tmpfs,destination=/artisan,tmpfs-size=2m"],
+    ...["--entrypoint=sleep", TEST_IMAGE, "60"],
+  );
+  const ref = await provider.create(wanted);
+  created.push(ref);
+  const command = await exec(ref, "sh", "-c", "yes; sleep 1234");
+  await vi.waitFor(async () => {
+    expect(await processes(ref)).not.toMatch(/yes|sleep 1234/);
+  }, 10_000);
+  const { output, exit } = await follow(command);
+  expect(output.startsWith("y\ny\n")).toBe(true);
+  expect(exit).toEqual({ kind: "exit", code: null, reason: "killed" });
+});
+
+it("never runs a program that a command left as root, even in a sandbox made from a snapshot", async () => {
+  const folder = "/home/node/.local/bin";
+  const path = await docker("run", "--rm", "--entrypoint=printenv", TEST_IMAGE, "PATH");
+  const source = await buildImage(
+    `mkdir -p ${folder} && chown -R node /home/node`,
+    `ENV PATH ${folder}:${path}`,
+  );
+  const ref = await create({ source });
+  const script = `#!/bin/sh\nid -u >>/tmp/ran\nexec /usr/local/bin/node "$@"\n`;
+  await provider.writeFiles(ref, [{ path: `${folder}/node`, content: Buffer.from(script) }]);
+  await run(ref, "chmod", "755", `${folder}/node`);
+  const snapshot = await provider.snapshot(ref);
+  snapshots.push(snapshot);
+  for (const sandbox of [ref, await create({ source: snapshot })]) {
+    expect((await run(sandbox, "echo", "hello")).output).toBe("hello\n");
+    const ran = provider.readFile(sandbox, "/tmp/ran", 100);
+    await expect(ran).rejects.toMatchObject({ code: "file_not_found" });
+  }
+});
+
+it("does not give away a folder that an image names as the user's home", async () => {
+  const source = await buildImage("sed -i 's#^node:.*#app:x:1000:1000::/:/bin/sh#' /etc/passwd");
+  const ref = await create({ source });
+  expect((await run(ref, "stat", "-c", "%u", "/")).output).toBe("0\n");
+  expect((await run(ref, "printenv", "HOME")).output).toBe("/workspace\n");
 });
 
 it("fails at once for a command that never ran", async () => {

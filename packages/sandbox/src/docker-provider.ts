@@ -26,18 +26,12 @@ const STDOUT = 1;
 const STDERR = 2;
 const DONE = 3;
 const ERROR = 4;
+const USER = 1000;
 const HOME = "/workspace";
 const STATE = "/artisan";
 
 /** How often a create tries again after it finds an old sandbox with the same key. */
 const MAX_STARTS = 3;
-/**
- * How many processes and threads commands may have, and how many more root may. This leaves room to
- * kill a command that has used all of its own. Linux counts the first for user 1000 across the whole
- * machine, which may include the developer, so it is generous.
- */
-const COMMAND_PROCESSES = 8192;
-const SPARE_PROCESSES = 1024;
 const MAX_PREVIEW_MS = 60 * 60_000;
 /** On every sandbox, and on the snapshots made from one. */
 const LABEL = "artisan.sandbox";
@@ -53,6 +47,35 @@ const PROXY_VARIABLES = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "
  * supervisor. The right lets a supervisor give its command a higher score, which that cannot undo.
  */
 const SPARE = ["--oom-score-adj=-1000", "--cap-add=SYS_RESOURCE"];
+
+/** Variables an image might set that make Node, or any program, load a file a command can change. */
+const LOADING_VARIABLES = ["NODE_OPTIONS", "LD_PRELOAD", "LD_LIBRARY_PATH"];
+const NO_NODE = 3;
+/**
+ * Prints where Node is. It passes over one that user 1000 could replace, by the file or by any
+ * folder above it, because root is about to run it.
+ */
+const FIND_NODE = `folders=$PATH
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+set -f
+IFS=:
+is_safe() {
+  place=$1
+  while :; do
+    set -- $(stat -c %u:%g:%a "$place") || return 1
+    [ $# = 3 ] && [ "$1" != ${String(USER)} ] && [ $((0$3 & 2)) = 0 ] || return 1
+    [ "$2" != ${String(USER)} ] || [ $((0$3 & 16)) = 0 ] || return 1
+    [ "$place" != / ] || return 0
+    place=$(dirname "$place")
+  done
+}
+for folder in $folders; do
+  case $folder in /*) ;; *) continue ;; esac
+  [ -x "$folder/node" ] || continue
+  node=$(readlink -f "$folder/node")
+  if is_safe "$node"; then echo "$node"; exit; fi
+done
+exit ${String(NO_NODE)}`;
 
 let helper: string | undefined;
 /** The program that does each call's work inside the sandbox. */
@@ -87,6 +110,8 @@ interface Preview {
 export class DockerSandboxProvider implements SandboxProvider {
   /** When each sandbox's time is up, by its id. This never changes. */
   readonly #expiries = new Map<string, number>();
+  /** Where Node is in each sandbox, by its id. */
+  readonly #nodes = new Map<string, string>();
   readonly #previews = new Set<Preview>();
   /** Whether this Docker lets a container's own processes be spared when memory runs out. */
   #sparesProcesses: Promise<boolean | undefined> | undefined;
@@ -179,7 +204,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     const found = await runDocker("container", "inspect", "--format", format, ref.id);
     if (found.stdout !== "true") throw await this.#explain(ref, found.stderr);
 
-    const args = helperArgs(ref, ["relay", String(port)]);
+    const args = helperArgs(ref, await this.#findNode(ref), ["relay", String(port)]);
     const connections = new Set<() => void>();
     const server = createServer((socket) => {
       const { child, ended } = startDocker(args);
@@ -229,6 +254,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     if (!isContainerId(ref.id)) return;
     const removed = await runDocker("rm", "--force", "--volumes", ref.id);
     this.#expiries.delete(ref.id);
+    this.#nodes.delete(ref.id);
     if (removed.code === 0 || isMissing(removed)) return;
     // Docker may already be removing it, because its time was up or another call asked.
     for (let tries = 0; tries < 50; tries++) {
@@ -299,8 +325,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       memory,
       // The same as the memory, which leaves no swap.
       "memory-swap": memory,
-      "pids-limit": String(COMMAND_PROCESSES + SPARE_PROCESSES),
-      ulimit: `nproc=${String(COMMAND_PROCESSES)}`,
+      "pids-limit": "4096",
       network: "none",
       "cap-drop": "ALL",
       "security-opt": "no-new-privileges",
@@ -385,12 +410,36 @@ export class DockerSandboxProvider implements SandboxProvider {
     return new Uint8Array(Buffer.concat(parts));
   }
 
-  /** Runs the helper in a sandbox, and returns its frames up to the one that says it is done. */
-  async *#call(ref: SandboxRef, call: Call): AsyncGenerator<Frame> {
+  /** Also fails if the sandbox's time is up, so every call to a sandbox begins with this. */
+  async #findNode(ref: SandboxRef): Promise<string> {
     for (;;) {
       // Each time, because a sandbox that stays paused cannot end itself.
       await this.#requireAlive(ref);
-      const { child, ended } = startDocker(helperArgs(ref, call.action));
+      const known = this.#nodes.get(ref.id);
+      if (known !== undefined) return known;
+      const { code, stdout, stderr } = await runDocker(
+        ...execArgs(ref),
+        ...["/bin/sh", "-c", FIND_NODE],
+      );
+      if (code === 0 && stdout.startsWith("/")) {
+        this.#nodes.set(ref.id, stdout);
+        return stdout;
+      }
+      if (code === NO_NODE) {
+        throw new Error(
+          `The sandbox's image must have Node, where user ${String(USER)} cannot change it`,
+        );
+      }
+      if (!isPaused(stderr)) throw await this.#explain(ref, stderr);
+      await delay(100);
+    }
+  }
+
+  /** Runs the helper in a sandbox, and returns its frames up to the one that says it is done. */
+  async *#call(ref: SandboxRef, call: Call): AsyncGenerator<Frame> {
+    for (;;) {
+      const node = await this.#findNode(ref);
+      const { child, ended } = startDocker(helperArgs(ref, node, call.action));
       try {
         if (call.request !== undefined) {
           const request = Buffer.from(JSON.stringify(call.request));
@@ -410,11 +459,9 @@ export class DockerSandboxProvider implements SandboxProvider {
           yield frame;
           if (frame.kind === DONE) return;
         }
-        const { code, stderr } = await ended;
-        // What Docker returns when there is no such program. The helper never does.
-        if (code === 127) throw new Error("The sandbox's image must have Node");
+        const { stderr } = await ended;
         // Docker refuses to start anything while it takes a snapshot, so nothing has happened yet.
-        if (!/is paused/i.test(stderr)) throw await this.#explain(ref, stderr);
+        if (!isPaused(stderr)) throw await this.#explain(ref, stderr);
         await delay(100);
       } finally {
         // Closes the helper's input too, which tells it that nobody is reading.
@@ -432,8 +479,15 @@ const isHelperCode = (code: string | null): code is (typeof HELPER_CODES)[number
 const isContainerId = (id: string) => /^[0-9a-f]{64}$/.test(id);
 const isMissing = ({ code, stderr }: Finished) => code !== 0 && /no such container/i.test(stderr);
 
+const isPaused = (stderr: string) => /is paused/i.test(stderr);
+
 /** As root, because a command could change the answers of a process of its own user. */
-const helperArgs = (ref: SandboxRef, action: string[]) => [
-  ...["exec", "--interactive", "--user=0:0", "--workdir=/", ref.id],
-  ...["node", "--input-type=module", "--eval", readHelper(), ...action],
+const execArgs = (ref: SandboxRef) => [
+  ...["exec", "--interactive", "--user=0:0", "--workdir=/"],
+  ...LOADING_VARIABLES.map((name) => `--env=${name}=`),
+  ref.id,
+];
+const helperArgs = (ref: SandboxRef, node: string, action: string[]) => [
+  ...execArgs(ref),
+  ...[node, "--input-type=module", "--eval", readHelper(), ...action],
 ];
