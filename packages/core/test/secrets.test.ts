@@ -94,6 +94,16 @@ describe("removing secrets", () => {
     `machine github.com login erick password ${value}`,
     `Set-Cookie: session=${value}; Path=/`,
     `Cookie: theme=dark-blue-1; session=${value}`,
+    `Cookie: lang=en; session=${value}; theme=dark`,
+    `COOKIE: session=${value}`,
+    `{"cookie":"lang=en; session=${value}"}`,
+    `Authorization: ${value}`,
+    `Authorization: ApiKey ${value}`,
+    `{"authorization": "${value}"}`,
+    `Proxy-Authorization: AWS4-HMAC-SHA256 Credential=${value}, SignedHeaders=host`,
+    `PASSWORD1=${value}`,
+    `TOKEN2=${value} API_KEY2=${value}`,
+    `password12_old: ${value}`,
   ])("removes the secret from: %s", (text) => {
     expect(removeSecrets(text)).not.toContain(MARK);
   });
@@ -114,14 +124,29 @@ describe("removing secrets", () => {
     "resolution: {integrity: sha512-a1B2c3D4e5F6g7H8a1B2c3D4==}",
     "git@github.com:acme/app.git, https://user@host/x, ssh://git:22@host and @scope/pkg:1@x",
     '"tokenizer": "cl100k_base", max_tokens: 100000',
+    "Add a login and password form to the settings page",
+    "After login the password must be changed",
+    "docker run -u node:node app pnpm check",
+    "docker compose run --user node:node app && docker exec -u postgres:postgres db psql",
     "docker run -u 1000:1000 app, and git push -u origin feature-1",
+    "Authorization: required for all 12 endpoints, see config.authorization2",
+    "cookie: name=value pairs, and cookie = parse(header2)",
     "This site uses cookies: 12 of them. Cookie: see page 12345678",
   ])("leaves this alone: %s", (text) => {
     expect(removeSecrets(text)).toBe(text);
   });
 
+  it.each(["password=@@", "mysql --password @@", "curl -u admin:@@ x", "<password>@@</password>"])(
+    "removes a password of digits from: %s",
+    (around) => {
+      expect(removeSecrets(around.replace("@@", "12345678"))).not.toContain("12345678");
+    },
+  );
+
   // Not wanted, but known. Decision 12 lists these, so change it with them.
   it.each([
+    ["kept", "passwordValue=hunter2secret9"],
+    ["kept", `Cookie: a="b"; session=a1b2c3d4e5f6`],
     ["kept", "The password is hunter2secret9"],
     ["kept", "PASSWORD=onlyletters"],
     ["kept", "password=short1"],
@@ -151,6 +176,8 @@ describe("removing secrets", () => {
         tokens: { input: 123456789 },
         env2: [{ name: "API_TOKEN", value }],
         headers: [["Authorization", `Bearer ${value}`]],
+        Cookie: `lang=en; session=${value}`,
+        authorization: value,
       }),
     ).toEqual({
       env: { API_TOKEN: "[removed]", NODE_ENV: value },
@@ -163,6 +190,8 @@ describe("removing secrets", () => {
       tokens: { input: 123456789 },
       env2: [{ name: "API_TOKEN", value: "[removed]" }],
       headers: [["Authorization", "[removed]"]],
+      Cookie: "[removed]",
+      authorization: "[removed]",
     });
   });
 
@@ -188,6 +217,17 @@ describe("removing secrets", () => {
         "password_",
         "TOKEN=a",
         "bearer ",
+        'password="',
+        "--token ",
+        "<token>",
+        "-u a:",
+        "login a password ",
+        "cookie: ",
+        "cookie: a=",
+        "=aaaaaaa;",
+        "Authorization: a ",
+        "\x1b[0m",
+        "token: \x1b[0m",
         "Authorization: ",
         "ghp_",
         "-----BEGIN ",

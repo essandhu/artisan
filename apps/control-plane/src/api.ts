@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { commandSchemas, type Commands } from "@artisan/core";
@@ -235,13 +235,26 @@ export async function startApi(options: ApiOptions): Promise<Api> {
     res.end();
   }
 
+  /** Connections that have not asked for anything. Browsers open some ahead of time. */
+  const unused = new Set<Socket>();
   const server = createServer((req, res) => {
+    unused.delete(req.socket);
+    res.once("finish", () => {
+      // Closing drops only the connections that are idle at that moment. This one becomes idle later.
+      setImmediate(() => {
+        if (closing.signal.aborted) server.closeIdleConnections();
+      });
+    });
     answer(req, res).catch((error: unknown) => {
       const { status, code, message } = toHttpError(error);
       // Whatever is left of a request that was refused half way is not read.
       if (!req.complete) res.setHeader("connection", "close");
       sendJson(res, status, { error: { code, message } });
     });
+  });
+  server.on("connection", (socket) => {
+    unused.add(socket);
+    socket.once("close", () => unused.delete(socket));
   });
   server.listen(options.port, "127.0.0.1");
   await once(server, "listening");
@@ -252,6 +265,7 @@ export async function startApi(options: ApiOptions): Promise<Api> {
     eventsUrl: `http://localhost:${port}`,
     async close() {
       closing.abort();
+      for (const socket of unused) socket.destroy();
       // A client that stopped reading, or never finishes its request, would hold this up for ever.
       const timer = setTimeout(() => {
         server.closeAllConnections();

@@ -248,6 +248,19 @@ describe("closing", () => {
     );
   });
 
+  it("does not wait at all for open pages and unused connections", async () => {
+    const runId = randomUUID();
+    await runs.draft(runId);
+    const other = await startApi({ plane, userId: "erick", port: 0, pollMs: 10 });
+    const unused = connect(Number(new URL(other.url).port), "127.0.0.1");
+    unused.on("error", () => undefined);
+    const page = await fetch(`${other.eventsUrl}/runs/${runId}/events`);
+    const begunAt = performance.now();
+    await other.close();
+    expect(performance.now() - begunAt).toBeLessThan(1000);
+    await page.text();
+  });
+
   it("lets a command under way finish first", async () => {
     let finish: (() => void) | undefined;
     const slow: ControlPlane = {
@@ -265,9 +278,11 @@ describe("closing", () => {
     });
     await vi.waitUntil(() => finish);
     const closed = other.close();
+    const finishedAt = performance.now();
     finish?.();
     expect((await answer).status).toBe(204);
     await closed;
+    expect(performance.now() - finishedAt).toBeLessThan(1000);
   });
 });
 

@@ -19,8 +19,8 @@
 
 - Found: common key formats, private keys, signed tokens, passwords in a URL, cookies, authorization headers, and values with a name such as `API_TOKEN`, `password` or `client_secret`. A name also counts in JSON, XML, command options, `.netrc` and coloured output.
 - A named value is left alone when it has no digit, is shorter than eight characters, starts with `$`, `<` or `{{`, or reads as code, such as `readToken(…)` or `process.env.TOKEN`. So `PASSWORD=onlyletters` is stored.
-- Also stored: a password in a sentence, after `==` or `-p`, or after a quote inside its own quotes, a name and value on separate lines, and anything encoded, such as in base64.
-- Removed by mistake: an ordinary word of eight or more characters with a digit right after such a name, such as `token: Token2Type`. Losing a word costs less than keeping a secret for good.
+- Also stored: a password in a sentence, after `==` or `-p`, or after a quote inside its own quotes, a value whose name goes on in other ways, such as `passwordValue`, a cookie after one in quotes, a name and value on separate lines, and anything encoded, such as in base64.
+- Removed by mistake: an ordinary word of eight or more characters with a digit right after such a name, such as `token: Token2Type`, and an example password in a URL. Losing a word costs less than keeping a secret for good.
 - Nothing writes the `repo` table yet. Whatever does must refuse a secret in a repo's settings.
 
 **Rejected:**

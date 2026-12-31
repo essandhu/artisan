@@ -32,8 +32,8 @@ const PASSWORD_NAME = anyCase("(?:password|passwd|passphrase|pwd|[_-]pass)");
 const KEY_NAME = anyCase(
   "(?:(?:api|access|account|auth|encryption|private|secret|signing)[ _-]?key|credentials?|secret|token)",
 );
-/** As in `SECRET_KEY_BASE`, but not words that make it a name for something else. */
-const MORE_NAME = `(?:_(?!${anyCase("(?:name|id|count|type|url|path|file|field|limit)")})[A-Za-z0-9]{1,20}){0,2}`;
+/** As in `TOKEN2` or `SECRET_KEY_BASE`, but not words that make it a name for something else. */
+const MORE_NAME = String.raw`\d{0,3}(?:_(?!${anyCase("(?:name|id|count|type|url|path|file|field|limit)")})[A-Za-z0-9]{1,20}){0,2}`;
 /** `readToken(…)`, `tokens[i]`, `process.env.TOKEN` and `./token.ts` only refer to a value. */
 const NOT_CODE = String.raw`(?![A-Za-z_][\w.]{0,100}(?:\(|\[\w+\])|(?:process|import|config|env|options|props|req|secrets|this)\.|\.{1,2}/)`;
 /** The start of a value has a digit, which most ordinary words after a name do not. */
@@ -45,6 +45,8 @@ const QUOTED_VALUE = String.raw`${LOOKS_SECRET}(?=${VALUE_CHAR}{4})[^"'\`\\\x1b\
 const NOT_A_FOLDER = String.raw`(?!/)`;
 /** Counts of tokens are common, and are not secrets. */
 const NOT_A_NUMBER = String.raw`(?![\d.,]{1,40}(?:[^\w.,]|$))`;
+/** As in `docker run -u 1000:1000`. */
+const NOT_A_GROUP = String.raw`(?!\d{1,6}(?:\W|$))`;
 /** As in `host:3000,` and `ssh://git:22@host`. A tag such as `image:22@sha256:…` is no secret either. */
 const NOT_A_PORT = String.raw`(?!\d{1,5}[,;)@])`;
 
@@ -78,7 +80,9 @@ const PATTERNS = [
   // Any service: signed tokens, passwords in a URL, and values that a name or header gives away.
   String.raw`${START}eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]*`,
   String.raw`(?<=://[^${SPACE}/@:"'<>]{0,200}:)${NOT_A_PLACEHOLDER}${NOT_A_PORT}[^${SPACE}/"'<>]{1,500}(?=@(?!sha\d{3}:))`,
-  String.raw`(?<=(?:[Aa]uthorization|AUTHORIZATION)${IS}${QUOTE}?(?:[Bb]asic|[Bb]earer|[Tt]oken)[${SPACE}]{1,3}${COLOR})${NOT_A_PLACEHOLDER}(?=${VALUE_CHAR}{0,200}[A-Z\d=])${VALUE_CHAR}{8,}`,
+  String.raw`(?<=${anyCase("authorization")}${IS}${QUOTE}?(?:[Bb]asic|[Bb]earer|[Tt]oken)[${SPACE}]{1,3}${COLOR})${NOT_A_PLACEHOLDER}(?=${VALUE_CHAR}{0,200}[A-Z\d=])${VALUE_CHAR}{8,}`,
+  // With any other word before it, or none.
+  String.raw`(?<=${anyCase("authorization")}${IS}${QUOTE}?(?:[\w-]{1,40}[${SPACE}]{1,3})?${COLOR})${NAMED_VALUE}`,
   String.raw`(?<=[Bb]earer[${SPACE}]{1,3}${COLOR})(?=[\w.~+/-]{0,200}\d)[\w.~+/=-]{20,}`,
   `(?<=[Xx]-[Aa][Pp][Ii]-[Kk]ey${IS}${QUOTE}?)${NOT_A_PLACEHOLDER}${VALUE_CHAR}{16,}`,
   `(?<=${PASSWORD_NAME}${MORE_NAME}${IS}${QUOTE})${QUOTED_VALUE}`,
@@ -86,11 +90,13 @@ const PATTERNS = [
   `(?<=${KEY_NAME}${MORE_NAME}${IS}${QUOTE})${NOT_A_NUMBER}${QUOTED_VALUE}`,
   `(?<=${KEY_NAME}${MORE_NAME}${IS})${NOT_A_NUMBER}${NAMED_VALUE}`,
   // The same in XML, in a command's options, in `.netrc` and in cookies.
-  `(?<=<(?:${PASSWORD_NAME}|${KEY_NAME})>)${NOT_A_NUMBER}${NAMED_VALUE}`,
-  `(?<=--[A-Za-z-]{0,30}(?:${PASSWORD_NAME}|${KEY_NAME})[${SPACE}]{1,3}${QUOTE}?)${NOT_A_NUMBER}${NAMED_VALUE}`,
-  `(?<=[${SPACE}](?:-u|--user)[${SPACE}=]{1,3}${QUOTE}?[^${SPACE}"':/]{1,100}:)${NOT_A_NUMBER}${NOT_A_PLACEHOLDER}${VALUE_CHAR}{4,}`,
-  `(?<=login[${SPACE}]{1,3}${VALUE_CHAR}{1,100}[${SPACE}]{1,3}password[${SPACE}]{1,3})${VALUE_CHAR}{4,}`,
-  String.raw`(?<=[Cc]ookie:[${SPACE}]{0,3})(?=[\w.-]{1,60}=${VALUE_CHAR}{8})[^"'\`\\\x1b\r\n]{8,}`,
+  `(?<=<${PASSWORD_NAME}>)${NAMED_VALUE}`,
+  `(?<=<${KEY_NAME}>)${NOT_A_NUMBER}${NAMED_VALUE}`,
+  `(?<=--[A-Za-z-]{0,30}${PASSWORD_NAME}[${SPACE}]{1,3}${QUOTE}?)${NAMED_VALUE}`,
+  `(?<=--[A-Za-z-]{0,30}${KEY_NAME}[${SPACE}]{1,3}${QUOTE}?)${NOT_A_NUMBER}${NAMED_VALUE}`,
+  `(?<=[${SPACE}](?:-u|--user)[${SPACE}=]{1,3}${QUOTE}?[^${SPACE}"':/]{1,100}:)${NOT_A_GROUP}${LOOKS_SECRET}${VALUE_CHAR}{4,}`,
+  `(?<=login[${SPACE}]{1,3}${VALUE_CHAR}{1,100}[${SPACE}]{1,3}password[${SPACE}]{1,3})${LOOKS_SECRET}${VALUE_CHAR}{4,}`,
+  String.raw`(?<=${anyCase("cookie")}${IS}${QUOTE}?)(?=[\w.-]{1,60}=)(?=[^"'\`\\\x1b\r\n]{0,2000}=${VALUE_CHAR}{8})[^"'\`\\\x1b\r\n]{8,}`,
 ];
 const SECRET = new RegExp(PATTERNS.join("|"), "g");
 
