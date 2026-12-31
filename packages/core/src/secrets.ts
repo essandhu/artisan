@@ -200,15 +200,16 @@ export function holdSecrets(secrets: string[]): void {
 /** Matches the text itself when it is part of a pattern. */
 const escaped = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
 
-/** The secret itself, and how it looks in a URL, in JSON and in base64. */
+/** The secret itself, and how it looks in a URL, in form data, in JSON and in base64. */
 function formsOf(secret: string): string[] {
-  const inUrl = encodeURIComponent(secret);
-  const forms = [
-    secret,
-    inUrl,
-    inUrl.replace(/%../g, (code) => code.toLowerCase()),
-    JSON.stringify(secret).slice(1, -1),
-  ];
+  const inForm = new URLSearchParams([["", secret]]).toString().slice(1);
+  const forms = [secret, JSON.stringify(secret).slice(1, -1)];
+  for (const encoded of [encodeURIComponent(secret), inForm]) {
+    forms.push(
+      encoded,
+      encoded.replace(/%../g, (code) => code.toLowerCase()),
+    );
+  }
   // Three bytes become four characters, so it looks different after one or two other bytes. The
   // characters that it shares with its neighbours are left out.
   for (const before of [0, 1, 2]) {

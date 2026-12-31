@@ -294,3 +294,15 @@ it("refuses a name if any of its addresses is not public", async () => {
   await expect(look(false, "127.0.0.1")).rejects.toThrow("not public");
   await expect(look(true, "8.8.8.8", "10.0.0.1")).rejects.toThrow("not public");
 });
+
+it("passes on that a name cannot be looked up", async () => {
+  // A real name server's failure, which comes with no address at all.
+  const failed = new Error("no such host");
+  const lookup = onlyPublic((_host, _options, callback) => {
+    (callback as (error: Error) => void)(failed);
+  });
+  const told = new Promise((resolve) => {
+    lookup("example.com", { all: true }, resolve);
+  });
+  expect(await told).toBe(failed);
+});

@@ -514,7 +514,8 @@ export class DockerSandboxProvider implements SandboxProvider {
           if (isLost || (!isReady && Date.now() > startBy)) close(error);
           wait = 1000;
         }
-        await delay(wait, undefined, { ref: false, signal }).catch(() => undefined);
+        // Like the proxy itself, this keeps the harness running only while a call waits for it.
+        await delay(wait, undefined, { ref: !isReady, signal }).catch(() => undefined);
       }
     };
     void keep();
@@ -533,16 +534,19 @@ export class DockerSandboxProvider implements SandboxProvider {
       helperArgs(ref, node, ["serve-proxy", String(PROXY_PORT)]),
     );
     const wire = Duplex.from({ readable: child.stdout, writable: child.stdin });
-    const stop = this.#proxy.serve(wire, network, () => {
-      // An open sandbox must not keep the harness running once no call is waiting for it.
-      child.unref();
-      for (const pipe of [child.stdin, child.stdout, child.stderr]) (pipe as Socket).unref();
-      onReady();
-    });
+    // It breaks when the helper ends, and `ended` tells why.
+    wire.on("error", () => undefined);
+    let stop = () => {};
     const end = () => child.kill("SIGKILL");
     signal.addEventListener("abort", end);
     if (signal.aborted) end();
     try {
+      stop = this.#proxy.serve(wire, network, () => {
+        // An open sandbox must not keep the harness running once no call is waiting for it.
+        child.unref();
+        for (const pipe of [child.stdin, child.stdout, child.stderr]) (pipe as Socket).unref();
+        onReady();
+      });
       const { code, stderr } = await ended;
       if (code === PORT_IN_USE) return true;
       if (code !== 0 && !isPaused(stderr)) throw await this.#explain(ref, stderr);
@@ -550,6 +554,8 @@ export class DockerSandboxProvider implements SandboxProvider {
     } finally {
       signal.removeEventListener("abort", end);
       stop();
+      // Otherwise a helper that nothing serves would keep the port, and look like another harness.
+      end();
     }
   }
 

@@ -537,6 +537,15 @@ describe("removing the exact secrets that the harness holds", () => {
     });
   });
 
+  it("removes it as it stands in form data, where more characters are encoded", () => {
+    const unusual = "not!real'(key)*with~all+of/them";
+    holdSecrets([unusual]);
+    const form = new URLSearchParams({ key: unusual, next: "1" }).toString();
+    const lower = form.replace(/%../g, (code) => code.toLowerCase());
+    expect(removeSecrets(form)).toBe("key=[removed]&next=1");
+    expect(removeSecrets(lower)).toBe("key=[removed]&next=1");
+  });
+
   it("removes it as it stands in a URL or in base64, wherever it starts there", () => {
     const lower = encodeURIComponent(key).replace(/%../g, (code) => code.toLowerCase());
     expect(removeSecrets(`/?q=${encodeURIComponent(key)}&r=${lower}&s`)).toBe(

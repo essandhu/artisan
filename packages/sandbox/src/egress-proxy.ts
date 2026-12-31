@@ -25,6 +25,7 @@ import { holdSecrets, type SandboxSpec } from "@artisan/core";
 /** Where the proxy listens inside a sandbox. Keep this the same as in docker-helper.ts. */
 export const PROXY_PORT = 3128;
 const MAX_CONNECTIONS = 256;
+const NO_LIMIT = 2 ** 31;
 /** What a sandbox is given in place of a key, for programs that refuse to start without one. */
 const PLACEHOLDER = "added-by-the-egress-proxy";
 
@@ -146,8 +147,13 @@ export class EgressProxy {
     const listener = createServer((socket) => {
       stopListening();
       ends.push(socket);
-      const settings = { maxConcurrentStreams: MAX_CONNECTIONS };
-      const session = performServerHandshake(socket, { settings, maxSessionMemory: 64 });
+      const session = performServerHandshake(socket, {
+        settings: { maxConcurrentStreams: MAX_CONNECTIONS },
+        maxSessionMemory: 64,
+        // A connection broken off in the sandbox resets its stream. By default, a thousand of those
+        // in a short time would end all the others too. The limit protects servers from strangers.
+        ...{ streamResetBurst: NO_LIMIT, streamResetRate: NO_LIMIT },
+      });
       // Whoever laid the wire notices that it broke.
       session.on("error", stop).on("close", stop);
       session.on("stream", (stream, headers) => {
@@ -305,8 +311,13 @@ export const onlyPublic =
   (lookup: LookupFunction): LookupFunction =>
   (host, options, callback) => {
     lookup(host, options, (error, address, family) => {
+      // Then there is no address, whatever its type says.
+      if (error) {
+        callback(error, address, family);
+        return;
+      }
       const all = typeof address === "string" ? [address] : address.map((one) => one.address);
-      if (error || all.every(isPublic)) callback(error, address, family);
+      if (all.every(isPublic)) callback(error, address, family);
       else callback(new Error(`${host} leads to an address that is not public`), "");
     });
   };

@@ -31,7 +31,7 @@ const NETWORK = {
 let outside: Server;
 const keys: unknown[] = [];
 let cert: string;
-let connect: () => DockerSandboxProvider;
+let makeProxy: () => EgressProxy;
 let provider: DockerSandboxProvider;
 const created: SandboxRef[] = [];
 const snapshots: SnapshotRef[] = [];
@@ -51,14 +51,12 @@ beforeAll(async () => {
     if (all) callback(null, [{ address: "127.0.0.1", family: 4 }]);
     else callback(null, "127.0.0.1", 4);
   };
-  connect = () =>
-    new DockerSandboxProvider(
-      new EgressProxy({
-        credentials: { model: anthropicKey(KEY) },
-        outside: { lookup, port, ca: cert },
-      }),
-    );
-  provider = connect();
+  makeProxy = () =>
+    new EgressProxy({
+      credentials: { model: anthropicKey(KEY) },
+      outside: { lookup, port, ca: cert },
+    });
+  provider = new DockerSandboxProvider(makeProxy());
 });
 afterEach(async () => {
   keys.length = 0;
@@ -215,10 +213,42 @@ it("does not let connections that are not read hold up the others", async () => 
   expect(await node(ref, code)).toBe("200 reached /v1/messages");
 });
 
+it("keeps a connection open while others are broken off by the thousand", async () => {
+  const ref = await create();
+  await giveCertificate(ref);
+  const code = `
+    const kept = await secured("${LISTED}");
+    for (let i = 0; i < 80; i++) {
+      await Promise.all(Array.from({ length: 100 }, () => new Promise((resolve, reject) => {
+        const socket = net.connect(3128, "127.0.0.1", () => socket.resetAndDestroy());
+        socket.on("close", resolve).on("error", reject);
+      })));
+    }
+    kept.write("GET /kept HTTP/1.1\\r\\nHost: ${LISTED}\\r\\nConnection: close\\r\\n\\r\\n");
+    let all = "";
+    for await (const part of kept) all += part;
+    return all.split("\\r\\n\\r\\n")[1] + ", " + await (async () => { ${ASK_MODEL} })();`;
+  expect(await node(ref, code)).toBe("reached /kept, 200 reached /v1/messages");
+});
+
+it("serves a sandbox after the proxy failed to start at first", async () => {
+  const proxy = makeProxy();
+  vi.spyOn(proxy, "serve").mockImplementationOnce(() => {
+    throw new Error("no space left on device");
+  });
+  const other = new DockerSandboxProvider(proxy);
+  const ref = await other.create(spec());
+  created.push(ref);
+  expect(await node(ref, ASK_MODEL, other)).toBe("200 reached /v1/messages");
+});
+
 const HARNESS = fileURLToPath(new URL("./harness.ts", import.meta.url));
 
-it("waits until a sandbox is ready, and then does not keep the harness running", async () => {
-  const args = [HARNESS, JSON.stringify(spec()), "no-wait"];
+it.each([
+  ["at once", []],
+  ["after the proxy failed to start at first", ["fail-first"]],
+])("waits for a sandbox, ready %s, but does not keep the harness running", async (_, more) => {
+  const args = [HARNESS, JSON.stringify(spec()), "no-wait", ...more];
   const harness = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "inherit"] });
   const [printed, ended] = await Promise.all([text(harness.stdout), once(harness, "exit")]);
   created.push(JSON.parse(printed) as SandboxRef);
