@@ -61,6 +61,29 @@ it("refuses shell syntax it does not know, instead of running it wrongly", async
   }
 });
 
+it("refuses a whole script that names an unknown program, such as a shell built-in", async () => {
+  const calls: string[] = [];
+  const pnpm: FakeProgram = (process) => {
+    calls.push(process.args.join(" "));
+    return 0;
+  };
+  const provider = new FakeSandboxProvider({ programs: { pnpm } });
+  const ref = await provider.create(spec);
+  for (const first of ["set -e", "cd app", "exit 3", "export A=1", "CI=1 pnpm lint", ". env.sh"]) {
+    const { output, exit } = await run(provider, ref, "sh", "-c", `pnpm lint; ${first}; pnpm test`);
+    expect(output, first).toContain("fake shell");
+    expect(exit.code, first).toBe(1);
+  }
+  expect(calls).toEqual([]);
+});
+
+it("refuses options that its echo does not have", async () => {
+  const provider = new FakeSandboxProvider();
+  const { output, exit } = await run(provider, await provider.create(spec), "echo", "-n", "a");
+  expect(output).toContain("fake echo");
+  expect(exit.code).toBe(1);
+});
+
 it("shows a program's own error in the output", async () => {
   const broken: FakeProgram = () => {
     throw new Error("a mistake in the test");

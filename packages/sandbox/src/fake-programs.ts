@@ -16,6 +16,7 @@ export interface FakeProcess {
   /** Returns nothing when the file does not exist. */
   read(path: string): Uint8Array | undefined;
   write(path: string, content: string | Uint8Array): void;
+  hasProgram(name: string): boolean;
   /** Runs another program in this process, and returns its exit code. */
   run(argv: string[]): Promise<number>;
 }
@@ -48,6 +49,7 @@ export const standardPrograms: Record<string, FakeProgram> = {
   },
 
   echo(process) {
+    if (/^-[neE]+$/.test(process.args[0] ?? "")) throw new Error("the fake echo has no options");
     process.stdout(`${process.args.join(" ")}\n`);
     return 0;
   },
@@ -64,17 +66,24 @@ export const standardPrograms: Record<string, FakeProgram> = {
     return 0;
   },
 
-  /** Runs plain commands separated by semicolons. Anything else is refused. */
+  /**
+   * Runs plain commands separated by semicolons. Anything else is refused before any of it runs,
+   * including built-ins such as `cd` and `set`, so that a script cannot pass only here.
+   */
   async sh(process) {
     const [flag, script = ""] = process.args;
     if (flag !== "-c" || !/^[\w ./:=@;-]+$/.test(script)) {
       throw new Error("the fake shell only runs `sh -c` with plain commands separated by `;`");
     }
-    let code = 0;
-    for (const command of script.split(";")) {
-      const argv = command.split(" ").filter((word) => word !== "");
-      if (argv.length > 0) code = await process.run(argv);
+    const commands = script
+      .split(";")
+      .map((command) => command.split(" ").filter((word) => word !== ""))
+      .filter((argv) => argv.length > 0);
+    for (const [name = ""] of commands) {
+      if (!process.hasProgram(name)) throw new Error(`the fake shell has no program \`${name}\``);
     }
+    let code = 0;
+    for (const argv of commands) code = await process.run(argv);
     return code;
   },
 

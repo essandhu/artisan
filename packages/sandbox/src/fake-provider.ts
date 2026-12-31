@@ -205,6 +205,7 @@ export class FakeSandboxProvider implements SandboxProvider {
           signal.throwIfAborted();
           sandbox.files.set(posix.resolve(folder, path), toBytes(content));
         },
+        hasProgram: (other) => this.#programs.has(other),
         run,
       });
     };
