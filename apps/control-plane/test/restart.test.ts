@@ -9,6 +9,7 @@ import { afterEach, expect, it } from "vitest";
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
 import { serveWorld } from "./remote.ts";
 import { useRuns } from "./runs.ts";
+import { SETUP } from "./setup.ts";
 import { agent, endless, finished, usage, World } from "./world.ts";
 
 const database = useDatabase();
@@ -160,3 +161,37 @@ it("pauses a run that began with other code, after ending its work", async () =>
   await new Promise((resolve) => setTimeout(resolve, 3000));
   expect(await runs.types("updated")).toEqual(before);
 }, 60_000);
+
+it.each([
+  ["agent", 1, "attempt-1"],
+  ["check", 2, "check-1"],
+])(
+  "destroys the %s's sandbox when the server died while creating it",
+  async (name, death, work) => {
+    const world = new World();
+    const runId = `orphan-${name}`;
+    world.script(runId, { attempts: [agent(finished())] });
+    await draft(runId);
+    let created = 0;
+    const dying = start(world, {
+      approve: runId,
+      beforeReply: (call) => {
+        if (call === "create" && ++created === death) dying.kill("SIGKILL");
+      },
+    });
+    await once(dying, "exit");
+
+    start(world, { version: "v2" });
+    expect(await runs.whyPaused(runId)).toMatchObject({ reason: "internal_error" });
+    // The same key still finds the sandbox that the first server asked for.
+    const sandbox = await world.sandboxes.create({
+      ...SETUP.sandbox,
+      idempotencyKey: `${runId}/${work}/sandbox`,
+      maxMinutes: 1,
+    });
+    await expect(world.sandboxes.snapshot(sandbox)).rejects.toThrow("gone");
+    // It counts towards the run's limit like any other.
+    expect(await runs.find(runId, "sandbox.created")).toHaveLength(death);
+  },
+  60_000,
+);

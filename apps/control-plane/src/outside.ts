@@ -134,7 +134,7 @@ export class Outside {
       idempotencyKey: `${runId}/${attempt.attemptId}`,
       role: "implementer",
       model: this.#options.model,
-      instructions: await this.#instructions(runId),
+      instructions: await this.#instructions(runId, attempt.messages),
       // Task 12 gives briefs a fixed shape. Until then the whole brief is in the instructions.
       acceptanceCriteria: [],
       references: [],
@@ -145,7 +145,17 @@ export class Outside {
     return this.#options.runner.start(work, sandbox);
   }
 
-  async #instructions(runId: string): Promise<string> {
+  async #instructions(runId: string, messageIds: string[]): Promise<string> {
+    const messages = await Promise.all(
+      messageIds.map((id) => readMessage(this.#database, runId, id)),
+    );
+    return [
+      await this.#task(runId),
+      ...messages.flatMap((text) => (text === undefined ? [] : [`Message from a person: ${text}`])),
+    ].join("\n\n");
+  }
+
+  async #task(runId: string): Promise<string> {
     const brief = JSON.stringify(await readApprovedBrief(this.#database, runId), null, 2);
     const { commit } = await readWork(this.#database, runId);
     if (commit?.check?.result !== "failed") return `Do what this brief asks.\n\n${brief}`;
@@ -182,6 +192,7 @@ export class Outside {
   ): Promise<AgentBatch> {
     const stream = this.#agentStream(agent, afterSeq);
     try {
+      if (stream.failure) throw stream.failure.error;
       const batch = await this.#gather(runId, stream, known, until);
       if (batch.finished) this.#closeAgent(agent);
       return batch;
@@ -205,14 +216,18 @@ export class Outside {
     let firstAt: number | undefined;
     for (;;) {
       const wait = firstAt === undefined ? pollMs : GATHER_MS;
-      const item = await stream.reader.next(Math.min(wait, until - Date.now()));
+      let event: AgentEvent | undefined;
+      try {
+        event = await stream.next(Math.min(wait, until - Date.now()));
+      } catch (error) {
+        // What came before may include money spent, so it is recorded first. The next read fails.
+        if (events.length === 0) throw error;
+        stream.failure = { error };
+        return end();
+      }
       const now = Date.now();
 
-      if (item) {
-        if (item.done) throw new Error("The agent's events ended before it finished");
-        const event = agentEventSchema.parse(item.value);
-        if (event.seq !== stream.seq + 1) throw new Error("The agent's events are out of order");
-        stream.seq = event.seq;
+      if (event) {
         firstAt ??= now;
         if (event.type === "finished") return end(event);
         const seen = stream.see(event, now);
@@ -299,11 +314,24 @@ export class Outside {
 class AgentStream {
   readonly reader: Reader<AgentEvent>;
   seq: number;
+  /** Why nothing more can be read, once everything before it has been. */
+  failure: { error: unknown } | undefined;
   readonly #startedAt = new Map<string, number>();
 
   constructor(events: AsyncIterable<AgentEvent>, seq: number) {
     this.reader = new Reader(events);
     this.seq = seq;
+  }
+
+  /** Returns nothing if `ms` pass first. */
+  async next(ms: number): Promise<AgentEvent | undefined> {
+    const item = await this.reader.next(ms);
+    if (!item) return undefined;
+    if (item.done) throw new Error("The agent's events ended before it finished");
+    const event = agentEventSchema.parse(item.value);
+    if (event.seq !== this.seq + 1) throw new Error("The agent's events are out of order");
+    this.seq = event.seq;
+    return event;
   }
 
   /** Leaves out the agent's text, which is not a run event. */

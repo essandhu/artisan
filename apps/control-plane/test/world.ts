@@ -53,6 +53,8 @@ interface Script {
   changes?: boolean[];
   /** Limits its agents obey in place of the ones they are given, as a misbehaving one might. */
   obeys?: AgentWork["limits"];
+  /** Whether messages to its agents vanish, as if the agent never confirmed them. */
+  losesMessages?: boolean;
   /** Reported by each agent in place of its recording, exactly as written here. */
   reports?: AgentEvent[];
 }
@@ -64,6 +66,7 @@ interface Script {
 export class World implements AgentRunner {
   readonly #scripts = new Map<string, Script>();
   readonly #runners = new Map<string, FakeAgentRunner>();
+  readonly #deaf = new Set<string>();
   readonly #reports = new Map<string, AgentEvent[]>();
   readonly #runnerOf = new Map<string, FakeAgentRunner>();
   /** Every distinct piece of work that an agent was started with. */
@@ -119,6 +122,7 @@ export class World implements AgentRunner {
     const runner = this.#runners.get(runId);
     if (!runner) throw new Error(`There is no script for ${work.idempotencyKey}`);
     const ref = await runner.start({ ...work, limits: script?.obeys ?? work.limits });
+    if (script?.losesMessages) this.#deaf.add(ref.id);
     if (script?.reports) this.#reports.set(ref.id, script.reports);
     this.started.set(work.idempotencyKey, { work, sandbox });
     this.#runnerOf.set(ref.id, runner);
@@ -132,7 +136,7 @@ export class World implements AgentRunner {
   }
 
   steer(ref: AgentRef, message: SteerMessage): Promise<void> {
-    return this.#find(ref).steer(ref, message);
+    return this.#deaf.has(ref.id) ? Promise.resolve() : this.#find(ref).steer(ref, message);
   }
 
   stop(ref: AgentRef, reason: StopReason): Promise<void> {

@@ -127,6 +127,8 @@ export interface StartedAttempt {
   commit?: string;
   microUsd: number;
   minutes: number;
+  /** Messages that no agent has received. They go into this one's instructions. */
+  messages: string[];
   /** When it must have ended, in milliseconds since 1970. */
   endsAt: number;
 }
@@ -152,8 +154,7 @@ export async function startBuild(
   const record = recorder(tx, runId);
 
   const work = await readWork(tx, runId);
-  const isFinished =
-    work.attempt?.outcome === "completed" && work.commit !== null && work.commit.check === null;
+  const isFinished = work.attempt?.outcome === "completed" && !work.attempt.isChecked;
   // A message that arrived too late for the last agent goes to a new one before the checks.
   if (isFinished && work.commit && work.waitingMessages.length === 0) {
     await record({ type: "run.checks_started", payload: { commit: work.commit.hash } });
@@ -186,6 +187,7 @@ export async function startBuild(
       ...(work.commit && { commit: work.commit.hash }),
       microUsd,
       minutes,
+      messages: work.waitingMessages,
       endsAt: Date.parse(started.at) + minutes * 60_000,
     },
   };
@@ -196,18 +198,34 @@ export async function recordSandbox(
   tx: Transaction,
   runId: string,
   sandbox: { provider: string; id: string },
-  use: { purpose: "agent" | "checks"; taskId?: string; attemptId?: string },
+  { purpose, workId, taskId }: SandboxUse,
 ): Promise<{ requested: boolean }> {
-  const { purpose, ...where } = use;
   await recorder(
     tx,
     runId,
   )({
     type: "sandbox.created",
-    ...where,
+    ...(taskId !== undefined && { taskId }),
+    ...(purpose === "agent" && { attemptId: workId }),
     payload: { sandboxId: sandbox.id, provider: sandbox.provider, purpose },
   });
   return { requested: (await lockRun(tx, runId)).requested !== null };
+}
+
+/** Records that an agent was started with these messages in its instructions. */
+export async function recordMessagesGiven(
+  tx: Transaction,
+  runId: string,
+  { attemptId, taskId, messages }: StartedAttempt,
+): Promise<void> {
+  await lockRun(tx, runId);
+  const waiting = await readWaitingMessages(tx, runId);
+  for (const messageId of messages.filter((id) => waiting.includes(id))) {
+    await recorder(
+      tx,
+      runId,
+    )({ type: "steer.delivered", taskId, attemptId, payload: { messageId } });
+  }
 }
 
 export interface AgentProgress {
@@ -363,9 +381,10 @@ async function whyPauseAfter(
 ): Promise<Pause | undefined> {
   switch (end.outcome) {
     case "completed": {
-      // Work saved by an earlier attempt may still be waiting for its first check.
+      // Earlier work goes to the check even if this agent changed nothing. It may not have been
+      // checked yet, or may have failed for a reason that needs no change.
       const { commit, waitingMessages } = await readWork(tx, runId);
-      if ((commit && !commit.check) || waitingMessages.length > 0) return undefined;
+      if (commit || waitingMessages.length > 0) return undefined;
       return {
         reason: "no_progress",
         explanation:
@@ -507,15 +526,52 @@ async function mustClose(tx: Transaction, run: RunView, stretch: number, isUnexp
   return run.status === "running" || commit?.check?.result !== "passed";
 }
 
+/** What a sandbox is for. Each attempt or check has exactly one, so this gives it its key. */
+export interface SandboxUse {
+  purpose: "agent" | "checks";
+  /** The attempt or check that it is for. */
+  workId: string;
+  taskId?: string;
+}
+
 export async function readSandboxesToClose(
   tx: Transaction,
   runId: string,
   stretch: number,
   isUnexpected: boolean,
-): Promise<SandboxRef[]> {
+): Promise<{ sandboxes: SandboxRef[]; unrecorded: SandboxUse[] }> {
   const run = await lockRun(tx, runId);
-  if (!(await mustClose(tx, run, stretch, isUnexpected))) return [];
-  return (await readUnfinishedWork(tx, runId)).sandboxes;
+  if (!(await mustClose(tx, run, stretch, isUnexpected))) return { sandboxes: [], unrecorded: [] };
+  const { attempts, checks, sandboxes } = await readUnfinishedWork(tx, runId);
+  return {
+    sandboxes,
+    unrecorded: [
+      ...attempts
+        .filter(({ hasSandbox }) => !hasSandbox)
+        .map(({ id, taskId }) => ({
+          purpose: "agent" as const,
+          workId: id,
+          ...(taskId !== null && { taskId }),
+        })),
+      ...checks
+        .filter(({ hasSandbox }) => !hasSandbox)
+        .map(({ id }) => ({ purpose: "checks" as const, workId: id })),
+    ],
+  };
+}
+
+/** Records a sandbox that was found, and destroyed, only after the server had died creating it. */
+export async function recordFoundSandbox(
+  tx: Transaction,
+  runId: string,
+  sandbox: SandboxRef,
+  use: SandboxUse,
+): Promise<void> {
+  await recordSandbox(tx, runId, sandbox, use);
+  await recorder(
+    tx,
+    runId,
+  )({ type: "sandbox.ended", payload: { sandboxId: sandbox.id, reason: "finished" } });
 }
 
 /**

@@ -8,6 +8,8 @@ import {
   finishBuild,
   finishCheck,
   readSandboxesToClose,
+  recordFoundSandbox,
+  recordMessagesGiven,
   recordProgress,
   recordSandbox,
   startBuild,
@@ -15,6 +17,7 @@ import {
   type AttemptEnd,
   type CheckEnd,
   type EndedSandbox,
+  type SandboxUse,
   type StartedAttempt,
 } from "./records.ts";
 import type { Transact } from "./transact.ts";
@@ -66,10 +69,20 @@ export class RunWorkflow {
 
   /** Ends whatever the log says is unfinished, then pauses or stops the run. */
   async close(runId: string, stretch: number, unexpected?: string): Promise<void> {
-    const sandboxes = await this.#transact("find-unfinished", (tx) =>
+    const { sandboxes, unrecorded } = await this.#transact("find-unfinished", (tx) =>
       readSandboxesToClose(tx, runId, stretch, unexpected !== undefined),
     );
     for (const sandbox of sandboxes) await this.#destroy(sandbox);
+    // The server may have died while creating these. Asking again with the same key finds one that
+    // exists. If the provider cannot say, its own time limit ends it, and no agent ever ran in it.
+    for (const use of unrecorded) {
+      const found = await this.#createSandbox(runId, use, 1);
+      if (!found.ok) continue;
+      await this.#destroy(found.value);
+      await this.#transact("record-found-sandbox", (tx) =>
+        recordFoundSandbox(tx, runId, found.value, use),
+      );
+    }
     await this.#transact("close", (tx) => closeUnfinishedWork(tx, runId, stretch, unexpected));
   }
 
@@ -80,18 +93,14 @@ export class RunWorkflow {
     if (next.next !== "attempt") return next.next;
     const { attempt } = next;
 
-    const created = await this.#step("create-sandbox", () =>
-      this.#outside.createSandbox(`${runId}/${attempt.attemptId}/sandbox`, attempt.minutes),
-    );
+    const { attemptId: workId, taskId } = attempt;
+    const use = { purpose: "agent", workId, taskId } as const;
+    const created = await this.#createSandbox(runId, use, attempt.minutes);
     if (!created.ok) return this.#finishBuild(runId, attempt, failed(created.problem));
     const sandbox = created.value;
 
     const { requested } = await this.#transact("record-sandbox", (tx) =>
-      recordSandbox(tx, runId, sandbox, {
-        purpose: "agent",
-        taskId: attempt.taskId,
-        attemptId: attempt.attemptId,
-      }),
+      recordSandbox(tx, runId, sandbox, use),
     );
     const end = requested
       ? ({ outcome: "interrupted" } as const)
@@ -149,6 +158,9 @@ export class RunWorkflow {
     );
     if (!started.ok) return failed(started.problem);
     const agent = started.value;
+    if (attempt.messages.length > 0) {
+      await this.#transact("record-messages", (tx) => recordMessagesGiven(tx, runId, attempt));
+    }
 
     const known: AlreadyKnown = { requested: null, messages: [] };
     let seq = 0;
@@ -210,13 +222,12 @@ export class RunWorkflow {
     };
 
     // Always a new sandbox, so that nothing the agent did to its own can affect the result.
-    const created = await this.#step("create-check-sandbox", () =>
-      this.#outside.createSandbox(`${runId}/${check.checkId}/sandbox`, check.maxSeconds / 60),
-    );
+    const use = { purpose: "checks", workId: check.checkId } as const;
+    const created = await this.#createSandbox(runId, use, check.maxSeconds / 60);
     if (!created.ok) return finish(couldNotRun(created.problem));
     const sandbox = created.value;
     const { requested } = await this.#transact("record-sandbox", (tx) =>
-      recordSandbox(tx, runId, sandbox, { purpose: "checks" }),
+      recordSandbox(tx, runId, sandbox, use),
     );
 
     const run = async (): Promise<CheckEnd> => {
@@ -248,6 +259,13 @@ export class RunWorkflow {
     const lost = "pause" in end && end.pause.reason === "sandbox_lost";
     await this.#destroy(sandbox);
     return finish(end, { id: sandbox.id, reason: lost ? "lost" : "finished" });
+  }
+
+  /** Tries more than once, because a call that failed may still have made the sandbox. */
+  #createSandbox(runId: string, { workId }: SandboxUse, minutes: number) {
+    return this.#retry("create-sandbox", () =>
+      this.#outside.createSandbox(`${runId}/${workId}/sandbox`, minutes),
+    );
   }
 
   /**

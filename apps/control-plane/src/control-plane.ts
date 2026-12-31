@@ -8,6 +8,7 @@ import {
   readActiveRuns,
   readMessage,
   readMonthBudget,
+  readWaitingMessages,
   recordRunEvent,
   setMonthLimit,
   runExists,
@@ -69,7 +70,10 @@ export interface ControlPlane {
   pauseRun(key: string, request: { runId: string; userId: string }): Promise<void>;
   /** The same, unless nothing is under way. Then the run stops at once. */
   stopRun(key: string, request: { runId: string; userId: string }): Promise<void>;
-  /** Goes back to where the run paused, unless `to` says otherwise. */
+  /**
+   * Goes back to where the run paused, unless `to` says otherwise. A paused check goes back to the
+   * agent if a message is waiting.
+   */
   resumeRun(
     key: string,
     request: { runId: string; userId: string; to?: ActiveStatus },
@@ -120,8 +124,9 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
 
   /** Waits for the workflow that is ending the work, then checks that it did. */
   const settle = DBOS.registerWorkflow(
-    async (runId: string, stretch: number) => {
-      if (stretch > 0) {
+    async (runId: string, stretch: number, hasWorker: boolean) => {
+      // DBOS would wait for ever for a workflow that was never started.
+      if (hasWorker) {
         await DBOS.retrieveWorkflow(workerId({ id: runId, stretch }))
           .getResult()
           .catch(() => undefined);
@@ -180,16 +185,17 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
     event: "run.pause_requested" | "run.stop_requested",
     userId: string,
   ) => {
-    const stretch = await transact(event, async (tx) => {
+    const settling = await transact(event, async (tx) => {
       const { status, stretch } = await lockRun(tx, runId);
       const isActive = status === "drafting" || status === "running" || status === "checking";
       const stopsNow = event === "run.stop_requested" && !isActive;
       const type = stopsNow ? "run.stopped" : event;
       const actor = user(userId);
       await recordRunEvent(tx, { type, version: 1, runId, actor, payload: {} });
-      return stopsNow ? null : stretch;
+      // Approving or resuming into any other state starts a worker, if perhaps a moment later.
+      return stopsNow ? null : { stretch, hasWorker: status !== "drafting" };
     });
-    if (stretch !== null) await DBOS.startWorkflow(settle)(runId, stretch);
+    if (settling) await DBOS.startWorkflow(settle)(runId, settling.stretch, settling.hasWorker);
   };
   const pause = DBOS.registerWorkflow(
     ({ runId, userId }: Of<"pauseRun">) => request(runId, "run.pause_requested", userId),
@@ -203,7 +209,11 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
   const resume = DBOS.registerWorkflow(
     async ({ runId, userId, to }: Of<"resumeRun">) => {
       const resumed = await transact("resume", async (tx) => {
-        const target = to ?? (await lockRun(tx, runId)).resumeTo ?? "running";
+        const { resumeTo } = await lockRun(tx, runId);
+        // A check would not show a message to anyone, so an agent gets it first.
+        const hasMessage = (await readWaitingMessages(tx, runId)).length > 0;
+        const usual = resumeTo === "checking" && hasMessage ? "running" : resumeTo;
+        const target = to ?? usual ?? "running";
         const { seq } = await recordRunEvent(tx, {
           type: "run.resumed",
           version: 1,

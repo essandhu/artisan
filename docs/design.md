@@ -273,7 +273,8 @@ stateDiagram-v2
 - **Resuming:** a run returns to the state it paused in. A run paused while checking can also go back to running, so the agent can fix a failure or act on a message.
 - **Failed checks:** the run goes back to running with the failure attached. When a check has failed three times since a person last stepped in, the run pauses instead.
 - **Agents that will not stop:** after 30 seconds the harness destroys the sandbox. If it cannot confirm that the sandbox is gone, it keeps trying, and the run goes on showing the request.
-- **Late messages:** a message that arrives after the agent has finished goes to a new agent before the checks.
+- **Late messages:** a message that arrives after the agent has finished goes to a new agent before the checks, as part of its instructions.
+- **Agents that change nothing:** work saved earlier is checked again, because a check can fail for a reason that needs no change. With no work at all, the run pauses.
 
 Stopped and Pull request open are final in stage 1. Later, review comments on the pull request can start a follow-up task in the same run.
 

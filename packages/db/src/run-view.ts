@@ -70,7 +70,8 @@ export async function readActiveRuns(database: Queryable): Promise<RunView[]> {
 export interface AttemptView {
   id: string;
   outcome: AttemptOutcome | null;
-  question: string | null;
+  /** Whether a check has passed or failed since it began. */
+  isChecked: boolean;
 }
 
 /** Everything the next piece of work depends on, apart from the budget. */
@@ -95,7 +96,10 @@ export async function readWork(database: Queryable, runId: string): Promise<Work
   if (!task) throw new Error(`Run ${runId} has no task`);
 
   const attempts = await database.query<AttemptView>(
-    `select id, outcome, question from attempt
+    `select id, outcome, exists (
+       select 1 from check_result where run_id = $1 and result in ('passed', 'failed')
+         and started_at > attempt.started_at) as "isChecked"
+     from attempt
      where run_id = $1 and task_id is not null order by started_at desc limit 1`,
     [runId],
   );
@@ -241,8 +245,8 @@ export async function readActionStart(
 
 /** Work that has started and not ended, according to the log. */
 export interface UnfinishedWork {
-  attempts: { id: string; taskId: string | null }[];
-  checks: { id: string; startedAt: Date }[];
+  attempts: { id: string; taskId: string | null; hasSandbox: boolean }[];
+  checks: { id: string; startedAt: Date; hasSandbox: boolean }[];
   sandboxes: SandboxRef[];
 }
 
@@ -250,12 +254,18 @@ export async function readUnfinishedWork(
   database: Queryable,
   runId: string,
 ): Promise<UnfinishedWork> {
-  const attempts = await database.query<{ id: string; taskId: string | null }>(
-    `select id, task_id as "taskId" from attempt where run_id = $1 and finished_at is null`,
+  const attempts = await database.query<UnfinishedWork["attempts"][number]>(
+    `select id, task_id as "taskId", exists (
+       select 1 from event where run_id = $1 and type = 'sandbox.created'
+         and attempt_id = attempt.id) as "hasSandbox"
+     from attempt where run_id = $1 and finished_at is null`,
     [runId],
   );
-  const checks = await database.query<{ id: string; startedAt: Date }>(
-    `select id, started_at as "startedAt" from check_result
+  const checks = await database.query<UnfinishedWork["checks"][number]>(
+    `select id, started_at as "startedAt", exists (
+       select 1 from event where run_id = $1 and type = 'sandbox.created'
+         and payload->>'purpose' = 'checks' and at >= check_result.started_at) as "hasSandbox"
+     from check_result
      where run_id = $1 and finished_at is null`,
     [runId],
   );

@@ -1,5 +1,5 @@
 import { DEFAULT_LIMITS, startControlPlane, type ControlPlane } from "@artisan/control-plane";
-import { readArtifact } from "@artisan/db";
+import { readArtifact, readRunBudget } from "@artisan/db";
 import { recordings } from "@artisan/runner";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -95,6 +95,34 @@ describe("a run", () => {
     expect(new Set(checked).size).toBe(2);
     const log = await readArtifact(database.pool, "fails-once", "check-1-log");
     expect(new TextDecoder().decode(log)).toBe("1 test failed: totals\n");
+  });
+
+  it("checks the same work again when the agent finds nothing to change", async () => {
+    let checks = 0;
+    world.script("flaky", {
+      attempts: [works(), works()],
+      changes: [true, false],
+      check: () => (++checks === 1 ? 1 : 0),
+    });
+    await runs.begin("flaky");
+    await runs.untilPassed("flaky");
+    const checked = (await runs.find("flaky", "check.started")).map((e) => e.payload.commit);
+    expect(checked).toHaveLength(2);
+    expect(new Set(checked).size).toBe(1);
+  });
+
+  it("is finished again after an agent only answered a message about passed work", async () => {
+    world.script("answers", { attempts: [works(), works()], changes: [true, false] });
+    await runs.begin("answers");
+    await runs.untilPassed("answers");
+    await runs.pause("answers");
+    await runs.untilStatus("answers", "paused");
+    await runs.steer("answers", "message-1");
+    await runs.resume("answers");
+    await runs.untilEvent("answers", "run.checks_started", 2);
+    expect(await runs.status("answers")).toBe("checking");
+    expect(await runs.find("answers", "check.started")).toHaveLength(1);
+    expect(await runs.find("answers", "run.paused")).toHaveLength(1);
   });
 
   it("pauses when a check fails three times, and counts again after a person steps in", async () => {
@@ -249,6 +277,17 @@ describe("a stop", () => {
     await stopsWith("stop-early");
   });
 
+  it("works while drafting, also after a pause", async () => {
+    const inputs = [{ kind: "text" as const, text: "Add CSV export" }];
+    const run = { runId: "stop-draft", userId: "erick", repoId: "repo-1", inputs };
+    await plane.createRun(run);
+    await runs.pause("stop-draft");
+    await runs.untilStatus("stop-draft", "paused");
+    await runs.resume("stop-draft");
+    expect(await runs.status("stop-draft")).toBe("drafting");
+    await stopsWith("stop-draft");
+  });
+
   it("ends an agent", async () => {
     world.script("stop-agent", { attempts: [endless()], speed: "normal" });
     await runs.begin("stop-agent");
@@ -317,21 +356,50 @@ describe("messages", () => {
     ]);
   });
 
-  it("that come too late go to another agent before the check", async () => {
-    world.script("late-message", { attempts: [endless(), works()], speed: "normal" });
-    await runs.begin("late-message");
-    await runs.pause("late-message");
-    await runs.untilStatus("late-message", "paused");
-    await runs.steer("late-message", "message-1");
-    // The first agent finishes at once, before the message can reach it.
-    world.script("late-message", {
-      attempts: [works(), agent([200, usage(2000)], finished())],
-      speed: "normal",
+  it("sent while paused are in the next agent's instructions", async () => {
+    world.script("paused-message", { attempts: [endless(), works()], speed: "normal" });
+    await runs.begin("paused-message");
+    await runs.untilEvent("paused-message", "spend.recorded");
+    await runs.pause("paused-message");
+    await runs.untilStatus("paused-message", "paused");
+    await runs.steer("paused-message", "message-1");
+    await runs.resume("paused-message");
+    await runs.untilPassed("paused-message");
+    expect(world.workOf("paused-message")[1]?.instructions).toContain("Text of message-1");
+    expect(await runs.find("paused-message", "steer.delivered")).toMatchObject([
+      { attemptId: "attempt-2", payload: { messageId: "message-1" } },
+    ]);
+  });
+
+  it("sent while a check is paused go to an agent before the next check", async () => {
+    let checks = 0;
+    world.script("message-in-check", {
+      attempts: [works(), works()],
+      check: () => (++checks === 1 ? hangs() : 0),
     });
-    await runs.resume("late-message");
-    await runs.untilPassed("late-message");
-    const types = await runs.types("late-message");
-    expect(types.indexOf("steer.delivered")).toBeGreaterThan(0);
+    await runs.begin("message-in-check");
+    await runs.until("the check has begun", () => Promise.resolve(checks === 1));
+    await runs.pause("message-in-check");
+    await runs.untilStatus("message-in-check", "paused");
+    await runs.steer("message-in-check", "message-1");
+    await runs.resume("message-in-check");
+    await runs.untilPassed("message-in-check");
+    expect(world.workOf("message-in-check")[1]?.instructions).toContain("Text of message-1");
+  });
+
+  it("that an agent never confirms go to one more agent, and then the work is checked", async () => {
+    world.script("unconfirmed", {
+      attempts: [agent(usage(1000), [500, finished()]), works(), works()],
+      speed: "normal",
+      losesMessages: true,
+    });
+    await runs.begin("unconfirmed");
+    await runs.untilEvent("unconfirmed", "spend.recorded");
+    await runs.steer("unconfirmed", "message-1");
+    await runs.untilPassed("unconfirmed");
+    expect(world.workOf("unconfirmed")).toHaveLength(2);
+    expect(world.workOf("unconfirmed")[1]?.instructions).toContain("Text of message-1");
+    const types = await runs.types("unconfirmed");
     expect(types.indexOf("steer.delivered")).toBeLessThan(types.indexOf("run.checks_started"));
   });
 
@@ -399,6 +467,20 @@ describe("a run pauses and says why", () => {
     });
     await runs.begin("bad-events");
     expect(await runs.whyPaused("bad-events")).toMatchObject({ reason: "internal_error" });
+  });
+
+  it("and still counts what the agent spent just before a bad event", async () => {
+    const tokens = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 };
+    world.script("bad-after-spend", {
+      attempts: [works()],
+      reports: [
+        { seq: 1, type: "usage", totalMicroUsd: 70_000, tokens },
+        { seq: 9, type: "finished", outcome: "completed" },
+      ],
+    });
+    await runs.begin("bad-after-spend");
+    expect(await runs.whyPaused("bad-after-spend")).toMatchObject({ reason: "internal_error" });
+    expect((await readRunBudget(database.pool, "bad-after-spend")).spentMicroUsd).toBe(70_000);
   });
 
   it("starts fresh after a transcript could not be resumed", async () => {
