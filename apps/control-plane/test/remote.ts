@@ -56,6 +56,8 @@ export function serveWorld(
         return code.save(a, b);
       case "start":
         return world.start(a, b);
+      case "find":
+        return world.find(a);
       case "steer":
         return world.steer(a, b);
       case "stop":
@@ -125,6 +127,7 @@ export function connectWorld(): {
     runner: {
       start: (work, sandbox) => call("start", work, sandbox),
       events: (ref, afterSeq) => stream<AgentEvent>("events", ref, afterSeq),
+      find: (key) => call("find", key),
       steer: (ref, message) => call("steer", ref, message),
       stop: (ref, reason) => call("stop", ref, reason),
     },

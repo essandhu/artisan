@@ -16,6 +16,8 @@ import {
 export interface AgentRunner {
   /** A retry with the same key returns the same agent. */
   start(work: AgentWork, sandbox: SandboxRef): Promise<AgentRef>;
+  /** Returns the agent that was started with this key, or null if there is none. */
+  find(idempotencyKey: string, sandbox: SandboxRef): Promise<AgentRef | null>;
   /** Streams events after `afterSeq`, ending with `finished`. Check each with `agentEventSchema`. */
   events(ref: AgentRef, afterSeq: number): AsyncIterable<AgentEvent>;
   /** Delivers a message once, however often the same id is sent. */

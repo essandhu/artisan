@@ -241,3 +241,29 @@ it("applies a command that a restart with other code cut off, when it is sent ag
   await runs.untilPassed("cut-off");
   expect(await runs.find("cut-off", "run.approved")).toHaveLength(1);
 }, 60_000);
+
+it("counts and keeps the work of an agent that the server died while starting", async () => {
+  const world = new World();
+  world.script("just-started", {
+    attempts: [agent(usage(1000), [500, usage(600_000)], [3_600_000, finished()])],
+    speed: "normal",
+  });
+  await draft("just-started");
+  const dying = start(world, {
+    approve: "just-started",
+    beforeReply: (call) => {
+      if (call === "start") dying.kill("SIGKILL");
+    },
+  });
+  await once(dying, "exit");
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+
+  start(world, { version: "v2" });
+  await runs.whyPaused("just-started");
+  expect((await runs.find("just-started", "spend.recorded")).at(-1)?.payload.totalMicroUsd).toBe(
+    600_000,
+  );
+  const [ended] = await runs.find("just-started", "attempt.finished");
+  expect(ended?.payload.commit).toBeDefined();
+  expect(world.workOf("just-started")).toHaveLength(1);
+}, 60_000);

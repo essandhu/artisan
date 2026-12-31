@@ -125,6 +125,25 @@ describe("a run", () => {
     expect(await runs.find("answers", "run.paused")).toHaveLength(1);
   });
 
+  it("goes on following a check after losing the connection to it", async () => {
+    world.script("dropped", { attempts: [works()] });
+    const { sandboxes } = world;
+    const output = sandboxes.output.bind(sandboxes);
+    let drops = 0;
+    sandboxes.output = async function* (ref, afterByte) {
+      if (drops++ === 0) throw new Error("connection reset");
+      yield* output(ref, afterByte);
+    };
+    try {
+      await runs.begin("dropped");
+      await runs.untilPassed("dropped");
+    } finally {
+      sandboxes.output = output;
+    }
+    expect(drops).toBe(2);
+    expect(await runs.find("dropped", "check.started")).toHaveLength(1);
+  });
+
   it("pauses when a check fails three times, and counts again after a person steps in", async () => {
     let checks = 0;
     world.script("keeps-failing", {
@@ -425,6 +444,23 @@ describe("messages", () => {
     await runs.untilPassed("forgotten");
     expect(world.workOf("forgotten")[2]?.instructions).toContain("Text of message-1");
     expect(await runs.find("forgotten", "steer.delivered")).toHaveLength(1);
+  });
+
+  it("sent while an attempt is set up reach its agent once", async () => {
+    let sent = false;
+    world.script("in-setup", {
+      attempts: [agent(usage(1000), [500, finished()])],
+      speed: "normal",
+      whileLoading: async () => {
+        if (!sent) await runs.steer("in-setup", "message-1");
+        sent = true;
+      },
+    });
+    await runs.begin("in-setup");
+    await runs.untilPassed("in-setup");
+    expect(world.workOf("in-setup")).toHaveLength(1);
+    expect(world.workOf("in-setup")[0]?.instructions).not.toContain("Text of message-1");
+    expect(await runs.find("in-setup", "steer.delivered")).toHaveLength(1);
   });
 
   it("cannot be confirmed by an agent that was never sent them", async () => {

@@ -9,8 +9,8 @@ import {
   finishCheck,
   readWorkToClose,
   recordFoundSandbox,
-  recordAgent,
   recordLeftSpend,
+  recordMessagesGiven,
   recordProgress,
   recordSandbox,
   startBuild,
@@ -80,9 +80,11 @@ export class RunWorkflow {
     if (!work) return;
 
     const kept: KeptWork[] = [];
-    for (const { id: attemptId, agent, sandbox, branch } of work.attempts) {
-      if (!agent || !sandbox || branch === null) continue;
-      const left = await this.#retry("end-agent", () => this.#outside.endAgent(agent));
+    for (const { id: attemptId, sandbox, branch } of work.attempts) {
+      if (!sandbox || branch === null) continue;
+      const left = await this.#retry("end-agent", () =>
+        this.#outside.endAgent(runId, attemptId, sandbox),
+      );
       const { usage, transcript } = left.ok ? left.value : {};
       if (usage) {
         await this.#transact("record-left-spend", (tx) =>
@@ -199,7 +201,9 @@ export class RunWorkflow {
     );
     if (!started.ok) return failed(started.problem);
     const agent = started.value;
-    await this.#transact("record-agent", (tx) => recordAgent(tx, runId, attempt, agent));
+    if (attempt.messages.length > 0) {
+      await this.#transact("record-messages", (tx) => recordMessagesGiven(tx, runId, attempt));
+    }
 
     const known: AlreadyKnown = { requested: null, messages: [] };
     let seq = 0;
@@ -237,13 +241,13 @@ export class RunWorkflow {
       if (reason && !stop) {
         stop = { reason, deadline: batch.now + this.#options.stopGraceMs };
         // If this fails, the deadline still ends the agent.
-        await this.#step("stop-agent", () => this.#outside.stopAgent(agent, reason));
+        await this.#retry("stop-agent", () => this.#outside.stopAgent(agent, reason));
       }
       for (const id of progress.waitingMessages) {
         if (stop || known.messages.includes(id)) continue;
         known.messages.push(id);
         // A message that does not arrive goes to the next agent.
-        await this.#step("steer-agent", () => this.#outside.steerAgent(runId, agent, id));
+        await this.#retry("steer-agent", () => this.#outside.steerAgent(runId, agent, id));
       }
       // A message that comes while the agent is stopping is not news, and waits for the next one.
       if (stop) known.messages = progress.waitingMessages;
@@ -279,7 +283,7 @@ export class RunWorkflow {
         this.#outside.startCheck(runId, sandbox, check),
       );
       if (!command.ok) return couldNotRun(command.problem);
-      const followed = await this.#step("follow-check", () =>
+      const followed = await this.#retry("follow-check", () =>
         this.#outside.followCheck(runId, check, command.value),
       );
       if (!followed.ok) return couldNotRun(followed.problem);

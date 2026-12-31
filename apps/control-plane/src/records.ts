@@ -1,5 +1,4 @@
 import type {
-  AgentRef,
   AttemptFailure,
   NewRunEvent,
   PauseReason,
@@ -20,7 +19,6 @@ import {
   readWaitingMessages,
   readWork,
   recordRunEvent,
-  saveAgent,
   wasWarned,
   type Money,
   type RunBudget,
@@ -215,15 +213,13 @@ export async function recordSandbox(
   return { requested: (await lockRun(tx, runId)).requested !== null };
 }
 
-/** Records how to reach a new agent, and that it has the messages in its instructions. */
-export async function recordAgent(
+/** Records that an agent was started with these messages in its instructions. */
+export async function recordMessagesGiven(
   tx: Transaction,
   runId: string,
   { attemptId, taskId, messages }: StartedAttempt,
-  agent: AgentRef,
 ): Promise<void> {
   await lockRun(tx, runId);
-  await saveAgent(tx, runId, attemptId, agent);
   const waiting = await readWaitingMessages(tx, runId);
   for (const messageId of messages.filter((id) => waiting.includes(id))) {
     await recorder(

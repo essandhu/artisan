@@ -17,7 +17,6 @@ it("applies each migration once, even when two servers start together", async ()
     "applied_command",
     "artifact",
     "attempt",
-    "attempt_agent",
     "brief",
     "check_result",
     "event",

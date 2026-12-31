@@ -133,6 +133,7 @@ The first provider runs Docker containers on the developer's own machine, with a
 ```ts
 interface AgentRunner {
   start(work: AgentWork, sandbox: SandboxRef): Promise<AgentRef>;
+  find(idempotencyKey: string, sandbox: SandboxRef): Promise<AgentRef | null>;
   events(ref: AgentRef, afterSeq: number): AsyncIterable<AgentEvent>;
   steer(ref: AgentRef, message: SteerMessage): Promise<void>;
   stop(ref: AgentRef, reason: StopReason): Promise<void>;
@@ -208,7 +209,7 @@ interface RunEvent {
 
 Stage 1 has 28 event types, defined with their schemas in `packages/core/src/events.ts`. An event with a missing, unknown or invalid field is rejected.
 
-Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, artifact and applied command, and for how to reach an agent, in `packages/db/migrations`. The other records arrive with the features that need them.
+Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, artifact and applied command, in `packages/db/migrations`. The other records arrive with the features that need them.
 
 - **One way to write:** `recordRunEvent` in `packages/db` locks the run, applies the event, updates the tables and adds the event to the log. The caller's transaction commits all of it or none.
 - **Order:** the lock makes writers to one run take turns, so `seq` has no gaps or repeats and times follow the same order.

@@ -53,6 +53,8 @@ interface Script {
   changes?: boolean[];
   /** Limits its agents obey in place of the ones they are given, as a misbehaving one might. */
   obeys?: AgentWork["limits"];
+  /** Runs while code is loaded into each of its sandboxes. */
+  whileLoading?: () => Promise<void>;
   /** Whether messages to its agents vanish, as if the agent never confirmed them. */
   losesMessages?: boolean;
   /** Reported by each agent in place of its recording, exactly as written here. */
@@ -81,7 +83,9 @@ export class World implements AgentRunner {
   });
 
   readonly code: CodeTransfer = {
-    load: async (sandbox, { commit }) => {
+    load: async (sandbox, { repoId, commit }) => {
+      // Each run in these tests has a repo of its own, with the same name.
+      await this.#scripts.get(repoId)?.whileLoading?.();
       const content = new TextEncoder().encode(commit ?? "main");
       await this.sandboxes.writeFiles(sandbox, [{ path: "commit", content }]);
     },
@@ -127,6 +131,11 @@ export class World implements AgentRunner {
     this.started.set(work.idempotencyKey, { work, sandbox });
     this.#runnerOf.set(ref.id, runner);
     return ref;
+  }
+
+  async find(idempotencyKey: string): Promise<AgentRef | null> {
+    const runner = this.#runners.get(idempotencyKey.split("/")[0] ?? "");
+    return (await runner?.find(idempotencyKey)) ?? null;
   }
 
   async *events(ref: AgentRef, afterSeq: number): AsyncGenerator<AgentEvent> {

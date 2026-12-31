@@ -1,6 +1,5 @@
 import type {
   ActiveStatus,
-  AgentRef,
   AttemptOutcome,
   RunStatus,
   SandboxRef,
@@ -173,7 +172,7 @@ export interface Handoff {
   /** Continues the newest transcript, unless that one could not be resumed. */
   transcript: TranscriptRef | null;
   /** What people wrote that is not in that transcript, oldest first. */
-  messages: { id: string; text: string }[];
+  messages: { id: string; text: string; isDelivered: boolean }[];
 }
 
 export async function readHandoff(database: Queryable, runId: string): Promise<Handoff> {
@@ -188,8 +187,11 @@ export async function readHandoff(database: Queryable, runId: string): Promise<H
   );
   const transcript = newest.rows[0]?.transcript ?? null;
   // An agent that crashed may have had a message and left no trace of it.
-  const messages = await database.query<{ id: string; text: string }>(
-    `select sent.payload->>'messageId' as id, sent.payload->>'text' as text from event sent
+  const messages = await database.query<Handoff["messages"][number]>(
+    `select sent.payload->>'messageId' as id, sent.payload->>'text' as text, exists (
+       select 1 from event got where got.run_id = $1 and got.type = 'steer.delivered'
+         and got.payload->>'messageId' = sent.payload->>'messageId') as "isDelivered"
+     from event sent
      where sent.run_id = $1 and sent.type = 'steer.sent' and not exists (
        select 1 from event got
        join attempt on attempt.run_id = got.run_id and attempt.id = got.attempt_id
@@ -203,19 +205,6 @@ export async function readHandoff(database: Queryable, runId: string): Promise<H
     [runId, transcript !== null],
   );
   return { transcript, messages: messages.rows };
-}
-
-/** Remembers how to reach an attempt's agent. */
-export async function saveAgent(
-  transaction: Transaction,
-  runId: string,
-  attemptId: string,
-  agent: AgentRef,
-): Promise<void> {
-  await transaction.query(
-    `insert into attempt_agent (run_id, attempt_id, runner, agent_id) values ($1, $2, $3, $4)`,
-    [runId, attemptId, agent.runner, agent.id],
-  );
 }
 
 export async function readApprovedBrief(database: Queryable, runId: string): Promise<unknown> {
@@ -281,7 +270,6 @@ export interface UnfinishedWork {
     id: string;
     taskId: string | null;
     branch: string | null;
-    agent: AgentRef | null;
     sandbox: SandboxRef | null;
   }[];
   checks: { id: string; startedAt: Date; sandbox: SandboxRef | null }[];
@@ -298,14 +286,10 @@ export async function readUnfinishedWork(
 ): Promise<UnfinishedWork> {
   const attempts = await database.query<UnfinishedWork["attempts"][number]>(
     `select attempt.id, task_id as "taskId", task.branch,
-       case when agent_id is not null then
-         jsonb_build_object('runner', runner, 'id', agent_id) end as agent,
        (select ${SANDBOX} from event where run_id = $1 and type = 'sandbox.created'
           and attempt_id = attempt.id) as sandbox
      from attempt
      left join task on task.run_id = attempt.run_id and task.id = attempt.task_id
-     left join attempt_agent on attempt_agent.run_id = attempt.run_id
-       and attempt_agent.attempt_id = attempt.id
      where attempt.run_id = $1 and finished_at is null`,
     [runId],
   );

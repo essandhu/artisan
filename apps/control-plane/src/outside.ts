@@ -90,6 +90,8 @@ const MAX_SHOWN_BYTES = 20_000;
 /** A sandbox outlives its work by this much, so that the work can still be saved. */
 const SPARE_MINUTES = 10;
 
+const agentKey = (runId: string, attemptId: string) => `${runId}/${attemptId}`;
+
 /**
  * Every call that leaves the control plane. Each is the body of one DBOS step, so after a crash it
  * may run again: calls with an effect carry an idempotency key, and none of them writes events.
@@ -137,12 +139,15 @@ export class Outside {
   async startAgent(runId: string, attempt: StartedAttempt, sandbox: SandboxRef): Promise<AgentRef> {
     const { transcript, messages } = await readHandoff(this.#database, runId);
     const work: AgentWork = {
-      idempotencyKey: `${runId}/${attempt.attemptId}`,
+      idempotencyKey: agentKey(runId, attempt.attemptId),
       role: "implementer",
       model: this.#options.model,
       instructions: [
         await this.#task(runId),
-        ...messages.map(({ text }) => `Message from a person: ${text}`),
+        ...messages
+          // One sent since the attempt was recorded is steered to the agent instead.
+          .filter(({ id, isDelivered }) => isDelivered || attempt.messages.includes(id))
+          .map(({ text }) => `Message from a person: ${text}`),
       ].join("\n\n"),
       // Task 12 gives briefs a fixed shape. Until then the whole brief is in the instructions.
       acceptanceCriteria: [],
@@ -171,9 +176,11 @@ export class Outside {
 
   /**
    * Ends an agent that no workflow is following any more, and returns what it has spent and where
-   * its transcript is. Both may be missing if it does not finish in time.
+   * its transcript is. Both may be missing if it does not finish in time, or never started.
    */
-  async endAgent(agent: AgentRef): Promise<LeftByAgent> {
+  async endAgent(runId: string, attemptId: string, sandbox: SandboxRef): Promise<LeftByAgent> {
+    const agent = await this.#options.runner.find(agentKey(runId, attemptId), sandbox);
+    if (!agent) return {};
     await this.stopAgent(agent, "stop");
     const until = Date.now() + this.#options.timing.stopGraceMs;
     const stream = new AgentStream(this.#options.runner.events(agent, 0), 0);

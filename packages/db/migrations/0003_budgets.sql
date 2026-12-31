@@ -21,16 +21,6 @@ create table artifact (
   primary key (run_id, id)
 );
 
--- How to reach an attempt's agent, so that recovery can end it and read what it spent.
-create table attempt_agent (
-  run_id text not null,
-  attempt_id text not null,
-  runner text not null,
-  agent_id text not null,
-  primary key (run_id, attempt_id),
-  foreign key (run_id, attempt_id) references attempt
-);
-
 -- Commands from people that took effect. A command is noted here together with what it changed, so
 -- sending it again with the same key is known to be a repeat.
 create table applied_command (
