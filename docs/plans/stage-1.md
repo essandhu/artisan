@@ -63,7 +63,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 3, 4
   - Done when: a fake run finishes, an over-budget run pauses without starting anything new, the monthly limit blocks a new run, and a restarted server continues from the last finished step.
 
-- [ ] **6. API and live events.** Add HTTP commands for creating, approving, steering, pausing and stopping a run, plus an event stream that continues from the last `seq` seen. This is the first task to store text a person typed, so also remove known secret patterns before anything is stored. Do it inside `recordRunEvent` and `saveBrief`, so that no caller can skip it, because events and briefs can never be changed afterwards.
+- [ ] **6. API and live events.** Add HTTP commands for creating, approving, steering, pausing and stopping a run, plus an event stream that continues from the last `seq` seen. This is the first task to store text a person typed, so also remove known secret patterns before anything is stored. Do it inside `recordRunEvent` and `saveBrief`, so that no caller can skip it, because events and briefs can never be changed afterwards. Keep the removal in one shared function. Any task that stores agent text or transcripts, which do not pass through those two functions, must call it too and test that it does.
   - Needs: 5
   - Done when: a client that disconnects mid-run receives every event exactly once after reconnecting, and tests against real Postgres find no known secret pattern in a stored event, brief or table row.
 
