@@ -16,6 +16,7 @@ Needs Node 22.18 or later, pnpm and Docker.
 | `pnpm db:migrate` | Apply new migrations to the local database. Tests do not need it, because they create their own databases |
 | `pnpm dev` | Start the web app on http://localhost:3000, where recorded runs play |
 | `pnpm dev:fake` | Start the control plane with a fake agent, which spends nothing, and print the address of a run to approve. Needs `pnpm db:up`, and `pnpm dev` in another terminal |
+| `pnpm try:model` | Send a few short requests to Claude Haiku 5.5 through the egress proxy, and compare what it measured with what the API counted. Spends less than a cent and needs `ANTHROPIC_API_KEY`, so ask first |
 | `pnpm check` | Every check: formatting, lint, types and tests. CI runs the same command |
 | `pnpm test` | All tests. Add a path to run one file: `pnpm test packages/db/test/postgres.test.ts` |
 | `pnpm lint` | ESLint |

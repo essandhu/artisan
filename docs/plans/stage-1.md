@@ -102,7 +102,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Before a request goes out, save the most it could cost under its attempt. Replace that with the real cost when the answer ends. If the harness crashes or the answer is cut off, the highest possible cost stays.
   - Refuse requests that make the model's own servers fetch an address, because that gets around the list of hosts: web search, web fetch, hosted code execution, remote MCP servers, and images or files given as an address. Refuse models with no known price, and options that change the price.
   - Done when: an attempt's model use is counted even when the sandbox reports none, a harness that is killed during a request counts too much rather than too little, each kind of request above is refused, and the real API has been tried as below.
-  - At the end, send a few very short requests to Claude Haiku 5.5 through the proxy, by hand and not in the automated tests. Check that the real API accepts them, and that the measured use matches the tokens it reports.
+  - At the end, send a few very short requests to Claude Haiku 5.5 through the proxy, by hand and not in the automated tests, with `pnpm try:model`. Check that the real API accepts them, and that the measured use matches the tokens it reports.
   - Spends tokens: less than a cent, agreed. The user sets the API key on the machine that runs it. Say so before the run.
 
 - [x] **10. Sample app, in its own repo.** Build a small React app with a fast test suite, one planted bug, and issues for a few features, some overlapping on purpose.
