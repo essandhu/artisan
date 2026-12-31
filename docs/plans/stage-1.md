@@ -20,7 +20,7 @@ Status: in progress.
 | Checks in a clean sandbox | Locked tests (stage 3) |
 | Live run and app preview; steer, pause, stop; comments on the preview | Choosing a design before the build (first after stage 1), replay timeline (stage 2) |
 | Limits per run and per month | Presence and repo map (stage 5) |
-| Control plane on localhost, one user | Sign-in, needed before anything is hosted |
+| Control plane on localhost, one user | Sign-in for people, and Workload Identity Federation for the Claude API ([decision 19](../decisions/0019-claude-api-sign-in.md)). Both are needed before anything is hosted |
 
 ## Planned layout
 
@@ -115,6 +115,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Also record `file.changed`, which nothing does yet.
   - Set `CLAUDE_CODE_MAX_OUTPUT_TOKENS` lower. The SDK asks for up to 128,000 tokens of output, which could cost $1.41 with Sonnet. That is more than a run's usual limit, so one request that is cut off would end the run ([decision 18](../decisions/0018-model-use.md)).
   - Give the control plane an `EgressProxy` with the real key and `modelLedger`. Nothing outside the tests makes one yet.
+  - Let the proxy use a sign-in with the `ant` CLI, and renew its short-lived token during a run. An API key stays possible. Use a separate Claude workspace with its own spending limit ([decision 19](../decisions/0019-claude-api-sign-in.md)).
   - End each of the agent's messages with a new line, and report an action only after all of the text before it ([decision 15](../decisions/0015-agent-text.md)).
   - Fix these in the control plane before a real agent runs, each with a failing test first. The last review of task 5 found them, and fake agents do not trigger them:
     - An agent that is out of reach for about 30 seconds has its spending ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661454)).

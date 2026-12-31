@@ -489,6 +489,7 @@ The harness treats everything inside a sandbox as untrusted, including the repo'
 
 - **GitHub access:** a GitHub App installed only on chosen repos. Sandboxes get read access to one repo; the integrator gets write access.
 - **Sign-in:** GitHub login with an allowlist of accounts.
+- **Claude API:** short-lived tokens where possible, from a CLI sign-in on a person's own computer and from Workload Identity Federation once hosted ([decision 19](decisions/0019-claude-api-sign-in.md)). For now it is an API key.
 - **Test secrets:** a repo's tests may need values inside the sandbox. Only low-value test credentials belong there.
 - **Snapshots:** taken only after credentials are confirmed absent, so a restored sandbox cannot bring one back.
 
