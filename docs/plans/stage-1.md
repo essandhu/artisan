@@ -114,9 +114,10 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, an attempt that reaches its limit stops even if it reports no spend, and a transcript from another run is refused.
   - Also record `file.changed`, which nothing does yet.
   - End each of the agent's messages with a new line, and report an action only after all of the text before it ([decision 15](../decisions/0015-agent-text.md)).
-  - Settle these before the preview shows a real agent's app ([decision 18](../decisions/0018-app-preview.md), "Limits"). The last review of task 14 found them, and fake agents do not trigger them:
+  - Settle these before the preview shows a real agent's app ([decision 18](../decisions/0018-app-preview.md), "Limits"). They came up in task 14, and fake agents do not trigger them:
     - The app's page can take the keyboard focus from the web app for a few seconds after a click in it. Words meant for the agent can then land in the page.
     - Connection hints and speculation rules in the page might reach other servers, or carry small amounts of data in name lookups. Check this in a normal browser window.
+    - A page built to use WebRTC can send data, such as the repo's code, to any server. The policy has no rule for it that Chromium knows.
   - Fix these in the control plane before a real agent runs, each with a failing test first. The last review of task 5 found them, and fake agents do not trigger them:
     - An agent that is out of reach for about 30 seconds has its spending ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661454)).
     - An agent that finishes while out of reach has its result or question ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670823)).
