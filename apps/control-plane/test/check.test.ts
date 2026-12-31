@@ -22,7 +22,7 @@ beforeAll(async () => {
 
 const runCheck = async (checkId: string, maxSeconds: number) => {
   const check = { checkId, command: "pnpm check run-1", commit: "a".repeat(40), maxSeconds };
-  const sandbox = await outside.createSandbox(checkId, 1);
+  const sandbox = await outside.createSandbox(checkId, "checks", 1);
   const command = await outside.startCheck("run-1", sandbox, check);
   let exit = await outside.followCheck("run-1", check, command, 0);
   while (exit.kind === "running") exit = await outside.followCheck("run-1", check, command, 0);

@@ -1,0 +1,243 @@
+import { spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer, type Server } from "node:https";
+import type { AddressInfo, LookupFunction } from "node:net";
+import { text } from "node:stream/consumers";
+import { fileURLToPath } from "node:url";
+
+import type { SandboxRef, SnapshotRef } from "@artisan/core";
+import { anthropicKey, DockerSandboxProvider, EgressProxy } from "@artisan/sandbox";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+
+import { makeCertificate } from "./certificate.ts";
+import { docker, removeSnapshots, TEST_IMAGE } from "./docker.ts";
+
+// What a real sandbox can reach, and what it can find out. The rules that the proxy decides by are
+// tested in egress-proxy.test.ts.
+
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
+
+const KEY = `not-real-${randomBytes(16).toString("hex")}`;
+const LISTED = "registry.example.com";
+const LARGE = 20_000_000;
+const NETWORK = {
+  allowedHosts: [LISTED],
+  injectedCredentials: [{ name: "model", host: "api.anthropic.com" }],
+};
+
+/** Stands in for the internet, and remembers the key of each request. */
+let outside: Server;
+const keys: unknown[] = [];
+let cert: string;
+let connect: () => DockerSandboxProvider;
+let provider: DockerSandboxProvider;
+const created: SandboxRef[] = [];
+const snapshots: SnapshotRef[] = [];
+
+beforeAll(async () => {
+  const made = await makeCertificate([LISTED, "api.anthropic.com"]);
+  cert = made.cert;
+  outside = createServer(made, (request, response) => {
+    keys.push(request.headers["x-api-key"]);
+    request.resume();
+    response.end(request.url === "/large" ? Buffer.alloc(LARGE) : `reached ${String(request.url)}`);
+  });
+  await once(outside.listen(0, "127.0.0.1"), "listening");
+  const { port } = outside.address() as AddressInfo;
+  const lookup: LookupFunction = (_host, { all }, callback) => {
+    if (all) callback(null, [{ address: "127.0.0.1", family: 4 }]);
+    else callback(null, "127.0.0.1", 4);
+  };
+  connect = () =>
+    new DockerSandboxProvider(
+      new EgressProxy({
+        credentials: { model: anthropicKey(KEY) },
+        outside: { lookup, port, ca: cert },
+      }),
+    );
+  provider = connect();
+});
+afterEach(async () => {
+  keys.length = 0;
+  await Promise.all(created.splice(0).map((ref) => provider.destroy(ref)));
+});
+afterAll(async () => {
+  outside.closeAllConnections();
+  outside.close();
+  await removeSnapshots(snapshots);
+});
+
+const spec = (network = NETWORK) => ({
+  idempotencyKey: randomUUID(),
+  source: { kind: "image", name: TEST_IMAGE } as const,
+  resources: { cpus: 1, memoryGb: 1 },
+  network,
+  maxMinutes: 5,
+});
+async function create(network = NETWORK) {
+  const ref = await provider.create(spec(network));
+  created.push(ref);
+  return ref;
+}
+async function run(ref: SandboxRef, argv: string[], by = provider) {
+  const env = { NODE_EXTRA_CA_CERTS: "/workspace/test.pem" };
+  const command = { idempotencyKey: randomUUID(), argv, env, maxSeconds: 60 };
+  const parts: Uint8Array[] = [];
+  for await (const chunk of by.output(await by.exec(ref, command), 0)) {
+    // On the other stream, Node warns when there is no certificate yet.
+    if (chunk.kind === "output" && chunk.stream === "stdout") parts.push(chunk.data);
+  }
+  return Buffer.concat(parts).toString().trim();
+}
+/** Opens a connection through the proxy by hand, and prints how it answered. */
+const CONNECT = `
+  const open = (path) => new Promise((resolve, reject) => {
+    http.request({ port: 3128, method: "CONNECT", path })
+      .on("connect", (response, socket) => resolve({ status: response.statusCode, socket }))
+      .on("error", reject).end();
+  });
+  const secured = async (servername) => {
+    const { socket } = await open(servername + ":443");
+    return tls.connect({ socket, servername, ALPNProtocols: ["http/1.1"] });
+  };
+  const print = (work) => work().then(console.log, (error) => console.log(error.code ?? error));`;
+const node = (ref: SandboxRef, code: string, by?: DockerSandboxProvider) =>
+  run(
+    ref,
+    ["node", "-e", `${CONNECT} print(async () => { ${code} }).then(() => process.exit())`],
+    by,
+  );
+const giveCertificate = (ref: SandboxRef) =>
+  provider.writeFiles(ref, [{ path: "test.pem", content: Buffer.from(cert) }]);
+const ASK_MODEL = `
+  const url = process.env.ANTHROPIC_BASE_URL + "/v1/messages";
+  const headers = { "x-api-key": process.env.ANTHROPIC_API_KEY };
+  const response = await fetch(url, { method: "POST", headers, body: "{}" });
+  return response.status + " " + await response.text();`;
+
+it("reaches a listed host, and nothing else", async () => {
+  const ref = await create();
+  await giveCertificate(ref);
+  const get = (path: string) => `
+    const socket = await secured("${LISTED}");
+    socket.write("GET ${path} HTTP/1.1\\r\\nHost: ${LISTED}\\r\\nConnection: close\\r\\n\\r\\n");
+    const parts = [];
+    for await (const part of socket) parts.push(part);
+    const all = Buffer.concat(parts);
+    const body = all.subarray(all.indexOf("\\r\\n\\r\\n") + 4);`;
+  expect(await node(ref, `${get("/a")} return body.toString()`)).toBe("reached /a");
+  expect(await node(ref, `${get("/large")} return body.length`)).toBe(String(LARGE));
+  expect(await node(ref, 'return (await open("example.com:443")).status')).toBe("403");
+  expect(await node(ref, 'return (await open("1.1.1.1:443")).status')).toBe("403");
+
+  // Without asking the proxy there is no way at all, not even to this machine.
+  const { Gateway } = JSON.parse(
+    await docker("network", "inspect", "bridge", "--format", "{{json (index .IPAM.Config 0)}}"),
+  ) as { Gateway: string };
+  for (const host of ["1.1.1.1", Gateway]) {
+    const direct = `await new Promise((resolve, reject) => {
+      net.connect({ host: "${host}", port: 443, timeout: 3000 })
+        .on("connect", resolve).on("error", reject).on("timeout", () => reject("timeout"));
+    }); return "open"`;
+    expect(await node(ref, direct)).toBe("ENETUNREACH");
+  }
+  expect(await node(ref, `return dns.promises.lookup("${LISTED}")`)).toMatch(/ENOTFOUND|EAI_AGAIN/);
+});
+
+it("reaches the model with a key that is nowhere in the sandbox", async () => {
+  const ref = await create();
+  expect(await node(ref, ASK_MODEL)).toBe("200 reached /v1/messages");
+  expect(keys).toEqual([KEY]);
+
+  // As root and with every right, which is more than any command in the sandbox has.
+  const search = async (secret: string) => {
+    const script = `cat >/dev/shm/wanted
+      { env; cat /proc/[0-9]*/environ /proc/[0-9]*/cmdline; } 2>/dev/null |
+        grep -aqFf /dev/shm/wanted && echo processes
+      find / -xdev -type f ! -path '/proc/*' ! -path '/sys/*' ! -path /dev/shm/wanted -print0 |
+        xargs -0 grep -alFf /dev/shm/wanted
+      find /artisan /dev/shm /tmp -type f ! -name wanted -print0 | xargs -0r grep -alFf /dev/shm/wanted
+      rm /dev/shm/wanted`;
+    const args = ["exec", "--interactive", "--privileged", "--user=0", ref.id, "sh", "-c", script];
+    const child = spawn("docker", args, { stdio: ["pipe", "pipe", "inherit"] });
+    child.stdin.end(secret);
+    return text(child.stdout);
+  };
+  // Shows that the search finds what is there, in each of the three places.
+  const planted = randomUUID();
+  const env = { PLANTED: planted };
+  const command = { idempotencyKey: planted, argv: ["sleep", "60"], env, maxSeconds: 60 };
+  await provider.exec(ref, command);
+  await provider.writeFiles(ref, [{ path: "planted", content: Buffer.from(planted) }]);
+  const found = await search(planted);
+  expect(found).toContain("processes");
+  expect(found).toContain("/workspace/planted");
+  expect(await search(KEY)).toBe("");
+  // Nor does Docker know it.
+  expect(await docker("inspect", ref.id)).not.toContain(KEY);
+  expect(await docker("top", ref.id, "-eo", "pid,args")).not.toContain(KEY);
+});
+
+it("gives a sandbox only what its own spec lists, whatever its snapshot came from", async () => {
+  const first = await create();
+  const source = await provider.snapshot(first);
+  snapshots.push(source);
+  const [offline, noKey] = await Promise.all(
+    [[], [LISTED]].map(async (allowedHosts) => {
+      const network = { allowedHosts, injectedCredentials: [] };
+      const ref = await provider.create({ ...spec(network), source });
+      created.push(ref);
+      return ref;
+    }),
+  );
+  if (!offline || !noKey) throw new Error("Not created");
+  expect(await node(offline, `return (await open("${LISTED}:443")).status`)).toBe("ECONNREFUSED");
+  const ask =
+    'return (await fetch("http://127.0.0.1:3128/model/v1/messages", { method: "POST" })).status';
+  expect(await node(noKey, ask)).toBe("403");
+  expect(await run(noKey, ["env"])).not.toContain("ANTHROPIC");
+  expect(keys).toEqual([]);
+});
+
+it("does not let connections that are not read hold up the others", async () => {
+  const ref = await create();
+  await giveCertificate(ref);
+  const code = `
+    for (let i = 0; i < 20; i++) {
+      const socket = await secured("${LISTED}");
+      socket.write("GET /large HTTP/1.1\\r\\nHost: ${LISTED}\\r\\n\\r\\n");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    ${ASK_MODEL}`;
+  expect(await node(ref, code)).toBe("200 reached /v1/messages");
+});
+
+it("serves a sandbox again after the harness was killed", async () => {
+  const wanted = spec();
+  const script = fileURLToPath(new URL("./harness.ts", import.meta.url));
+  const harness = spawn(process.execPath, [script, JSON.stringify(wanted)], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  try {
+    const [line] = (await once(harness.stdout, "data")) as [Buffer];
+    const ref = JSON.parse(line.toString()) as SandboxRef;
+    created.push(ref);
+    const servers = async () =>
+      (await docker("top", ref.id, "-eo", "pid,args")).match(/serve-proxy 3128/g);
+    expect(await servers()).toHaveLength(1);
+    // While the first is still there, a second one leaves the sandbox to it.
+    expect(await run(ref, ["echo", "ready"])).toBe("ready");
+    await vi.waitFor(async () => {
+      expect(await servers()).toHaveLength(1);
+    }, 5000);
+
+    harness.kill("SIGKILL");
+    await vi.waitFor(async () => {
+      expect(await node(ref, ASK_MODEL)).toBe("200 reached /v1/messages");
+    }, 20_000);
+    expect(keys).toEqual([KEY]);
+  } finally {
+    harness.kill("SIGKILL");
+  }
+});

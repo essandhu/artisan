@@ -2,7 +2,7 @@
 
 **Choice:**
 - `DockerSandboxProvider` in `packages/sandbox` makes one container for each sandbox, through the `docker` command line. All state is in Docker, so a restarted server finds the same sandboxes and commands.
-- A container has no network. A spec that lists hosts or credentials is refused until task 9 adds the proxy, so nothing seems protected that is not.
+- A container has no network. What a spec lists is reached through the egress proxy ([decision 16](0016-egress-proxy.md)).
 - Commands run as user 1000, without root's powers and with no way to gain them. The image must hold every tool they need, because they cannot install system packages.
 - A small Node program does each call's work inside the container, so an image needs Node 18 or later. It is sent with each call, so it always matches the provider.
 - For each command it leaves a supervisor running as root. That keeps the output, the time limit and the exit code in a folder only root can open. A command cannot change its own result, and the result is still there after the harness restarts.
@@ -35,4 +35,4 @@
 - A supervisor written in shell: it cannot keep two streams in one exact order.
 - Running commands as root in the container: they could rewrite their own results.
 
-**Revisit when:** Task 9 gives sandboxes a way out, a repo needs an image without Node, or snapshots fill the disk.
+**Revisit when:** A repo needs an image without Node, or snapshots fill the disk.

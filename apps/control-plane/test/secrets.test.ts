@@ -1,10 +1,15 @@
 import { randomUUID } from "node:crypto";
 
+import { holdSecrets } from "@artisan/core";
 import { startApi, startControlPlane, type Api, type ControlPlane } from "@artisan/control-plane";
 import { readArtifact } from "@artisan/db";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { everySecret, MARK, secrets } from "../../../packages/core/test/secrets.ts";
+import {
+  everySecret as everyKnownSecret,
+  MARK,
+  secrets,
+} from "../../../packages/core/test/secrets.ts";
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
 import { useRuns } from "./runs.ts";
 import { SETUP, TIMING } from "./setup.ts";
@@ -34,6 +39,10 @@ afterAll(async () => {
 });
 const runs = useRuns(database.pool, () => plane);
 const [, token = ""] = secrets["a GitHub token"] ?? [];
+/** A key of the harness itself, which has no shape that gives it away. */
+const heldKey = `held-${MARK}-without-a-shape`;
+holdSecrets([heldKey]);
+const everySecret = `${everyKnownSecret}\nThe key is ${heldKey}`;
 
 /** Every row of every table, DBOS's included, as text. */
 async function everything(): Promise<Map<string, string>> {

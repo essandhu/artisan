@@ -30,9 +30,11 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { connect as connectHttp2 } from "node:http2";
 import { connect, createServer, type Socket } from "node:net";
 import { constants as system } from "node:os";
 import { dirname } from "node:path";
+import { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 // Keep these the same as in docker-provider.ts.
@@ -42,6 +44,9 @@ const DONE = 3;
 const ERROR = 4;
 const USER = 1000;
 const HOME = "/workspace";
+/** The harness reads these when `serve-proxy` ends or is ready. */
+const PORT_IN_USE = 4;
+const READY_PATH = "/ready";
 /** With fewer left than this, helpers could soon not start, so commands are ended. */
 const MIN_FREE_PROCESSES = 256;
 /** On a volume, so that a snapshot leaves it out. */
@@ -620,11 +625,50 @@ async function relay(port: number) {
   process.exit(1);
 }
 
+/**
+ * Passes every connection to this port on to the harness, where the egress proxy decides about it.
+ * This is the only way out of the sandbox. All connections share the one pipe, as streams of HTTP/2.
+ */
+async function serveProxy(port: number) {
+  const server = createServer({ allowHalfOpen: true });
+  server.on("error", (error) => {
+    process.exit(systemCode(error) === "EADDRINUSE" ? PORT_IN_USE : 1);
+  });
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  actAsUser();
+
+  const wire = Duplex.from({ readable: process.stdin, writable: process.stdout });
+  const session = connectHttp2("http://harness", {
+    createConnection: () => wire,
+    maxSessionMemory: 64,
+  });
+  // The harness has gone. It starts another of these when it returns.
+  session.on("error", () => process.exit(1));
+  session.on("close", () => process.exit());
+  session.on("connect", () => {
+    session
+      .request({ ":path": READY_PATH })
+      .on("error", () => undefined)
+      .resume();
+  });
+  server.on("connection", (socket) => {
+    const stream = session.request({ ":method": "POST" }, { endStream: false });
+    socket.on("error", () => {
+      stream.close();
+    });
+    stream.on("error", () => socket.destroy());
+    stream.on("close", () => socket.destroy());
+    socket.pipe(stream).pipe(socket);
+  });
+}
+
 const [, action, argument = "", afterByte] = process.argv;
 if (action === "supervise") {
   await supervise(argument);
 } else if (action === "relay") {
   await relay(Number(argument));
+} else if (action === "serve-proxy") {
+  await serveProxy(Number(argument));
 } else {
   try {
     let result: unknown = null;

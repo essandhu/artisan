@@ -31,7 +31,7 @@ import {
 
 import { withLimit } from "./problem.ts";
 import { Reader } from "./reader.ts";
-import { logId, type StartedAttempt, type StartedCheck } from "./records.ts";
+import { logId, type SandboxUse, type StartedAttempt, type StartedCheck } from "./records.ts";
 
 export interface OutsideOptions {
   runner: AgentRunner;
@@ -39,7 +39,14 @@ export interface OutsideOptions {
   code: CodeTransfer;
   model: string;
   /** What each new sandbox is made from. */
-  sandbox: Pick<SandboxSpec, "source" | "resources" | "network">;
+  sandbox: Pick<SandboxSpec, "source" | "resources">;
+  /** What an agent's sandbox can reach, and the credentials the egress proxy adds for it. */
+  agentNetwork: SandboxSpec["network"];
+  /**
+   * What the sandbox of a check can reach. It gets no credentials, because it runs code that an
+   * agent wrote, and there is no attempt that its spending could count towards.
+   */
+  checkNetwork: Pick<SandboxSpec["network"], "allowedHosts">;
   timing: Timing;
 }
 
@@ -127,9 +134,17 @@ export class Outside {
     this.#database = database;
   }
 
-  createSandbox(idempotencyKey: string, minutes: number): Promise<SandboxRef> {
-    return this.#options.sandboxes.create({
-      ...this.#options.sandbox,
+  createSandbox(
+    idempotencyKey: string,
+    purpose: SandboxUse["purpose"],
+    minutes: number,
+  ): Promise<SandboxRef> {
+    const { sandboxes, sandbox, agentNetwork, checkNetwork } = this.#options;
+    const { allowedHosts } = checkNetwork;
+    return sandboxes.create({
+      ...sandbox,
+      // Named one by one, because a list of credentials given by mistake would still be passed on.
+      network: purpose === "agent" ? agentNetwork : { allowedHosts, injectedCredentials: [] },
       idempotencyKey,
       maxMinutes: Math.ceil(minutes) + SPARE_MINUTES,
     });

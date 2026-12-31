@@ -1,0 +1,299 @@
+import { randomUUID } from "node:crypto";
+import { lookup as systemLookup } from "node:dns";
+import { mkdtempSync, rmSync } from "node:fs";
+import http, {
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
+import { createServer } from "node:http2";
+import https from "node:https";
+import { BlockList, connect, isIPv4, type LookupFunction, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pipeline, type Duplex } from "node:stream";
+
+import { holdSecrets, type SandboxSpec } from "@artisan/core";
+
+/** Where the proxy listens inside a sandbox. Keep this the same as in docker-helper.ts. */
+export const PROXY_PORT = 3128;
+const MAX_CONNECTIONS = 256;
+/** What a sandbox is given in place of a key, for programs that refuse to start without one. */
+const PLACEHOLDER = "added-by-the-egress-proxy";
+
+type Network = SandboxSpec["network"];
+
+/** A key that the proxy adds to requests, and all that it may be used for. */
+export interface Credential {
+  value: string;
+  /** The only host that ever receives it. */
+  host: string;
+  header: string;
+  /** The only requests it is added to, such as `POST /v1/messages`. */
+  requests: string[];
+  /** Which variables tell a program in the sandbox the address to use, and what to use as a key. */
+  variables: { url: string; key: string };
+}
+
+export const anthropicKey = (value: string): Credential => ({
+  value,
+  host: "api.anthropic.com",
+  header: "x-api-key",
+  requests: ["POST /v1/messages", "POST /v1/messages/count_tokens"],
+  variables: { url: "ANTHROPIC_BASE_URL", key: "ANTHROPIC_API_KEY" },
+});
+
+export interface EgressProxyOptions {
+  /** By the name that a `CredentialRef` uses. */
+  credentials?: Record<string, Credential>;
+  /** Tests use these to put a server of their own in place of the internet. */
+  outside?: { lookup?: LookupFunction; port?: number; ca?: string };
+}
+
+/**
+ * Decides what leaves a sandbox. It runs in the harness, so keys are never anywhere else, and a
+ * sandbox without a network reaches it only through a `wire` that its provider lays.
+ *
+ * A program in the sandbox can ask it for two things. One is an encrypted connection to a listed
+ * host, in the way of any HTTPS proxy. The other is a request that needs a key, sent to
+ * `/<name of the credential>/…` on the proxy itself, which passes it on with the key.
+ */
+export class EgressProxy {
+  readonly #credentials: Map<string, Credential>;
+  readonly #lookup: LookupFunction;
+  readonly #port: number;
+  readonly #agent: https.Agent;
+
+  constructor({ credentials = {}, outside = {} }: EgressProxyOptions = {}) {
+    this.#credentials = new Map(Object.entries(credentials));
+    for (const [name, { host }] of this.#credentials) {
+      if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`"${name}" cannot name a credential`);
+      requireHost(host);
+    }
+    // Here, so that no key can be in use before it is removed from everything that is stored.
+    holdSecrets([...this.#credentials.values()].map(({ value }) => value));
+    this.#lookup = outside.lookup ?? onlyPublic(systemLookup);
+    this.#port = outside.port ?? 443;
+    this.#agent = new https.Agent({ keepAlive: true, ...(outside.ca && { ca: outside.ca }) });
+  }
+
+  /** Fails if a sandbox could not be given this network, or would get more than it seems to. */
+  check({ allowedHosts, injectedCredentials }: Network): void {
+    allowedHosts.forEach(requireHost);
+    for (const { name, host } of injectedCredentials) {
+      const credential = this.#credentials.get(name);
+      if (!credential) throw new Error(`The egress proxy has no credential named "${name}"`);
+      if (credential.host !== host) {
+        throw new Error(`The credential "${name}" is for ${credential.host}, not for ${host}`);
+      }
+      // Inside an encrypted connection the proxy could not see what is sent, or with whose key.
+      if (allowedHosts.includes(host)) {
+        throw new Error(`${host} gets a credential, so it cannot be an allowed host too`);
+      }
+    }
+  }
+
+  /** The variables that make ordinary programs in the sandbox use the proxy. */
+  variables({ allowedHosts, injectedCredentials }: Network): Record<string, string> {
+    const url = `http://127.0.0.1:${String(PROXY_PORT)}`;
+    const own = "localhost,127.0.0.1,::1";
+    const variables = injectedCredentials.flatMap(({ name }) => {
+      const names = this.#credentials.get(name)?.variables;
+      if (!names) return [];
+      return [
+        [names.url, `${url}/${name}`],
+        [names.key, PLACEHOLDER],
+      ];
+    });
+    return {
+      ...(allowedHosts.length > 0 && {
+        ...{ HTTPS_PROXY: url, https_proxy: url, NO_PROXY: own, no_proxy: own },
+      }),
+      ...(Object.fromEntries(variables) as Record<string, string>),
+    };
+  }
+
+  /**
+   * Serves one sandbox. The wire carries HTTP/2, where each stream is one connection that a program
+   * in the sandbox opened, because that keeps many apart without one holding up another. A stream
+   * for `/ready` says that programs can connect from now on. Returns what ends it.
+   */
+  serve(wire: Duplex, network: Network, onReady = () => {}): () => void {
+    const server = http.createServer((request, response) => {
+      this.#addCredential(request, response, network);
+    });
+    server.on("connect", (request: IncomingMessage, client: Duplex, first: Buffer) => {
+      this.#connect(request.url ?? "", client, first, network);
+    });
+    server.on("clientError", (_, client) => client.destroy());
+
+    // Node's HTTP/2 can end the whole process when a stream that is not a socket breaks under it, so
+    // it gets a socket of its own, in a folder that only this user can open.
+    const isWindows = process.platform === "win32";
+    const folder = isWindows ? undefined : mkdtempSync(join(tmpdir(), "artisan-"));
+    const path = folder ? join(folder, "proxy") : `\\\\.\\pipe\\artisan-${randomUUID()}`;
+    const settings = { maxConcurrentStreams: MAX_CONNECTIONS };
+    const streams = createServer({ settings, maxSessionMemory: 64 });
+    streams.on("stream", (stream, headers) => {
+      stream.on("error", () => undefined);
+      stream.respond();
+      if (headers[":path"] === "/ready") {
+        stream.end();
+        onReady();
+        return;
+      }
+      server.emit("connection", stream);
+    });
+    // Whoever laid the wire notices that it broke.
+    streams.on("sessionError", () => undefined);
+
+    let socket: Socket | undefined;
+    const stopListening = () => {
+      streams.close();
+      if (folder) rmSync(folder, { recursive: true, force: true });
+    };
+    const stop = () => {
+      socket?.destroy();
+      wire.destroy();
+      stopListening();
+    };
+    streams.on("error", stop);
+    wire.on("error", stop).on("close", stop);
+    streams.listen(path, () => {
+      if (wire.destroyed) return;
+      socket = connect(path);
+      // It was only for this one connection.
+      socket.on("error", stop).on("close", stop).on("connect", stopListening);
+      wire.pipe(socket).pipe(wire);
+    });
+    streams.unref();
+    return stop;
+  }
+
+  #connect(target: string, client: Duplex, first: Buffer, { allowedHosts }: Network) {
+    client.on("error", () => undefined);
+    const [, host = ""] = /^([^:]+):443$/.exec(target.toLowerCase()) ?? [];
+    if (!allowedHosts.includes(host)) {
+      client.end(`HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n`);
+      return;
+    }
+    const server = connect({ host, port: this.#port, lookup: this.#lookup, allowHalfOpen: true });
+    const refuse = () => client.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+    const giveUp = () => server.destroy();
+    server.once("error", refuse);
+    client.once("close", giveUp);
+    server.once("connect", () => {
+      server.off("error", refuse);
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      server.write(first);
+      const end = (error: unknown) => {
+        if (!error) return;
+        client.destroy();
+        server.destroy();
+      };
+      pipeline(client, server, end);
+      pipeline(server, client, end);
+    });
+  }
+
+  #addCredential(request: IncomingMessage, response: ServerResponse, network: Network) {
+    const refuse = (status: number, message: string) => {
+      // What is left of the request is not read, so the connection cannot be used again.
+      response.writeHead(status, { "content-type": "application/json", connection: "close" });
+      const error = { type: "egress_proxy_error", message };
+      response.end(JSON.stringify({ type: "error", error }));
+    };
+    const [, name = "", path = "", query = ""] =
+      /^\/([^/?]+)(\/[^?]*)(\?.*)?$/.exec(request.url ?? "") ?? [];
+    const isGiven = network.injectedCredentials.some((credential) => credential.name === name);
+    const credential = isGiven ? this.#credentials.get(name) : undefined;
+    if (!credential) {
+      refuse(403, "The egress proxy allows only HTTPS to listed hosts");
+      return;
+    }
+    if (!credential.requests.includes(`${request.method ?? ""} ${path}`)) {
+      refuse(403, `The egress proxy does not add the "${name}" credential to this request`);
+      return;
+    }
+
+    const { host, header, value } = credential;
+    const outgoing = https.request({
+      ...{ host, port: this.#port, method: request.method, path: path + query },
+      headers: { ...forwarded(request.headers), host, [header]: value },
+      agent: this.#agent,
+      lookup: this.#lookup,
+    });
+    outgoing.on("error", () => {
+      if (response.headersSent) response.destroy();
+      else refuse(502, `The egress proxy could not reach ${host}`);
+    });
+    outgoing.on("response", (answer) => {
+      response.writeHead(answer.statusCode ?? 502, forwarded(answer.headers));
+      pipeline(answer, response, () => undefined);
+    });
+    // Nobody is waiting for the answer any more, so it must not go on costing money.
+    response.on("close", () => outgoing.destroy());
+    pipeline(request, outgoing, () => undefined);
+  }
+}
+
+/** Headers about one connection only, and those that say who is asking. */
+const NOT_FORWARDED = new Set([
+  ...["connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade", "expect"],
+  ...["host", "authorization", "x-api-key", "cookie", "set-cookie"],
+]);
+
+function forwarded(headers: IncomingHttpHeaders): IncomingHttpHeaders {
+  const listed = new Set(headers.connection?.toLowerCase().split(/\s*,\s*/));
+  return Object.fromEntries(
+    Object.entries(headers).filter(
+      ([name]) => !NOT_FORWARDED.has(name) && !name.startsWith("proxy-") && !listed.has(name),
+    ),
+  );
+}
+
+/** Whole names only, so that a list says exactly what can be reached. An IP address is not a name. */
+function requireHost(host: string): void {
+  const label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+  if (host.length <= 253 && new RegExp(`^(?:${label}\\.)+(?=[a-z])${label}$`).test(host)) return;
+  throw new Error(`"${host}" is not a host that can be listed, such as registry.npmjs.org`);
+}
+
+const NOT_PUBLIC = new BlockList();
+for (const range of [
+  ...["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16"],
+  ...["172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16"],
+  ...["198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4"],
+]) {
+  const [address = "", bits] = range.split("/");
+  NOT_PUBLIC.addSubnet(address, Number(bits), "ipv4");
+}
+// Some of these hold an IPv4 address, which could be any of the above.
+for (const [address, bits] of [
+  ["2001::", 23],
+  ["2001:db8::", 32],
+  ["2002::", 16],
+] as const) {
+  NOT_PUBLIC.addSubnet(address, bits, "ipv6");
+}
+const PUBLIC_IPV6 = new BlockList();
+PUBLIC_IPV6.addSubnet("2000::", 3, "ipv6");
+
+export const isPublic = (address: string): boolean =>
+  isIPv4(address)
+    ? !NOT_PUBLIC.check(address, "ipv4")
+    : PUBLIC_IPV6.check(address, "ipv6") && !NOT_PUBLIC.check(address, "ipv6");
+
+/**
+ * Fails for a name that leads to this machine or its own network, because whoever controls a listed
+ * name could otherwise open those to the sandbox.
+ */
+export const onlyPublic =
+  (lookup: LookupFunction): LookupFunction =>
+  (host, options, callback) => {
+    lookup(host, options, (error, address, family) => {
+      const all = typeof address === "string" ? [address] : address.map((one) => one.address);
+      if (error || all.every(isPublic)) callback(error, address, family);
+      else callback(new Error(`${host} leads to an address that is not public`), "");
+    });
+  };

@@ -1,4 +1,4 @@
-import { hasSecret, removeSecrets, removeSecretsFromJson } from "@artisan/core";
+import { hasSecret, holdSecrets, removeSecrets, removeSecretsFromJson } from "@artisan/core";
 import { describe, expect, it } from "vitest";
 
 import { everySecret, MARK, secrets } from "./secrets.ts";
@@ -343,5 +343,64 @@ describe("removing secrets", () => {
     removeSecrets(`TOKEN=${text}`);
     removeSecrets(`Cookie: ${text}`);
     expect(performance.now() - begunAt).toBeLessThan(2000);
+  });
+});
+
+describe("removing the exact secrets that the harness holds", () => {
+  // Without a digit or a known start, so that no pattern finds it.
+  const key = "plain/held+secret&without-any-known-shape";
+  const elsewhere = "another-secret-of-the-harness";
+
+  it("leaves one alone until it is held", () => {
+    expect(removeSecrets(`It says ${key}.`)).toContain(key);
+    holdSecrets([key, elsewhere]);
+    holdSecrets([key]);
+    expect(removeSecrets(`It says ${key}, ${elsewhere}.`)).toBe("It says [removed], [removed].");
+    expect(hasSecret(key)).toBe(true);
+  });
+
+  it("removes it from every text in a JSON value", () => {
+    expect(removeSecretsFromJson({ [key]: [`a${key}b`] })).toEqual({
+      "[removed]": ["a[removed]b"],
+    });
+  });
+
+  it("removes it as it stands in a URL or in base64, wherever it starts there", () => {
+    const lower = encodeURIComponent(key).replace(/%../g, (code) => code.toLowerCase());
+    expect(removeSecrets(`/?q=${encodeURIComponent(key)}&r=${lower}&s`)).toBe(
+      "/?q=[removed]&r=[removed]&s",
+    );
+    for (const before of ["", "u", "us", "use", "user:"]) {
+      for (const encoding of ["base64", "base64url"] as const) {
+        const encoded = Buffer.from(`${before}${key} and more`).toString(encoding);
+        const left = removeSecrets(encoded).split("[removed]");
+        expect(left, encoded).toHaveLength(2);
+        // What stands around it, with at most a few bits of its first and last letter.
+        expect(Buffer.from(left[0] ?? "", encoding).toString("latin1")).toHaveLength(before.length);
+        expect(left[1]?.length).toBeLessThanOrEqual(15);
+      }
+    }
+  });
+
+  it("leaves no part of it next to another kind of secret, or where text is cut", () => {
+    const [, token = ""] = secrets["a GitHub token"] ?? [];
+    expect(removeSecrets(`${key}${token}`)).not.toMatch(/plain|shape|gh/);
+    expect(removeSecrets(`PASSWORD=x1${key} end`)).toBe("PASSWORD=[removed] end");
+    for (let keep = 1; keep < key.length + 4; keep++) {
+      expect("[removed] end").toContain(removeSecrets(`${key} end`, keep));
+    }
+  });
+
+  it("refuses one that it could not remove, and does not repeat it", () => {
+    for (const bad of [
+      "too-short",
+      "with a space in the middle",
+      "ends-with-a-new-line\n",
+      "ünï-code-is-not-ascii",
+    ]) {
+      expect(() => {
+        holdSecrets([bad]);
+      }).toThrow(/^A secret/);
+    }
   });
 });

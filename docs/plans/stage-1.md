@@ -90,19 +90,24 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - The fake sandbox's three known gaps, in odd paths, very long times and `printenv constructor`, are fixed, and the shared suite now tests them ([decision 14](../decisions/0014-docker-sandbox.md)).
   - Done when: it passes the shared suite from task 4, including reattaching to a running command and returning the same sandbox for a repeated create.
 
-- [ ] **9. Egress proxy. Plan first.** Give sandboxes no direct network access. A proxy outside them allows only listed hosts and adds the model key to matching requests. It also measures each attempt's model use, because a cost reported from inside the sandbox can be false.
+- [x] **9a. Egress proxy. Plan first.** Give sandboxes no direct network access. A proxy outside them allows only listed hosts and adds the model key to matching requests ([decision 16](../decisions/0016-egress-proxy.md)).
   - Needs: 8
-  - Until then the Docker sandbox has no network at all, and refuses a spec that lists hosts or credentials ([decision 14](../decisions/0014-docker-sandbox.md)).
-  - Also remove the exact keys that the harness holds from everything that is stored, whatever they look like. Patterns alone cannot find a key with no known shape ([decision 12](../decisions/0012-api-and-secret-removal.md)). Do this before task 11, when a real agent first runs.
-  - Done when: a test finds no key in the sandbox's environment, files or processes, an unlisted host is refused, a direct IP address is refused, and an attempt's model use is counted even when the sandbox reports none.
+  - Also remove the exact keys that the harness holds from everything that is stored, whatever they look like. Patterns alone cannot find a key with no known shape ([decision 12](../decisions/0012-api-and-secret-removal.md)).
   - Give agents and checks separate network settings. A check runs code that an agent wrote and has no attempt to count spend against, so its sandbox gets no model key.
+  - Done when: a test finds no key in the sandbox's environment, files or processes, an unlisted host is refused, and a direct IP address is refused.
+
+- [ ] **9b. Count model use.** Measure each attempt's model use in the proxy, because a cost reported from inside the sandbox can be false. The approach was agreed with 9a.
+  - Needs: 9a
+  - Before a request goes out, save the most it could cost under its attempt. Replace that with the real cost when the answer ends. If the harness crashes or the answer is cut off, the highest possible cost stays.
+  - Refuse requests that make the model's own servers fetch an address, because that gets around the list of hosts: web search, web fetch, hosted code execution, remote MCP servers, and images or files given as an address. Refuse models with no known price, and options that change the price.
+  - Done when: an attempt's model use is counted even when the sandbox reports none, a harness that is killed during a request counts too much rather than too little, and each kind of request above is refused.
 
 - [x] **10. Sample app, in its own repo.** Build a small React app with a fast test suite, one planted bug, and issues for a few features, some overlapping on purpose.
   - Needs: nothing
   - Done when: its tests run in under 30 seconds, and the planted bug is described in an issue but not caught by the tests.
 
 - [ ] **11. Claude agent. Plan first.** Run the Claude Agent SDK inside the sandbox behind the runner interface, with steering, stopping and a spending limit. Enforce the limit and record spend from what the proxy measured. The agent's own `usage` events are only for display. Before recording or resuming a transcript that a sandbox names, check that it belongs to that attempt, or store it from the control plane and assign its id there. Save real runs as recordings.
-  - Needs: 9, 10
+  - Needs: 9b, 10
   - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, an attempt that reaches its limit stops even if it reports no spend, and a transcript from another run is refused.
   - Also record `file.changed`, which nothing does yet.
   - Fix these in the control plane before a real agent runs, each with a failing test first. The last review of task 5 found them, and fake agents do not trigger them:
@@ -121,7 +126,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Spends tokens.
 
 - [ ] **13. Integrator. Plan first.** Take committed changes out of the sandbox, run the check command in a clean sandbox, push a branch and open a pull request through a GitHub App. Implement `CodeTransfer` from `packages/core`, and continue the run workflow where it ends today, once the checks have passed.
-  - Needs: 9, 10
+  - Needs: 9a, 10
   - Done when: failing checks block the pull request, a retry finds the existing one instead of opening another, and a push to main is refused.
 
 - [ ] **14. App preview.** Show the sandbox's running app inside the live view, in a sandboxed frame on a separate origin.
@@ -153,7 +158,7 @@ Work through tasks 1 to 4 one at a time, because everything else depends on them
 | Harness | Interface and sample app |
 | --- | --- |
 | 5, then 6 | 7a, or 10 |
-| 8, then 9 | 7b, then 7c |
+| 8, then 9a, then 9b | 7b, then 7c |
 | 11, then 13 | 14, then 14b |
 
 Tasks 12, 15 and 16 are best done alone.
@@ -167,6 +172,6 @@ Tasks 12, 15 and 16 are best done alone.
 These were confirmed in the published packages on December 30, 2026. Except where noted, they have not been tried in code.
 
 - The Claude Agent SDK has a spending limit (`maxBudgetUsd`), `resume`, `interrupt()` and `streamInput()`. Its reported cost is an estimate, so the harness also needs its own record.
-- The SDK reads `ANTHROPIC_BASE_URL`, which could send model calls through the proxy. Task 9 must prove it.
+- The SDK reads `ANTHROPIC_BASE_URL`, which sends model calls through the proxy. Task 9a tried this with version 0.3.358 and a pretend model API.
 - DBOS has a Postgres data source with `runTransaction`. Task 3 proved that our tables and events can share that transaction ([decision 9](../decisions/0009-database-and-event-log.md)).
 - Docker containers run in Claude Code's cloud sessions once `dockerd` is started, so tasks 8 and 9 can be built there.

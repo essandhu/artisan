@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
-import { createServer, type AddressInfo, type Server } from "node:net";
+import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
+import { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
@@ -19,6 +20,7 @@ import {
 
 import { runDocker, startDocker, type Finished } from "./docker-cli.ts";
 import { readFrames, type Frame } from "./docker-frames.ts";
+import { EgressProxy, PROXY_PORT } from "./egress-proxy.ts";
 import { requireFilePaths } from "./paths.ts";
 
 // Keep these the same as in docker-helper.ts.
@@ -29,6 +31,7 @@ const ERROR = 4;
 const USER = 1000;
 const HOME = "/workspace";
 const STATE = "/artisan";
+const PORT_IN_USE = 4;
 
 /** How often a create tries again after it finds an old sandbox with the same key. */
 const MAX_STARTS = 3;
@@ -36,6 +39,12 @@ const MAX_PREVIEW_MS = 60 * 60_000;
 /** On every sandbox, and on the snapshots made from one. */
 const LABEL = "artisan.sandbox";
 const EXPIRES_LABEL = "artisan.expires";
+/** What the sandbox may reach, so that a harness that restarts can serve it again. Holds no keys. */
+const NETWORK_LABEL = "artisan.network";
+/** How long a new sandbox may take until its programs can use the proxy. */
+const PROXY_START_MS = 30_000;
+/** How long to wait before looking whether another harness still serves the sandbox. */
+const PROXY_TAKEN_MS = 5000;
 /**
  * Docker copies these from the developer's own settings into each new container, and a proxy's
  * address can hold a password. Setting them here replaces that.
@@ -109,30 +118,51 @@ interface Call {
   contents?: Uint8Array[];
 }
 
+interface Facts {
+  /** When its time is up. */
+  expires: number;
+  /** Nothing if it has no way out. */
+  network: Network | undefined;
+}
+
+/** What joins a sandbox to the egress proxy. */
+interface Wire {
+  /** Settles once programs in the sandbox can use the proxy. */
+  ready: Promise<undefined>;
+  close: () => void;
+}
+
 interface Preview {
   sandboxId: string;
   server: Server;
   close: () => void;
 }
 
+type Network = SandboxSpec["network"];
+
 /**
  * Runs each sandbox as a container on this machine. The image needs Node 18 or later, `sh` and
- * `sleep`. Commands run as user 1000, without root's powers, and there is no network at all until
- * the egress proxy exists. All state is in Docker, so a new provider finds the same sandboxes.
+ * `sleep`. Commands run as user 1000, without root's powers. There is no network at all. If the
+ * spec lists hosts or credentials, a program in the sandbox passes connections to the egress proxy,
+ * which runs here. All state is in Docker, so a new provider finds the same sandboxes.
  */
 export class DockerSandboxProvider implements SandboxProvider {
-  /** When each sandbox's time is up, by its id. This never changes. */
-  readonly #expiries = new Map<string, number>();
+  readonly #proxy: EgressProxy;
+  readonly #wires = new Map<string, Wire>();
+  /** By the sandbox's id. These never change. */
+  readonly #facts = new Map<string, Facts>();
   /** Where Node is in each sandbox, by its id. */
   readonly #nodes = new Map<string, string>();
   readonly #previews = new Set<Preview>();
   /** Whether this Docker lets a container's own processes be spared when memory runs out. */
   #sparesProcesses: Promise<boolean | undefined> | undefined;
 
+  constructor(proxy = new EgressProxy()) {
+    this.#proxy = proxy;
+  }
+
   async create(spec: SandboxSpec): Promise<SandboxRef> {
-    if (spec.network.allowedHosts.length + spec.network.injectedCredentials.length > 0) {
-      throw new Error("The Docker sandbox cannot allow hosts or add credentials yet");
-    }
+    this.#proxy.check(spec.network);
     void this.#removeExpired().catch(() => undefined);
 
     const name = nameOf(spec.idempotencyKey);
@@ -149,6 +179,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     try {
       await this.#ask(ref, { action: ["set-up"] });
       await this.#refuseVolumes(ref);
+      await this.#joinProxy(ref);
     } catch (error) {
       // A retry may still finish what an unavailable Docker did not.
       if (!(error instanceof SandboxError)) await this.destroy(ref);
@@ -159,13 +190,17 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   async exec(ref: SandboxRef, command: Command): Promise<ExecRef> {
     const id = hash(command.idempotencyKey);
-    const { argv, cwd = "", env = {}, maxSeconds } = command;
+    const { argv, cwd = "", maxSeconds } = command;
+    const network = await this.#joinProxy(ref);
+    const env = { ...(network && this.#proxy.variables(network)), ...command.env };
     const request = { argv, cwd: fromHome(cwd), env, maxSeconds };
     await this.#ask(ref, { action: ["start", id], request });
     return { sandbox: { ...ref }, id };
   }
 
   async *output(ref: ExecRef, afterByte: number): AsyncGenerator<OutputChunk> {
+    // After a restart, this may be the first call for a command that needs the proxy.
+    await this.#joinProxy(ref.sandbox);
     const action = ["follow", ref.id, String(afterByte)];
     let offset = afterByte;
     for await (const { kind, content } of this.#call(ref.sandbox, { action })) {
@@ -212,7 +247,8 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   /** Lasts only as long as this process. After a restart, ask for a new address. */
   async preview(ref: SandboxRef, port: number): Promise<PreviewUrl> {
-    const expiresAt = Math.min(await this.#requireAlive(ref), Date.now() + MAX_PREVIEW_MS);
+    const { expires } = await this.#requireAlive(ref);
+    const expiresAt = Math.min(expires, Date.now() + MAX_PREVIEW_MS);
     // Something else may have removed it, and nothing below would notice.
     const format = "{{.State.Running}}";
     const found = await runDocker("container", "inspect", "--format", format, ref.id);
@@ -272,9 +308,10 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   async destroy(ref: SandboxRef): Promise<void> {
     for (const preview of this.#previews) if (preview.sandboxId === ref.id) preview.close();
+    this.#wires.get(ref.id)?.close();
     if (!isContainerId(ref.id)) return;
     const removed = await runDocker("rm", "--force", "--volumes", ref.id);
-    this.#expiries.delete(ref.id);
+    this.#facts.delete(ref.id);
     this.#nodes.delete(ref.id);
     if (removed.code === 0 || isMissing(removed)) return;
     // Docker may already be removing it, because its time was up or another call asked.
@@ -367,6 +404,8 @@ export class DockerSandboxProvider implements SandboxProvider {
       ),
       `--label=${LABEL}=true`,
       `--label=${EXPIRES_LABEL}=${String(Date.now() + seconds * 1000)}`,
+      // Always, because an image made from a snapshot has the label of the sandbox it was made from.
+      `--label=${NETWORK_LABEL}=${hasWayOut(spec.network) ? JSON.stringify(spec.network) : ""}`,
       image,
       // The container ends itself when its time is up, even if the harness is not running.
       String(seconds),
@@ -388,23 +427,117 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   /**
-   * Fails unless the sandbox has time left, and returns when it ends. The container's own timer is
-   * not enough, because it stands still while the machine sleeps.
+   * Fails unless the sandbox has time left. The container's own timer is not enough, because it
+   * stands still while the machine sleeps.
    */
-  async #requireAlive(ref: SandboxRef): Promise<number> {
+  async #requireAlive(ref: SandboxRef): Promise<Facts> {
     if (!isContainerId(ref.id)) throw lostError(ref);
-    let expires = this.#expiries.get(ref.id);
-    if (expires === undefined) {
-      const format = `{{index .Config.Labels "${EXPIRES_LABEL}"}}`;
+    let facts = this.#facts.get(ref.id);
+    if (facts === undefined) {
+      const labels = [EXPIRES_LABEL, NETWORK_LABEL];
+      const format = labels.map((label) => `{{index .Config.Labels "${label}"}}`).join("\n");
       const found = await runDocker("container", "inspect", "--format", format, ref.id);
       if (isMissing(found)) throw lostError(ref);
       if (found.code !== 0) throw new SandboxError("unavailable", found.stderr);
-      expires = Number(found.stdout);
-      this.#expiries.set(ref.id, expires);
+      const [expires, network = ""] = found.stdout.split("\n");
+      facts = {
+        expires: Number(expires),
+        network: network === "" ? undefined : (JSON.parse(network) as Network),
+      };
+      this.#facts.set(ref.id, facts);
     }
-    if (expires > Date.now()) return expires;
+    if (facts.expires > Date.now()) return facts;
     await this.destroy(ref);
     throw lostError(ref);
+  }
+
+  /** Makes sure that the sandbox can use the proxy, if it may, and returns what it can reach. */
+  async #joinProxy(ref: SandboxRef): Promise<Network | undefined> {
+    const { network } = await this.#requireAlive(ref);
+    if (!network) return undefined;
+    let wire = this.#wires.get(ref.id);
+    if (!wire) {
+      wire = this.#layWire(ref, network);
+      this.#wires.set(ref.id, wire);
+    }
+    await wire.ready;
+    return network;
+  }
+
+  /** Joins a sandbox to the proxy, and does so again whenever that breaks, until it is gone. */
+  #layWire(ref: SandboxRef, network: Network): Wire {
+    const closing = new AbortController();
+    const { signal } = closing;
+    const { promise: ready, resolve, reject } = Promise.withResolvers<undefined>();
+    // A call that waits for it sees the failure.
+    ready.catch(() => undefined);
+    let isReady = false;
+    const onReady = () => {
+      isReady = true;
+      resolve(undefined);
+    };
+    const close = (error: unknown) => {
+      if (this.#wires.get(ref.id) === wire) this.#wires.delete(ref.id);
+      reject(error);
+      closing.abort();
+    };
+    const wire: Wire = {
+      ready,
+      close: () => {
+        close(lostError(ref));
+      },
+    };
+    const startBy = Date.now() + PROXY_START_MS;
+    const keep = async () => {
+      while (!signal.aborted) {
+        let wait = 100;
+        try {
+          if (await this.#serveProxy(ref, network, onReady, signal)) {
+            // Another harness is serving it. This one takes over if that one ends.
+            onReady();
+            wait = PROXY_TAKEN_MS;
+          }
+        } catch (error) {
+          const isLost = error instanceof SandboxError && error.code === "lost";
+          // A call is waiting only the first time. Later, Docker may take as long as it needs.
+          if (isLost || (!isReady && Date.now() > startBy)) close(error);
+          wait = 1000;
+        }
+        await delay(wait, undefined, { ref: false, signal }).catch(() => undefined);
+      }
+    };
+    void keep();
+    return wire;
+  }
+
+  /** Serves a sandbox until that breaks. Returns whether something else had the port already. */
+  async #serveProxy(
+    ref: SandboxRef,
+    network: Network,
+    onReady: () => void,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const node = await this.#findNode(ref);
+    const { child, ended } = startDocker(
+      helperArgs(ref, node, ["serve-proxy", String(PROXY_PORT)]),
+    );
+    // An open sandbox must not keep the harness running.
+    child.unref();
+    for (const pipe of [child.stdin, child.stdout, child.stderr]) (pipe as Socket).unref();
+    const wire = Duplex.from({ readable: child.stdout, writable: child.stdin });
+    const stop = this.#proxy.serve(wire, network, onReady);
+    const end = () => child.kill("SIGKILL");
+    signal.addEventListener("abort", end);
+    if (signal.aborted) end();
+    try {
+      const { code, stderr } = await ended;
+      if (code === PORT_IN_USE) return true;
+      if (code !== 0 && !isPaused(stderr)) throw await this.#explain(ref, stderr);
+      return false;
+    } finally {
+      signal.removeEventListener("abort", end);
+      stop();
+    }
   }
 
   /** Finds out why Docker failed to do something in a sandbox. */
@@ -498,6 +631,9 @@ export class DockerSandboxProvider implements SandboxProvider {
 const HELPER_CODES = ["unavailable", "file_not_found", "file_too_large"] as const;
 const isHelperCode = (code: string | null): code is (typeof HELPER_CODES)[number] =>
   HELPER_CODES.some((known) => known === code);
+
+const hasWayOut = ({ allowedHosts, injectedCredentials }: Network) =>
+  allowedHosts.length + injectedCredentials.length > 0;
 
 const isContainerId = (id: string) => /^[0-9a-f]{64}$/.test(id);
 const isMissing = ({ code, stderr }: Finished) => code !== 0 && /no such container/i.test(stderr);
