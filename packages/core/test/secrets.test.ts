@@ -475,6 +475,20 @@ describe("removing secrets from text that arrives in pieces", () => {
     expect(stream.add(text) + stream.end()).toBe(text.replace(BEGIN, "[removed]"));
   });
 
+  it.each([" a:", " a: ", "\na: ", "\n\na: a", "\\na: ", "\n", " \n", "\na: \n "])(
+    "is quick on what may be the header lines of a key: %j",
+    (part) => {
+      // Short, because a pattern that tries every split would take minutes on this already.
+      const text = `${BEGIN}${part.repeat(60)}`;
+      const long = `${BEGIN}${part.repeat(20_000)}`;
+      const begunAt = performance.now();
+      removeSecrets(`${text}!`);
+      expect(performance.now() - begunAt).toBeLessThan(100);
+      removeSecrets(`${long}!`);
+      expect(performance.now() - begunAt).toBeLessThan(2000);
+    },
+  );
+
   it("is quick on many short lines", () => {
     const stream = new SecretStream();
     const begunAt = performance.now();

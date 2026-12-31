@@ -114,8 +114,9 @@ const PREFIXED = [
 
 const PATTERNS = [
   // Private keys. One that was cut off has no end, so whatever looks like key data goes too, with
-  // the lines such as `Version: …` before it.
-  String.raw`-----BEGIN ${KEY_WORDS}(?:(?:[^-]|-(?!----(?:BEGIN|END) ))*-----END ${KEY_WORDS}|(?:(?:(?:\s|\\[nr]){1,4}[A-Za-z-]{1,30}: [^\r\n\\]{0,200}){1,5}(?=(?:\s|\\[nr])*[A-Za-z0-9+/=]{16}))?(?:(?:\s|\\[nr])*[A-Za-z0-9+/=]{16,})*)`,
+  // the lines such as `Version: …` before it. Each of those starts after a line break and cannot
+  // contain one, so that there is only one way to divide a text into them.
+  String.raw`-----BEGIN ${KEY_WORDS}(?:(?:[^-]|-(?!----(?:BEGIN|END) ))*-----END ${KEY_WORDS}|(?:(?:(?:[\r\n]|\\[nr]){1,4}[A-Za-z-]{1,30}: [^\r\n\\]{0,200}){1,5}(?=(?:\s|\\[nr])*[A-Za-z0-9+/=]{16}))?(?:(?:\s|\\[nr])*[A-Za-z0-9+/=]{16,})*)`,
   // GitHub.
   String.raw`${WORD}ghs_${WITH_DIGIT}[\w.-]{36,}`,
   String.raw`gh[oprsu]_[A-Za-z0-9]{36,}`,

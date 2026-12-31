@@ -262,10 +262,14 @@ export class Outside {
     } finally {
       stream.reader.close();
     }
-    if (!left.finished) keep(stream.words.cutOff());
     this.#closeAgent(key);
-    this.#heard.delete(key);
-    return left;
+    if (left.finished) {
+      this.#heard.delete(key);
+      return left;
+    }
+    // Time is up. An earlier connection may have given more than this one did.
+    this.#hear(key, stream, left);
+    return (await this.readHeard(runId, attemptId)) ?? left;
   }
 
   /**

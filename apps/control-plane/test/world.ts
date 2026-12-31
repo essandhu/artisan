@@ -62,6 +62,8 @@ interface Script {
   brokenReads?: number;
   /** After this many events, the first connection to each of its agents is lost. */
   breaksAfter?: number;
+  /** Whether every connection after that one stays silent. */
+  isSilentAfterBreak?: boolean;
   /** After this many events, every connection to its agents is lost. */
   alwaysBreaksAfter?: number;
   /** After this many events, its agents' sandboxes are lost, and the agents with them. */
@@ -200,6 +202,9 @@ export class World implements AgentRunner {
     else {
       const breaksAfter = this.#breaksAfter.get(ref.id);
       this.#breaksAfter.delete(ref.id);
+      if (script?.isSilentAfterBreak && breaksAfter === undefined) {
+        await new Promise(() => undefined);
+      }
       for await (const event of this.#find(ref).events(ref, afterSeq)) {
         yield event;
         if (event.seq === script?.losesSandboxAfter) {

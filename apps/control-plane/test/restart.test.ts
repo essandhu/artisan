@@ -576,3 +576,28 @@ it("reads what an agent left again when the connection drops, and keeps all of i
   ]);
   expect((await readRunBudget(database.pool, "dropped")).spentMicroUsd).toBe(600_000);
 }, 60_000);
+
+it("keeps what one connection to an agent gave when the next stays silent", async () => {
+  const world = new World();
+  world.script("silent", {
+    attempts: [
+      agent({ type: "text", text: "First line.\nA sec" }, usage(600_000), [3_600_000, finished()]),
+    ],
+    speed: "normal",
+    breaksAfter: 2,
+    isSilentAfterBreak: true,
+  });
+  await draft("silent");
+  const dying = start(world, {
+    approve: "silent",
+    beforeReply: (call) => {
+      if (call === "start") dying.kill("SIGKILL");
+    },
+  });
+  await once(dying, "exit");
+
+  start(world, { version: "v2" });
+  await runs.whyPaused("silent");
+  expect((await words("silent")).map(([, , text]) => text)).toEqual(["First line.\n", "A "]);
+  expect((await readRunBudget(database.pool, "silent")).spentMicroUsd).toBe(600_000);
+}, 60_000);
