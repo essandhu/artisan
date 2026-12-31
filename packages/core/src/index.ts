@@ -11,6 +11,7 @@ export {
   artifactRefSchema,
   LEAST_ATTEMPT,
   limitsSchema,
+  repoPathSchema,
   tokenCountsSchema,
   type ArtifactRef,
   type Limits,
