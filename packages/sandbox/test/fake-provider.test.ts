@@ -1,3 +1,5 @@
+import { setImmediate } from "node:timers/promises";
+
 import type { ExecRef, SandboxRef, SandboxSpec } from "@artisan/core";
 import { FakeSandboxProvider, type FakeProgram } from "@artisan/sandbox";
 import { afterEach, expect, it, vi } from "vitest";
@@ -46,7 +48,13 @@ it("runs programs that a test supplies, directly or through the shell", async ()
 it("refuses shell syntax it does not know, instead of running it wrongly", async () => {
   const provider = new FakeSandboxProvider();
   const ref = await provider.create(spec);
-  for (const script of ["echo a && echo b", "echo a > b", "echo $HOME", 'echo "a b"']) {
+  for (const script of [
+    "echo a && echo b",
+    "echo a > b",
+    "echo $HOME",
+    'echo "a b"',
+    "echo a\necho b",
+  ]) {
     const { output, exit } = await run(provider, ref, "sh", "-c", script);
     expect(output, script).toContain("fake shell");
     expect(exit.code, script).toBe(1);
@@ -85,6 +93,20 @@ it("lets a killed program change nothing", async () => {
   await expect(provider.readFile(ref, "late.txt", 10)).rejects.toMatchObject({
     code: "file_not_found",
   });
+});
+
+it("starts nothing more in a script that was killed", async () => {
+  let started = false;
+  const next: FakeProgram = () => {
+    started = true;
+    return 0;
+  };
+  const provider = new FakeSandboxProvider({ programs: { next } });
+  const ref = await provider.create(spec);
+  const running = await exec(provider, ref, "sh", "-c", "sleep 60; next");
+  await provider.kill(running);
+  await setImmediate();
+  expect(started).toBe(false);
 });
 
 it("can lose a sandbox while a command runs", async () => {

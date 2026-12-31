@@ -64,15 +64,15 @@ export const standardPrograms: Record<string, FakeProgram> = {
     return 0;
   },
 
-  /** Runs plain commands separated by semicolons. Quotes, pipes and variables are refused. */
+  /** Runs plain commands separated by semicolons. Anything else is refused. */
   async sh(process) {
     const [flag, script = ""] = process.args;
-    if (flag !== "-c" || !/^[\w\s./:=@;-]+$/.test(script)) {
+    if (flag !== "-c" || !/^[\w ./:=@;-]+$/.test(script)) {
       throw new Error("the fake shell only runs `sh -c` with plain commands separated by `;`");
     }
     let code = 0;
     for (const command of script.split(";")) {
-      const argv = command.split(/\s+/).filter((word) => word !== "");
+      const argv = command.split(" ").filter((word) => word !== "");
       if (argv.length > 0) code = await process.run(argv);
     }
     return code;

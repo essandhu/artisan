@@ -180,6 +180,7 @@ export class FakeSandboxProvider implements SandboxProvider {
     const folder = posix.resolve(HOME, cwd ?? "");
 
     const run = async ([name = "", ...args]: string[]): Promise<number> => {
+      signal.throwIfAborted();
       const program = this.#programs.get(name);
       if (!program) {
         command.write("stderr", toBytes(`${name}: not found\n`));
