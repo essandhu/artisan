@@ -214,6 +214,11 @@ export async function recordSandbox(
   return { requested: (await lockRun(tx, runId)).requested !== null };
 }
 
+/** Whether a person has asked the run to pause or stop. */
+export async function isRequested(tx: Transaction, runId: string): Promise<boolean> {
+  return (await lockRun(tx, runId)).requested !== null;
+}
+
 /** Records that an agent was started with these messages in its instructions. */
 export async function recordMessagesGiven(
   tx: Transaction,

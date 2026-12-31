@@ -1,5 +1,5 @@
 import { DEFAULT_LIMITS, startControlPlane, type ControlPlane } from "@artisan/control-plane";
-import { readArtifact, readRunBudget } from "@artisan/db";
+import { inTransaction, readArtifact, readRunBudget, recordRunEvent } from "@artisan/db";
 import { recordings } from "@artisan/runner";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -202,6 +202,68 @@ describe("a run", () => {
       "slow-load/check-1/load",
     ]);
   });
+
+  it("tells the next agent about a failed check even if the last one was cut off", async () => {
+    const failure = { code: "model_unavailable", message: "Overloaded" } as const;
+    let checks = 0;
+    world.script("cut-off-fix", {
+      attempts: [works(), agent({ type: "finished", outcome: "failed", failure }), works()],
+      check: (process) => {
+        process.stdout("Expected 2 rows");
+        return checks++ === 0 ? 1 : 0;
+      },
+    });
+    await runs.begin("cut-off-fix");
+    await runs.whyPaused("cut-off-fix");
+    await runs.resume("cut-off-fix");
+    await runs.untilPassed("cut-off-fix");
+    const third = world.workOf("cut-off-fix")[2]?.instructions;
+    expect(third).toContain("Expected 2 rows");
+    expect(third).toContain("The code has changed since then");
+  });
+
+  it.each([
+    ["agent", "attempt-1", 0],
+    ["check", "check-1", 1],
+  ])(
+    "starts no %s if a pause was asked for while loading its code",
+    async (name, work, started) => {
+      const runId = `pause-loading-${name}`;
+      const { code, sandboxes } = world;
+      const load = code.load.bind(code);
+      const exec = sandboxes.exec.bind(sandboxes);
+      let commands = 0;
+      code.load = async (sandbox, given) => {
+        if (given.idempotencyKey === `${runId}/${work}/load`) {
+          // DBOS allows no command here, because this runs inside a step.
+          await inTransaction(database.pool, (tx) =>
+            recordRunEvent(tx, {
+              type: "run.pause_requested",
+              version: 1,
+              runId,
+              actor: { kind: "user", id: "erick" },
+              payload: {},
+            }),
+          );
+        }
+        await load(sandbox, given);
+      };
+      sandboxes.exec = (ref, command) => {
+        commands++;
+        return exec(ref, command);
+      };
+      world.script(runId, { attempts: [works(), works()] });
+      try {
+        await runs.begin(runId);
+        expect(await runs.whyPaused(runId)).toMatchObject({ reason: "requested" });
+      } finally {
+        code.load = load;
+        sandboxes.exec = exec;
+      }
+      expect(world.workOf(runId)).toHaveLength(started);
+      expect(commands).toBe(0);
+    },
+  );
 
   it("pauses when a check fails three times, and counts again after a person steps in", async () => {
     let checks = 0;

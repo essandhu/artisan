@@ -7,6 +7,7 @@ import {
   closeUnfinishedWork,
   finishBuild,
   finishCheck,
+  isRequested,
   readWorkToClose,
   recordFoundSandbox,
   recordLeft,
@@ -227,6 +228,10 @@ export class RunWorkflow {
       this.#outside.loadCode(runId, attempt.attemptId, sandbox, attempt.commit),
     );
     if (!loaded.ok) return failed(loaded.problem);
+    // Loading can take minutes. Nothing that costs money starts after a person asked to stop.
+    if (await this.#transact("read-request", (tx) => isRequested(tx, runId))) {
+      return { outcome: "interrupted" };
+    }
 
     const end = await this.#followAgent(runId, attempt, sandbox, worked);
     // The sandbox may still hold work worth keeping, however the agent ended.
@@ -372,6 +377,9 @@ export class RunWorkflow {
         this.#outside.loadCode(runId, check.checkId, sandbox, check.commit),
       );
       if (!loaded.ok) return couldNotRun(loaded.problem);
+      if (await this.#transact("read-request", (tx) => isRequested(tx, runId))) {
+        return { result: "could_not_run", durationMs: 0 };
+      }
       const command = await this.#retry("start-check-command", () =>
         this.#outside.startCheck(runId, sandbox, check),
       );

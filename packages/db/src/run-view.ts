@@ -83,6 +83,8 @@ export interface WorkView {
   checks: number;
   /** The newest saved work, and how its newest finished check went. */
   commit: { hash: string; check: { id: string; result: "passed" | "failed" } | null } | null;
+  /** The newest check that passed or failed, whatever work it was of. */
+  lastCheck: { id: string; result: "passed" | "failed"; commit: string } | null;
   /** Messages that no agent has received yet, oldest first. */
   waitingMessages: string[];
 }
@@ -123,6 +125,11 @@ export async function readWork(database: Queryable, runId: string): Promise<Work
     [runId],
   );
   const [commit] = commits.rows;
+  const lastChecks = await database.query<NonNullable<WorkView["lastCheck"]>>(
+    `select id, result, commit from check_result
+     where run_id = $1 and result in ('passed', 'failed') order by started_at desc limit 1`,
+    [runId],
+  );
   return {
     task,
     attempt: attempts.rows[0] ?? null,
@@ -137,6 +144,7 @@ export async function readWork(database: Queryable, runId: string): Promise<Work
               : null,
         }
       : null,
+    lastCheck: lastChecks.rows[0] ?? null,
     waitingMessages: await readWaitingMessages(database, runId),
   };
 }
