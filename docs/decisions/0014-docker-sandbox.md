@@ -16,6 +16,7 @@
 - A snapshot is a Docker image. Commands and their output are on a volume, which it leaves out.
 - A preview is an address on this machine that the provider passes through to the port. It lasts an hour at most, or until the harness or the sandbox ends.
 - Three gaps in the fake sandbox are closed, and the shared suite tests them for every provider. Each part of a path is looked up, and `writeFiles` refuses a path that does not plainly name a file. A command's or fake sandbox's limit over 24 days counts as 24 days. A variable exists only if it was given.
+- The Docker tests run after all the others, because they keep the processor busy and other tests measure time.
 
 **Why:** Docker can run a command in a container, but it does not keep the output for a reader that comes back. Something inside has to, and code written by an agent must not be able to change what it kept.
 

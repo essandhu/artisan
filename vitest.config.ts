@@ -1,8 +1,25 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
+
+/** These keep the processor busy, which would upset tests that measure time. */
+const dockerTests = [
+  "packages/sandbox/test/docker-provider.test.ts",
+  "packages/sandbox/test/provider.test.ts",
+];
 
 export default defineConfig({
   test: {
-    // ESLint refuses tests in any other file, so change `testFiles` in eslint.config.js with this.
-    include: ["test/**/*.test.ts", "{apps,packages}/*/test/**/*.test.ts"],
+    projects: [
+      {
+        test: {
+          name: "main",
+          // ESLint refuses tests in any other file, so change `testFiles` in eslint.config.js with this.
+          include: ["test/**/*.test.ts", "{apps,packages}/*/test/**/*.test.ts"],
+          exclude: [...configDefaults.exclude, ...dockerTests],
+          sequence: { groupOrder: 0 },
+        },
+      },
+      // Runs once every other test has finished.
+      { test: { name: "docker", include: dockerTests, sequence: { groupOrder: 1 } } },
+    ],
   },
 });
