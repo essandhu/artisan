@@ -2,6 +2,7 @@ import {
   inTransaction,
   modelLedger,
   moneyLeft,
+  readAttemptSpending,
   readModelUse,
   readMonthBudget,
   readRunBudget,
@@ -76,12 +77,12 @@ it("counts an attempt in the month it started, in UTC", async () => {
 it("counts what was measured, even when an agent reports nothing or too little", async () => {
   await addRun("measured");
   const start = "clock_timestamp()";
-  await addAttempt("measured", "silent", { reserved: 600, spent: 0, start, minutes: 1 });
+  await addAttempt("measured", "silent", { reserved: 600, spent: 0, start });
   await addAttempt("measured", "going", { reserved: 300, spent: 20, start });
   const ledger = modelLedger(pool);
   const ask = async (attemptId: string, id: string, maxMicroUsd: number) => {
     const chargedTo = { runId: "measured", attemptId };
-    await ledger.start({ id, chargedTo, model: "claude-haiku-5-5", maxMicroUsd });
+    return ledger.start({ id, chargedTo, model: "fake", maxMicroUsd });
   };
   const before = await readMonthBudget(pool);
   await ask("silent", "one", 500);
@@ -93,24 +94,76 @@ it("counts what was measured, even when an agent reports nothing or too little",
   await ledger.end("two", { microUsd: 50, tokens });
 
   expect(await readModelUse(pool, "measured", "silent")).toEqual({
-    ...{ spentMicroUsd: 150, heldMicroUsd: 0, tokens },
+    ...{ isMeasured: true, spentMicroUsd: 150, heldMicroUsd: 0, tokens },
   });
-  const run = await readRunBudget(pool, "measured");
-  expect(run).toMatchObject({ spentMicroUsd: 150 + 50, heldMicroUsd: 300 - 50 });
-  expect((await readMonthBudget(pool)).spentMicroUsd).toBe(before.spentMicroUsd + 150 + 50 - 20);
-
   // Its harness was killed, so nobody will ever say what it cost.
   await ask("silent", "never-ends", 40);
-  expect((await readRunBudget(pool, "measured")).heldMicroUsd).toBe(250 + 40);
+  await pool.query(
+    `update attempt set finished_at = now(), outcome = 'completed'
+     where run_id = 'measured' and id = 'silent'`,
+  );
+  const run = await readRunBudget(pool, "measured");
+  expect(run).toMatchObject({ spentMicroUsd: 150 + 50, heldMicroUsd: 250 + 40 });
+  expect((await readMonthBudget(pool)).spentMicroUsd).toBe(before.spentMicroUsd + 150 + 50 - 20);
+
   expect(await readModelUse(pool, "measured", "silent")).toMatchObject({ heldMicroUsd: 40 });
-  // What an attempt under way has reserved covers it, unless it could cost more.
+  // What an attempt under way has reserved covers its requests.
   await ask("going", "covered", 200);
   expect((await readRunBudget(pool, "measured")).heldMicroUsd).toBe(250 + 40);
-  await ask("going", "too-much", 100);
-  expect((await readRunBudget(pool, "measured")).heldMicroUsd).toBe(300 + 40);
 
   await expect(ledger.end("one", { microUsd: 0 })).rejects.toThrow("no unfinished request");
-  await expect(ask("unknown", "three", 1)).rejects.toThrow("foreign key");
+  await expect(ask("unknown", "three", 1)).rejects.toThrow("no attempt unknown");
+});
+
+it("allows a request only if the most it could cost fits in its attempt's limit", async () => {
+  await addRun("limited");
+  await addAttempt("limited", "one", { reserved: 1000, spent: 0, start: "clock_timestamp()" });
+  const ledger = modelLedger(pool);
+  const chargedTo = { runId: "limited", attemptId: "one" };
+  const ask = (id: string, maxMicroUsd: number, model = "fake") =>
+    ledger.start({ id, chargedTo, model, maxMicroUsd });
+  const refused = (reason: string, leftMicroUsd: number) => ({
+    ...{ isAllowed: false, reason, leftMicroUsd },
+  });
+
+  expect(await ask("other", 1, "claude-fable-5-2")).toEqual(refused("other_model", 1000));
+  expect(await ask("huge", 1001)).toEqual(refused("over_limit", 1000));
+  // However many ask at once, only as many go out as the limit can pay for.
+  const answers = await Promise.all(
+    Array.from({ length: 10 }, (_, i) => ask(`at-once-${String(i)}`, 300)),
+  );
+  expect(answers.filter(({ isAllowed }) => isAllowed)).toHaveLength(3);
+  expect(answers.find(({ isAllowed }) => !isAllowed)).toEqual(refused("wait", 1000));
+  expect(await readModelUse(pool, "limited", "one")).toMatchObject({ heldMicroUsd: 900 });
+  expect(await readAttemptSpending(pool, "limited", "one")).toMatchObject({ isAtLimit: false });
+
+  const { rows } = await pool.query<{ id: string }>(
+    "select id from model_request where run_id = 'limited'",
+  );
+  for (const { id } of rows) await ledger.end(id, { microUsd: 100 });
+  expect(await ask("fits", 700)).toEqual({ isAllowed: true });
+  await ledger.end("fits", { microUsd: 600 });
+  expect(await ask("too-much", 101)).toEqual(refused("over_limit", 100));
+  expect(await readAttemptSpending(pool, "limited", "one")).toMatchObject({ isAtLimit: false });
+  // What a killed harness left unfinished never ends, so waiting for it would not help.
+  await ask("never-ends-2", 60);
+  expect(await ask("after", 50)).toEqual(refused("wait", 100));
+  const restarted = modelLedger(pool);
+  expect(await restarted.start({ id: "after", chargedTo, model: "fake", maxMicroUsd: 50 })).toEqual(
+    refused("over_limit", 40),
+  );
+  await ledger.end("never-ends-2", { microUsd: 0 });
+
+  await ledger.refuse({ chargedTo, maxMicroUsd: 101 });
+  await ledger.refuse({ chargedTo, maxMicroUsd: 999 });
+  expect(await readAttemptSpending(pool, "limited", "one")).toMatchObject({
+    ...{ isAtLimit: true, spentMicroUsd: 900, refusedMicroUsd: 101, recordedMicroUsd: 0 },
+  });
+
+  await pool.query(
+    "update attempt set finished_at = now(), outcome = 'completed' where run_id = 'limited'",
+  );
+  expect(await ask("late", 1)).toEqual(refused("ended", 100));
 });
 
 it("uses the newest monthly limit and keeps the old ones", async () => {

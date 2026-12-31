@@ -110,29 +110,38 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: nothing
   - Done when: its tests run in under 30 seconds, and the planted bug is described in an issue but not caught by the tests.
 
-- [ ] **11. Claude agent. Plan first.** Run the Claude Agent SDK inside the sandbox behind the runner interface, with steering, stopping and a spending limit. Enforce the limit and record spend from what the proxy measured. The agent's own `usage` events are only for display. Before recording or resuming a transcript that a sandbox names, check that it belongs to that attempt, or store it from the control plane and assign its id there. Save real runs as recordings.
-  - Needs: 9b, 10
-  - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, an attempt that reaches its limit stops even if it reports no spend, a transcript from another run is refused, and the problems with the preview listed below are fixed, each with a test.
-  - Also record `file.changed`, which nothing does yet.
-  - Keep web search and web fetch off. Let each repo's settings list its own documentation and package sites, which the agent's sandbox can then reach as allowed hosts ([decision 21](../decisions/0021-web-lookup.md)).
-  - Set `CLAUDE_CODE_MAX_OUTPUT_TOKENS` lower. The SDK asks for up to 128,000 tokens of output, which could cost $1.41 with Sonnet. That is more than a run's usual limit, so one request that is cut off would end the run ([decision 19](../decisions/0019-model-use.md)).
-  - Before any sandbox gets a key, limit what one request can use up. A request that is broken off counts as the most it could cost, which can be $23.23, more than the usual limit for a month. Allow only the models that the attempt was given, refuse requests once its limit is used up, and agree how to lower the highest cost of ordinary requests, which is often several times the real one ([decision 19](../decisions/0019-model-use.md)).
-  - Give the control plane an `EgressProxy` with the real key and `modelLedger`. Nothing outside the tests makes one yet.
-  - Let the proxy use a sign-in with the `ant` CLI, and renew its short-lived token during a run. An API key stays possible. Use a separate Claude workspace with its own spending limit ([decision 20](../decisions/0020-claude-api-sign-in.md)).
-  - End each of the agent's messages with a new line, and report an action only after all of the text before it ([decision 15](../decisions/0015-agent-text.md)).
-  - Fix these as part of this task, before the preview shows a real agent's app ([decision 18](../decisions/0018-app-preview.md), "Limits"). They came up in task 14, and fake agents do not trigger them:
-    - The app's page can take the keyboard focus from the web app for a few seconds after a click in it. Words meant for the agent can then land in the page.
-    - Connection hints and speculation rules in the page might reach other servers, or carry small amounts of data in name lookups. Check this in a normal browser window.
-    - A page built to use WebRTC can send data, such as the repo's code, to any server. The policy has no rule for it that Chromium knows.
-  - Fix these in the control plane before a real agent runs, each with a failing test first. The last review of task 5 found them, and fake agents do not trigger them:
-    - An agent that is out of reach for about 30 seconds has its spending ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661454)).
+Task 11, the Claude agent, was too large for one pull request, so it is split into 11a, 11b and 11c. The user agreed the approach for all three on December 31, 2026.
+
+- [x] **11a. Limits for each attempt, and sign-in.** Refuse requests to a model that could cost more than their attempt has left, record spend from what the proxy measured, and sign in to the Claude API with the `ant` CLI ([decision 22](../decisions/0022-attempt-limits.md), [decision 20](../decisions/0020-claude-api-sign-in.md)).
+  - Needs: 9b
+  - Done when: an attempt that reaches its limit stops even if it reports no spend, a request that is broken off cannot use up more than its attempt had left, an ordinary request to Claude Sonnet 5.6 still fits in a new run's limit, an attempt cannot use another model, and the proxy asks for a new token as the old one runs out.
+  - `pnpm try:model` also tries the counting and the sign-in with the real API, for less than a cent. A person runs it, and it has not been run since this task.
+
+- [ ] **11b. Fixes before a real agent runs.** Each starts with a failing test.
+  - Needs: 9b, 14
+  - Done when: each problem below is fixed, with a test.
+  - In the preview ([decision 18](../decisions/0018-app-preview.md), "Limits"):
+    - A page can send data to any server with WebRTC, and small amounts with connection hints, speculation rules or name lookups. Send the header `Connection-Allowlist: (response-origin)`, which Chrome has had since version 152. A trial in Chrome 159 stopped WebRTC and early connections with it. Name lookups still have to be tested. A browser without it shows a message in place of the preview.
+    - The page can take the keyboard focus from the web app for a few seconds after a click in it. Hide the frame (`display: none`) for that long when the person starts to type to the agent. In a trial no text reached the page and the page kept its state, but some letters were lost, so the focus also has to be given back.
+  - In the control plane. The last review of task 5 found these:
+    - An agent that is out of reach for about 30 seconds has its transcript lost, and is not told to stop. What it spent is counted since 11a, if it was measured ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661454)).
     - An agent that finishes while out of reach has its result or question ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670823)).
     - Slow setup uses up the agent's own time, so a run can keep pausing without getting anywhere ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670744)).
     - Time when the server was down can count as work after a later deploy ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661646)).
-  - Spends tokens: agree an amount first.
 
-- [ ] **11b. Controlled web lookup. Plan first.** Let the agent ask a question about something outside the repo, such as how a library works. A separate reader, which cannot see the repo, looks it up and returns a short answer with its sources ([decision 21](../decisions/0021-web-lookup.md)).
-  - Needs: 11
+- [ ] **11c. Claude agent.** Run the Claude Agent SDK inside the sandbox behind the runner interface, with steering, stopping and questions to the person. Before recording or resuming a transcript that a sandbox names, check that it belongs to that attempt, or store it from the control plane and assign its id there. Save real runs as recordings.
+  - Needs: 10, 11a, 11b
+  - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, and a transcript from another run is refused.
+  - Also record `file.changed`, which nothing does yet. The harness finds the changed files itself.
+  - Set `CLAUDE_CODE_MAX_OUTPUT_TOKENS` to 16,000. The SDK asks for up to 128,000 tokens of output, which alone could cost $1.41 with Sonnet. Then hardly any request would fit in a run's limit.
+  - Every request must use the attempt's model, also those that the SDK sends in the background. The proxy refuses the others. When it refuses one for the limit, the agent must end as `limit_reached`, and not as failed.
+  - Give the control plane an `EgressProxy` with the real credential and `modelLedger`. Nothing outside the tests makes one yet.
+  - Keep web search and web fetch off, and helper agents too. Let each repo's settings list its own documentation and package sites, which the agent's sandbox can then reach as allowed hosts ([decision 21](../decisions/0021-web-lookup.md)).
+  - End each of the agent's messages with a new line, and report an action only after all of the text before it ([decision 15](../decisions/0015-agent-text.md)).
+  - Spends tokens: up to $1 in all on Claude Haiku 5.5, agreed. The user runs it on their own computer, in a Claude workspace of its own with a spending limit. Say so before each run.
+
+- [ ] **11d. Controlled web lookup. Plan first.** Let the agent ask a question about something outside the repo, such as how a library works. A separate reader, which cannot see the repo, looks it up and returns a short answer with its sources ([decision 21](../decisions/0021-web-lookup.md)).
+  - Needs: 11c
   - The reader runs outside the agent's sandbox. By default it reads only the documentation sites that the repo's settings list. Searching the whole web is a setting for each repo, and is off at first.
   - It opens only listed sites and pages that a search returned, and never an address from the agent.
   - Questions are short, checked for known secrets, and recorded with the pages that were read. The cost counts against the run's budget.
@@ -142,7 +151,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 ### Brief to pull request
 
 - [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)) and can include a preview command and port ([decision 18](../decisions/0018-app-preview.md)). It cannot list runs either, so a live run is opened by its address. The live view approves a brief without showing it, and calls the work after the run's id, until the brief has a title.
-  - Needs: 7c, 11
+  - Needs: 7c, 11c
   - Done when: each input type produces a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
   - Spends tokens.
 
@@ -157,14 +166,14 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - A repo's settings hold the command that starts its app, and its port ([decision 18](../decisions/0018-app-preview.md)). Nothing writes those settings yet, which is part of task 12.
 
 - [ ] **14b. Comment on the preview. Plan first.** Let a person click an element in the preview and write what should change. Send it to the agent as a message that names the element, its file and its component.
-  - Needs: 11, 14
+  - Needs: 11c, 14
   - The element's details come from a page that an agent wrote, so they are untrusted data. Only the person's own words are an instruction.
   - Done when: a comment on a button reaches the agent with the right file, and text hidden in the page is passed on as quoted data.
 
 ### Finish
 
 - [ ] **15. Full run.** Turn a real issue in the sample app into a pull request and check all three "done when" items for the stage. Also run the same few issues with and without web lookup, to see how much it helps.
-  - Needs: 11, 11b, 12, 13, 14, 14b
+  - Needs: 11c, 11d, 12, 13, 14, 14b
   - Done when: the evidence is saved in the repo with private content removed, and measured costs replace the estimates in the design, and the results with and without web lookup are compared.
   - Spends tokens.
 
@@ -181,7 +190,7 @@ Work through tasks 1 to 4 one at a time, because everything else depends on them
 | --- | --- |
 | 5, then 6 | 7a, or 10 |
 | 8, then 9a, then 9b | 7b, then 7c |
-| 11, then 11b, then 13 | 14, then 14b |
+| 11a, 11b, 11c, 11d, then 13 | 14, then 14b |
 
 Tasks 12, 15 and 16 are best done alone.
 

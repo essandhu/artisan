@@ -16,7 +16,9 @@
 
 **Why:** A token that is stolen stops working soon, and nobody has to remember to replace it. Keeping the real credential out of the sandbox matters more, and is already done.
 
-**Not built yet:** The proxy takes only an API key, and `pnpm try:model` reads one from `ANTHROPIC_API_KEY`. Task 11 adds the CLI sign-in. Federation waits until Artisan is hosted, because until then there is nothing to connect it to.
+**In use:** The proxy asks the `ant` CLI for the token before every request, so nothing has to know how long one lasts. It uses the `ant` profile `artisan`, or the one named in `ARTISAN_CLAUDE_PROFILE`. The harness does not read `ANTHROPIC_PROFILE`, because Claude Code would then use that sign-in as well. If `ANTHROPIC_API_KEY` is set, that is used instead.
+
+**Not built yet:** Federation waits until Artisan is hosted, because until then there is nothing to connect it to.
 
 **Rejected:**
 - Only API keys: simpler, but one that leaks works until someone notices.

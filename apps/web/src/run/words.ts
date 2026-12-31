@@ -234,7 +234,11 @@ export function pauseAskOf(view: RunView): PauseAsk | null {
   if (!view.pause) return null;
   const { reason } = view.pause;
   const { limits, spentMicroUsd, workedMs, sandboxes } = view.usage;
-  const shortfall = pauseShortfall(view);
+  const needed = Math.max(LEAST_ATTEMPT.microUsd, view.pause.neededMicroUsd ?? 0);
+  const short = pauseShortfall(view);
+  // A new agent would soon be stopped again, although there is enough to start one.
+  const isRefused = needsOf(workAhead(view)).money && limits.microUsd - spentMicroUsd < needed;
+  const shortfall = { ...short, money: short.money || isRefused };
   const { money, time, sandboxes: sandbox } = shortfall;
   const isShort = money || time || sandbox;
 
@@ -257,9 +261,7 @@ export function pauseAskOf(view: RunView): PauseAsk | null {
     explanation: isNew ? `${view.pause.explanation} ${needsSandbox}` : view.pause.explanation,
     limits: isShort
       ? {
-          microUsd: money
-            ? raise(limits.microUsd, spentMicroUsd + LEAST_ATTEMPT.microUsd)
-            : limits.microUsd,
+          microUsd: money ? raise(limits.microUsd, spentMicroUsd + needed) : limits.microUsd,
           minutes: time
             ? raise(limits.minutes, (workedMs + LEAST_ATTEMPT.ms) / MINUTE_MS)
             : limits.minutes,

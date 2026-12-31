@@ -13,6 +13,7 @@ import {
   lockRun,
   moneyLeft,
   readActionStart,
+  readAttemptSpending,
   readCheckCommand,
   readMonthBudget,
   readRequester,
@@ -29,6 +30,7 @@ import {
   type RunView,
   type Transaction,
   type UnfinishedWork,
+  type AttemptSpending,
 } from "@artisan/db";
 
 import { plainText } from "./problem.ts";
@@ -48,6 +50,7 @@ export const system = { kind: "system", id: "workflow" } as const;
 interface Pause {
   reason: PauseReason;
   explanation: string;
+  neededMicroUsd?: number;
 }
 
 type Without<E, K extends PropertyKey> = E extends unknown ? Omit<E, K> : never;
@@ -91,6 +94,20 @@ function whyLimited(run: RunBudget, month?: Money): Pause | undefined {
   return undefined;
 }
 
+/** Says why an agent was stopped with money left. Returns nothing if there is enough by now. */
+function whyRefused(run: RunBudget, month: Money, neededMicroUsd: number): Pause | undefined {
+  const isMonth = moneyLeft(month) < moneyLeft(run);
+  const left = moneyLeft(isMonth ? month : run);
+  if (left >= neededMicroUsd) return undefined;
+  // Rounded so that the two amounts never look the same.
+  const most = dollars(Math.ceil(neededMicroUsd / 10_000) * 10_000);
+  const rest = dollars(Math.floor(left / 10_000) * 10_000);
+  const why = `The agent's next request could cost up to ${most}, and ${isMonth ? "this month's" : "the run's"} limit has ${rest} left.`;
+  return isMonth
+    ? { reason: "month_limit", explanation: `${why} Raise the monthly limit to continue.` }
+    : { reason: "run_limit", explanation: `${why} Raise the limit to continue.`, neededMicroUsd };
+}
+
 /**
  * No real key may enter a sandbox, and the log keeps each command. Running it with the secret taken
  * out would fail for a reason that no agent can fix.
@@ -104,7 +121,7 @@ const SECRET_IN_CHECK: Pause = {
 async function pause(
   tx: Transaction,
   run: RunView,
-  { reason, explanation }: Pause,
+  { reason, explanation, neededMicroUsd }: Pause,
   resumeTo = run.status,
 ) {
   if (resumeTo !== "drafting" && resumeTo !== "running" && resumeTo !== "checking") {
@@ -117,6 +134,7 @@ async function pause(
     type: "run.paused",
     payload: {
       ...{ reason, explanation: plainText(explanation, 5000), resumeTo },
+      ...(neededMicroUsd !== undefined && { neededMicroUsd }),
       // By now every attempt has ended, so nothing is only reserved.
       usedMicroUsd: usedMicroUsd(await readRunBudget(tx, run.id)),
     },
@@ -280,7 +298,8 @@ export async function recordProgress(
   const agent = { kind: "agent", id: attempt.attemptId } as const;
   const record = recorder(tx, runId);
   let waitingMessages = await readWaitingMessages(tx, runId);
-  let spent = 0;
+  const spending = await readAttemptSpending(tx, runId, attempt.attemptId);
+  let reported = 0;
 
   for (const item of seen) {
     if ("words" in item) {
@@ -322,16 +341,36 @@ export async function recordProgress(
         break;
       }
       case "usage": {
+        // What the proxy measured counts instead, if there is any. An agent can report anything.
+        if (spending.isMeasured) break;
         const { totalMicroUsd, tokens } = event;
-        spent = Math.max(spent, totalMicroUsd);
+        reported = Math.max(reported, totalMicroUsd);
         await record({ type: "spend.recorded", ...where, payload: { totalMicroUsd, tokens } });
         break;
       }
     }
   }
-  // Not only after a report of its spending, because the agent may leave that out.
-  if (seen.length > 0) await warnAboutSpend(tx, runId);
-  return { requested: run.requested, waitingMessages, overBudget: spent >= attempt.microUsd };
+  const hasNew = await recordMeasured(tx, runId, where, spending);
+  if (seen.length > 0 || hasNew) await warnAboutSpend(tx, runId);
+  const overBudget = spending.isAtLimit || reported >= attempt.microUsd;
+  return { requested: run.requested, waitingMessages, overBudget };
+}
+
+/** Records what the egress proxy measured, if the log does not say so yet. */
+async function recordMeasured(
+  tx: Transaction,
+  runId: string,
+  where: { attemptId: string; taskId?: string },
+  spending?: AttemptSpending,
+): Promise<boolean> {
+  const { spentMicroUsd, recordedMicroUsd, tokens } =
+    spending ?? (await readAttemptSpending(tx, runId, where.attemptId));
+  if (spentMicroUsd <= recordedMicroUsd) return false;
+  await recorder(
+    tx,
+    runId,
+  )({ type: "spend.recorded", ...where, payload: { totalMicroUsd: spentMicroUsd, tokens } });
+  return true;
 }
 
 /** For an action that began before the server restarted. An action that never began took no time. */
@@ -384,6 +423,8 @@ export async function finishBuild(
   sandbox?: EndedSandbox,
 ): Promise<{ carryOn: boolean }> {
   // The agent's last requests may have ended since anyone looked.
+  await lockRun(tx, runId);
+  await recordMeasured(tx, runId, { attemptId, taskId });
   await warnAboutSpend(tx, runId);
   const record = recorder(tx, runId);
   const { outcome, transcript, commit } = end;
@@ -413,7 +454,7 @@ export async function finishBuild(
     await settleRequest(tx, run);
     return { carryOn: false };
   }
-  const why = await whyPauseAfter(tx, runId, end);
+  const why = await whyPauseAfter(tx, runId, attemptId, end);
   if (why) await pause(tx, run, why);
   return { carryOn: !why };
 }
@@ -421,6 +462,7 @@ export async function finishBuild(
 async function whyPauseAfter(
   tx: Transaction,
   runId: string,
+  attemptId: string,
   end: AttemptEnd,
 ): Promise<Pause | undefined> {
   switch (end.outcome) {
@@ -439,14 +481,18 @@ async function whyPauseAfter(
       return { reason: "question", explanation: end.question };
     case "failed":
       return end.pause;
-    case "limit_reached":
+    case "limit_reached": {
+      const [run, month] = [await readRunBudget(tx, runId), await readMonthBudget(tx)];
+      const { refusedMicroUsd } = await readAttemptSpending(tx, runId, attemptId);
       return (
-        whyLimited(await readRunBudget(tx, runId), await readMonthBudget(tx)) ?? {
+        whyLimited(run, month) ??
+        (refusedMicroUsd === null ? undefined : whyRefused(run, month, refusedMicroUsd)) ?? {
           reason: "run_limit",
           explanation:
             "The agent reached its limit before the work was finished. Resume to continue.",
         }
       );
+    }
     case "interrupted":
       return {
         reason: "internal_error",
@@ -611,10 +657,12 @@ export async function recordLeft(
     if (!had.includes(messageId)) continue;
     await record({ type: "steer.delivered", attemptId, payload: { messageId } });
   }
-  if (usage) {
+  const spending = await readAttemptSpending(tx, runId, attemptId);
+  if (usage && !spending.isMeasured) {
     const { totalMicroUsd, tokens } = usage;
     await record({ type: "spend.recorded", attemptId, payload: { totalMicroUsd, tokens } });
   }
+  await recordMeasured(tx, runId, { attemptId }, spending);
   await warnAboutSpend(tx, runId);
 }
 
@@ -665,6 +713,9 @@ export async function closeUnfinishedWork(
   const record = recorder(tx, runId);
   const { attempts, checks, sandboxes } = await readUnfinishedWork(tx, runId);
   const message = plainText(unexpected ?? "The work was ended early.", 2000);
+  for (const { id, taskId } of attempts) {
+    await recordMeasured(tx, runId, { attemptId: id, ...(taskId !== null && { taskId }) });
+  }
   if (attempts.length > 0) await warnAboutSpend(tx, runId);
   for (const { id, taskId } of attempts) {
     const { commit, transcript, workedMs } = kept.find(({ attemptId }) => attemptId === id) ?? {

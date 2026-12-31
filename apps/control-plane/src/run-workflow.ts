@@ -286,7 +286,7 @@ export class RunWorkflow {
       await this.#transact("record-messages", (tx) => recordMessagesGiven(tx, runId, attempt));
     }
 
-    const known: AlreadyKnown = { requested: null, messages: [] };
+    const known: AlreadyKnown = { requested: null, messages: [], isStopping: false };
     let seq = 0;
     let failures = 0;
     let stop: { reason: "pause" | "stop" | "limit_reached"; deadline: number } | undefined;
@@ -337,6 +337,7 @@ export class RunWorkflow {
       known.requested = progress.requested;
       if (reason && !stop) {
         stop = { reason, deadline: batch.now + this.#options.stopGraceMs };
+        known.isStopping = true;
         // If this fails, the deadline still ends the agent.
         await this.#step("stop-agent", () => this.#outside.stopAgent(agent, reason), Infinity);
       }

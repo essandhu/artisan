@@ -94,7 +94,13 @@ export interface RunView {
   segments: Segment[];
   files: ChangedFile[];
   usage: Usage;
-  pause: { reason: PauseReason; explanation: string; resumeTo: ActiveStatus } | null;
+  pause: {
+    reason: PauseReason;
+    explanation: string;
+    resumeTo: ActiveStatus;
+    /** What the agent's next request may cost, if that did not fit in the limit. */
+    neededMicroUsd?: number;
+  } | null;
   pullRequest: { number: number; url: string } | null;
 }
 

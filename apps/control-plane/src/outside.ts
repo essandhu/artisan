@@ -22,6 +22,7 @@ import {
   countAgentText,
   readApprovedBrief,
   readArtifact,
+  readAttemptSpending,
   readHandoff,
   readMessage,
   readRun,
@@ -91,6 +92,8 @@ export interface AgentBatch {
 export interface AlreadyKnown {
   requested: "pause" | "stop" | null;
   messages: string[];
+  /** Whether the agent was told to stop, so that reaching its limit is no news any more. */
+  isStopping: boolean;
 }
 
 export type CheckProgress =
@@ -372,7 +375,7 @@ export class Outside {
     const stream = this.#agentStream(key, agent, afterSeq);
     try {
       if (stream.failure) throw stream.failure.error;
-      const batch = await this.#gather(runId, stream, known, until);
+      const batch = await this.#gather(runId, attemptId, stream, known, until);
       if (batch.finished) {
         this.#closeAgent(key);
         this.#heard.delete(key);
@@ -384,7 +387,13 @@ export class Outside {
     }
   }
 
-  async #gather(runId: string, stream: AgentStream, known: AlreadyKnown, until: number) {
+  async #gather(
+    runId: string,
+    attemptId: string,
+    stream: AgentStream,
+    known: AlreadyKnown,
+    until: number,
+  ) {
     const { pollMs, followMs } = this.#options.timing;
     const begunAt = Date.now();
     const events: SeenEvent[] = [];
@@ -421,13 +430,17 @@ export class Outside {
         continue;
       }
       if (firstAt !== undefined || now >= until || now - begunAt >= followMs) return end();
-      if (await this.#hasNews(runId, known)) return end();
+      if (await this.#hasNews(runId, attemptId, known)) return end();
     }
   }
 
-  async #hasNews(runId: string, known: AlreadyKnown): Promise<boolean> {
+  async #hasNews(runId: string, attemptId: string, known: AlreadyKnown): Promise<boolean> {
     const { requested } = await readRun(this.#database, runId);
     if (requested !== known.requested) return true;
+    if (!known.isStopping) {
+      const { isAtLimit } = await readAttemptSpending(this.#database, runId, attemptId);
+      if (isAtLimit) return true;
+    }
     const messages = await readWaitingMessages(this.#database, runId);
     return messages.some((id) => !known.messages.includes(id));
   }
