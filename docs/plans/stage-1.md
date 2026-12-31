@@ -82,7 +82,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 8
   - Done when: a test finds no key in the sandbox's environment, files or processes, an unlisted host is refused, a direct IP address is refused, and an attempt's model use is counted even when the sandbox reports none.
 
-- [ ] **10. Sample app, in its own repo.** Build a small React app with a fast test suite, one planted bug, and issues for a few features, some overlapping on purpose.
+- [x] **10. Sample app, in its own repo.** Build a small React app with a fast test suite, one planted bug, and issues for a few features, some overlapping on purpose.
   - Needs: nothing
   - Done when: its tests run in under 30 seconds, and the planted bug is described in an issue but not caught by the tests.
 
