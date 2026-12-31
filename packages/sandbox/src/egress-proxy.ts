@@ -18,7 +18,7 @@ import {
 } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pipeline, type Duplex } from "node:stream";
+import { duplexPair, pipeline, type Duplex } from "node:stream";
 
 import { holdSecrets, type SandboxSpec } from "@artisan/core";
 
@@ -153,7 +153,9 @@ export class EgressProxy {
         settings: { maxConcurrentStreams: MAX_CONNECTIONS },
         maxSessionMemory: 64,
         // A connection broken off in the sandbox resets its stream. By default, a thousand of those
-        // in a short time would end all the others too. The limit protects servers from strangers.
+        // in a short time would end all the others too, and so would a hundred that were opened just
+        // over the maximum. The limits protect servers from strangers.
+        maxSessionRejectedStreams: NO_LIMIT,
         ...{ streamResetBurst: NO_LIMIT, streamResetRate: NO_LIMIT },
       });
       // Whoever laid the wire notices that it broke.
@@ -167,7 +169,7 @@ export class EgressProxy {
           onReady();
           return;
         }
-        server.emit("connection", stream);
+        server.emit("connection", asBytes(stream));
       });
     });
     const stopListening = () => {
@@ -256,6 +258,18 @@ export class EgressProxy {
     response.on("close", () => outgoing.destroy());
     pipeline(request, outgoing, () => undefined);
   }
+}
+
+/**
+ * The same connection, but text written to it reaches the stream as bytes. Some versions of Node, such
+ * as 22.18 and 24.12, free text too early when HTTP/2 writes it together with bytes. What the sandbox
+ * then receives is whatever else the harness has in its memory, which could be a key.
+ */
+export function asBytes(stream: Duplex): Duplex {
+  const [near, far] = duplexPair();
+  far.on("error", () => undefined).on("close", () => near.destroy());
+  pipeline(stream, near, stream, () => far.destroy());
+  return far;
 }
 
 /** Headers about one connection only, and those that say who is asking. */

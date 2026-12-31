@@ -12,7 +12,7 @@ import { removeSecrets, type SandboxSpec } from "@artisan/core";
 import { anthropicKey, EgressProxy } from "@artisan/sandbox";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 
-import { isPublic, onlyPublic } from "../src/egress-proxy.ts";
+import { asBytes, isPublic, onlyPublic } from "../src/egress-proxy.ts";
 import { makeCertificate } from "./certificate.ts";
 
 // How the proxy decides, with a server of the test's own as the internet. What a real sandbox can
@@ -76,7 +76,7 @@ function sandbox(given = network()) {
   proxy.serve(wire, given);
   const session = connectHttp2("http://harness", { createConnection: () => inside });
   sessions.push(session);
-  return () => session.request({ ":method": "POST" }, { endStream: false });
+  return () => asBytes(session.request({ ":method": "POST" }, { endStream: false }));
 }
 async function send(open: () => Duplex, options: RequestOptions, body = "") {
   const request = http.request({ createConnection: open, ...options });
@@ -212,6 +212,19 @@ it("says so when a host cannot be reached, and goes on serving", async () => {
   }
 });
 
+it.each([10, 10_000, 1_000_000])("passes on an answer of %i bytes unchanged", async (size) => {
+  const sent = "a".repeat(size);
+  answer = (_, response) => {
+    response.writeHead(200, { "x-long": "b".repeat(2000) }).end(sent);
+  };
+  const open = sandbox();
+  const answers = await Promise.all(Array.from({ length: 20 }, () => send(open, messages)));
+  for (const { body, headers } of answers) {
+    expect(body === sent).toBe(true);
+    expect(headers["x-long"]).toBe("b".repeat(2000));
+  }
+});
+
 it("does not let connections that are not read hold up the others", async () => {
   answer = (request, response) => {
     response.end(request.headers["x-size"] === "large" ? Buffer.alloc(5e6) : "small");
@@ -224,6 +237,27 @@ it("does not let connections that are not read hold up the others", async () => 
   });
   await Promise.all(waiting);
   expect((await send(open, messages)).body).toBe("small");
+});
+
+it("keeps a connection open while hundreds at once are broken off", async () => {
+  let finish = () => {};
+  answer = (_, response) => {
+    response.write("first, ");
+    finish = () => response.end("last");
+  };
+  const open = sandbox();
+  const request = http.request({ createConnection: open, ...messages }).end();
+  const [response] = (await once(request, "response")) as [IncomingMessage];
+  for (let round = 0; round < 20; round++) {
+    const closed = Array.from({ length: 400 }, async () => {
+      const stream = open();
+      setImmediate(() => stream.destroy());
+      await once(stream, "close");
+    });
+    await Promise.all(closed);
+  }
+  finish();
+  expect(await text(response)).toBe("first, last");
 });
 
 it("refuses a network that is not what it seems", () => {

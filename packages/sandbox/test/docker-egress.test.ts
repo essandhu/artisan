@@ -218,8 +218,8 @@ it("keeps a connection open while others are broken off by the thousand", async 
   await giveCertificate(ref);
   const code = `
     const kept = await secured("${LISTED}");
-    for (let i = 0; i < 80; i++) {
-      await Promise.all(Array.from({ length: 100 }, () => new Promise((resolve, reject) => {
+    for (let i = 0; i < 20; i++) {
+      await Promise.all(Array.from({ length: 400 }, () => new Promise((resolve, reject) => {
         const socket = net.connect(3128, "127.0.0.1", () => socket.resetAndDestroy());
         socket.on("close", resolve).on("error", reject);
       })));
