@@ -48,8 +48,9 @@ const plane = await startControlPlane({
   sandbox: {
     source: { kind: "image", name: "fake" },
     resources: { cpus: 1, memoryGb: 1 },
-    network: { allowedHosts: [], injectedCredentials: [] },
   },
+  agentNetwork: { allowedHosts: [], injectedCredentials: [] },
+  checkNetwork: { allowedHosts: [] },
 });
 if (values.database === undefined) {
   // Only made-up money is spent there, so it must not run out. The key makes this happen only once.
