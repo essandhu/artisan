@@ -59,6 +59,8 @@ interface Script {
   whileLoading?: () => Promise<void>;
   /** How many times in a row its agents' events cannot be read. */
   brokenReads?: number;
+  /** How many times in a row its agents cannot be looked up. */
+  brokenFinds?: number;
   /** Whether every answer to starting its agents is lost, though they do start. */
   startsUnheard?: boolean;
   /** Whether the first message and the first stop sent to its agents fail to arrive. */
@@ -156,7 +158,13 @@ export class World implements AgentRunner {
   }
 
   async find(idempotencyKey: string): Promise<AgentRef | null> {
-    const runner = this.#runners.get(idempotencyKey.split("/")[0] ?? "");
+    const runId = idempotencyKey.split("/")[0] ?? "";
+    const script = this.#scripts.get(runId);
+    if (script?.brokenFinds) {
+      script.brokenFinds--;
+      throw new Error("The connection was lost");
+    }
+    const runner = this.#runners.get(runId);
     return (await runner?.find(idempotencyKey)) ?? null;
   }
 

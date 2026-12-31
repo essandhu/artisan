@@ -34,6 +34,7 @@ const DEFAULT_TIMING: Timing = {
   stopGraceMs: 30_000,
   retryMs: 1000,
   callMs: 120_000,
+  followMs: 30_000,
 };
 
 export interface ControlPlaneOptions extends Omit<OutsideOptions, "timing"> {

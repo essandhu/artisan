@@ -23,11 +23,9 @@ beforeAll(async () => {
 const runCheck = async (checkId: string, maxSeconds: number) => {
   const check = { checkId, command: "pnpm check run-1", commit: "a".repeat(40), maxSeconds };
   const sandbox = await outside.createSandbox(checkId, 1);
-  const exit = await outside.followCheck(
-    "run-1",
-    check,
-    await outside.startCheck("run-1", sandbox, check),
-  );
+  const command = await outside.startCheck("run-1", sandbox, check);
+  let exit = await outside.followCheck("run-1", check, command, 0);
+  while (exit.kind === "running") exit = await outside.followCheck("run-1", check, command, 0);
   return { exit, log: await readArtifact(pool, "run-1", `${checkId}-log`) };
 };
 

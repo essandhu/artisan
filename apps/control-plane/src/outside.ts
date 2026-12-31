@@ -51,6 +51,8 @@ export interface Timing {
   retryMs: number;
   /** How long an outside call may take before it counts as failed. */
   callMs: number;
+  /** How long one step may follow an agent or a check, so that a restart repeats little. */
+  followMs: number;
 }
 
 export type SeenEvent = {
@@ -64,8 +66,6 @@ export interface AgentBatch {
   finished: Extract<AgentEvent, { type: "finished" }> | null;
   /** The last `seq` read. */
   seq: number;
-  /** How long this batch was waited for. */
-  workedMs: number;
   /** When the batch ended, so that the workflow need not read a clock itself. */
   now: number;
 }
@@ -76,25 +76,26 @@ export interface AlreadyKnown {
   messages: string[];
 }
 
-export type CheckExit =
-  | { kind: "exited"; code: number | null; durationMs: number }
-  | { kind: "timed_out"; durationMs: number }
-  | { kind: "ended_early"; durationMs: number }
-  | { kind: "requested"; durationMs: number };
+export type CheckProgress =
+  | { kind: "running" }
+  | { kind: "exited"; code: number | null }
+  | { kind: "timed_out" }
+  | { kind: "ended_early" }
+  | { kind: "requested" };
 
 export interface LeftByAgent {
   usage?: Extract<AgentEvent, { type: "usage" }>;
   transcript?: TranscriptRef;
   /** Messages it says it received. */
   confirmed: string[];
+  /** How it ended, if it did. */
+  finished?: Extract<AgentEvent, { type: "finished" }>;
 }
 
 const MAX_BATCH = 100;
 /** Events that arrive close together are written together. */
 const GATHER_MS = 50;
 const MAX_GATHER_MS = 500;
-/** Without anything new, a batch ends after this long, so that a restart repeats little. */
-const MAX_BATCH_WAIT_MS = 30_000;
 const MAX_LOG_BYTES = 100_000;
 /** How much of a failed check's output the agent is given. */
 const MAX_SHOWN_BYTES = 20_000;
@@ -114,6 +115,8 @@ export class Outside {
   readonly #database: Queryable;
   /** Open streams of agents' events, by agent, so that each batch need not start a new one. */
   readonly #agents = new Map<string, AgentStream>();
+  /** The same for the output of checks, by idempotency key, with the end of what each printed. */
+  readonly #checks = new Map<string, { reader: Reader<OutputChunk>; log: Tail }>();
 
   constructor(options: OutsideOptions, database: Queryable) {
     this.#options = options;
@@ -132,9 +135,19 @@ export class Outside {
     return this.#options.sandboxes.destroy(sandbox);
   }
 
-  async loadCode(runId: string, sandbox: SandboxRef, commit?: string): Promise<void> {
+  /** `workId` is the attempt or check that the code is for. */
+  async loadCode(
+    runId: string,
+    workId: string,
+    sandbox: SandboxRef,
+    commit?: string,
+  ): Promise<void> {
     const { repoId } = await readRun(this.#database, runId);
-    await this.#options.code.load(sandbox, { repoId, ...(commit !== undefined && { commit }) });
+    await this.#options.code.load(sandbox, {
+      idempotencyKey: `${runId}/${workId}/load`,
+      repoId,
+      ...(commit !== undefined && { commit }),
+    });
   }
 
   async saveCode(
@@ -185,18 +198,20 @@ export class Outside {
     ].join("\n\n");
   }
 
-  /**
-   * Ends an agent that no workflow is following any more, and returns what it has spent and where
-   * its transcript is. Both may be missing if it does not finish in time, or never started.
-   */
   findAgent(runId: string, attemptId: string, sandbox: SandboxRef): Promise<AgentRef | null> {
     return this.#options.runner.find(agentKey(runId, attemptId), sandbox);
   }
 
+  /** Ends an agent that no workflow is following any more, and returns what it left. */
   async endAgent(agent: AgentRef): Promise<LeftByAgent> {
     // What it spent is worth reading even if it will not stop.
     await this.stopAgent(agent, "stop").catch(() => undefined);
-    const until = Date.now() + this.#options.timing.stopGraceMs;
+    return this.readLeft(agent, this.#options.timing.stopGraceMs);
+  }
+
+  /** Reads all of an agent's events again, waiting no longer than this for it to finish. */
+  async readLeft(agent: AgentRef, waitMs: number): Promise<LeftByAgent> {
+    const until = Date.now() + waitMs;
     const stream = new AgentStream(this.#options.runner.events(agent, 0), 0);
     const left: LeftByAgent = { confirmed: [] };
     try {
@@ -206,6 +221,7 @@ export class Outside {
         if (event?.type === "usage") left.usage = event;
         if (event?.type === "steer_received") left.confirmed.push(event.messageId);
         if (event?.type === "finished") {
+          left.finished = event;
           if (event.transcript) left.transcript = event.transcript;
           break;
         }
@@ -272,14 +288,13 @@ export class Outside {
   }
 
   async #gather(runId: string, stream: AgentStream, known: AlreadyKnown, until: number) {
-    const { pollMs } = this.#options.timing;
+    const { pollMs, followMs } = this.#options.timing;
     const begunAt = Date.now();
     const events: SeenEvent[] = [];
     const end = (finished: AgentBatch["finished"] = null): AgentBatch => ({
       events,
       finished,
       seq: stream.seq,
-      workedMs: Date.now() - begunAt,
       now: Date.now(),
     });
 
@@ -306,7 +321,7 @@ export class Outside {
         if (now >= until) return end();
         continue;
       }
-      if (firstAt !== undefined || now >= until || now - begunAt >= MAX_BATCH_WAIT_MS) return end();
+      if (firstAt !== undefined || now >= until || now - begunAt >= followMs) return end();
       if (await this.#hasNews(runId, known)) return end();
     }
   }
@@ -340,14 +355,45 @@ export class Outside {
     });
   }
 
-  /** Waits for a check to exit, and keeps the end of its output. */
-  async followCheck(runId: string, check: StartedCheck, command: ExecRef): Promise<CheckExit> {
-    const { pollMs, stopGraceMs } = this.#options.timing;
+  /**
+   * Waits a while for a check to exit, and saves the end of its output if it did. `workedMs` is how
+   * long it has been followed before.
+   */
+  async followCheck(
+    runId: string,
+    check: StartedCheck,
+    command: ExecRef,
+    workedMs: number,
+  ): Promise<CheckProgress> {
+    const key = `${runId}/${check.checkId}`;
+    const open = this.#checks.get(key) ?? {
+      reader: new Reader<OutputChunk>(this.#options.sandboxes.output(command, 0)),
+      log: new Tail(MAX_LOG_BYTES),
+    };
+    this.#checks.set(key, open);
+    let progress: CheckProgress | undefined;
+    try {
+      progress = await this.#readCheck(runId, check, open, workedMs);
+      return progress;
+    } finally {
+      // After an error, the next step reads the output again from the start.
+      if (progress?.kind !== "running") {
+        open.reader.close();
+        this.#checks.delete(key);
+      }
+    }
+  }
+
+  async #readCheck(
+    runId: string,
+    check: StartedCheck,
+    { reader, log }: { reader: Reader<OutputChunk>; log: Tail },
+    workedMs: number,
+  ): Promise<CheckProgress> {
+    const { pollMs, stopGraceMs, followMs } = this.#options.timing;
     const begunAt = Date.now();
     // The provider ends a command that takes too long. This is for a provider that does not.
-    const until = begunAt + check.maxSeconds * 1000 + stopGraceMs;
-    const log = new Tail(MAX_LOG_BYTES);
-    const reader = new Reader<OutputChunk>(this.#options.sandboxes.output(command, 0));
+    const until = begunAt + check.maxSeconds * 1000 - workedMs + stopGraceMs;
     const saveLog = () =>
       saveArtifact(this.#database, runId, {
         id: logId(check.checkId),
@@ -355,33 +401,28 @@ export class Outside {
         content: log.bytes(),
       });
     let checkedAt = begunAt;
-    try {
-      for (;;) {
-        const item = await reader.next(pollMs);
-        const now = Date.now();
-        const durationMs = now - begunAt;
-        if (item?.done) throw new Error("The check's output ended before its exit");
-        if (item?.value.kind === "output") log.add(item.value.data);
-        if (item?.value.kind === "exit") {
-          const { code, reason } = item.value;
-          if (reason === "killed") return { kind: "ended_early", durationMs };
-          await saveLog();
-          if (reason === "timed_out") return { kind: "timed_out", durationMs };
-          return { kind: "exited", code, durationMs };
-        }
-        if (now >= until) {
-          await saveLog();
-          return { kind: "timed_out", durationMs };
-        }
-        // Also while output is arriving, because a check can print without a break.
-        if (now - checkedAt >= pollMs) {
-          checkedAt = now;
-          const { requested } = await readRun(this.#database, runId);
-          if (requested) return { kind: "requested", durationMs };
-        }
+    for (;;) {
+      const item = await reader.next(pollMs);
+      const now = Date.now();
+      if (item?.done) throw new Error("The check's output ended before its exit");
+      if (item?.value.kind === "output") log.add(item.value.data);
+      if (item?.value.kind === "exit") {
+        const { code, reason } = item.value;
+        if (reason === "killed") return { kind: "ended_early" };
+        await saveLog();
+        return reason === "timed_out" ? { kind: "timed_out" } : { kind: "exited", code };
       }
-    } finally {
-      reader.close();
+      if (now >= until) {
+        await saveLog();
+        return { kind: "timed_out" };
+      }
+      // Also while output is arriving, because a check can print without a break.
+      if (now - checkedAt >= pollMs) {
+        checkedAt = now;
+        const { requested } = await readRun(this.#database, runId);
+        if (requested) return { kind: "requested" };
+      }
+      if (now - begunAt >= followMs) return { kind: "running" };
     }
   }
 }

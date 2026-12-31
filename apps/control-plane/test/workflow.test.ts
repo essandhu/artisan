@@ -144,6 +144,65 @@ describe("a run", () => {
     expect(await runs.find("dropped", "check.started")).toHaveLength(1);
   });
 
+  it("follows a long check through many lost connections, and counts all of its time", async () => {
+    world.script("drops-often", {
+      attempts: [works()],
+      check: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        return 0;
+      },
+    });
+    const { sandboxes } = world;
+    const output = sandboxes.output.bind(sandboxes);
+    let drops = 0;
+    sandboxes.output = async function* (ref, afterByte) {
+      const lost = new Promise<never>((_, reject) => {
+        setTimeout(() => {
+          drops++;
+          reject(new Error("connection reset"));
+        }, 200);
+      });
+      const items = output(ref, afterByte)[Symbol.asyncIterator]();
+      for (;;) {
+        const item = await Promise.race([items.next(), lost]);
+        if (item.done) return;
+        yield item.value;
+      }
+    };
+    try {
+      await runs.begin("drops-often");
+      await runs.untilPassed("drops-often");
+    } finally {
+      sandboxes.output = output;
+    }
+    expect(drops).toBeGreaterThanOrEqual(5);
+    const [ended] = await runs.find("drops-often", "check.finished");
+    expect(ended?.payload.durationMs).toBeGreaterThan(1000);
+  });
+
+  it("loads code again with the same key, so that a slow load is joined", async () => {
+    world.script("slow-load", { attempts: [works()] });
+    const { code } = world;
+    const load = code.load.bind(code);
+    const keys: unknown[] = [];
+    code.load = async (sandbox, work) => {
+      keys.push(work.idempotencyKey);
+      if (keys.length === 1) throw new Error("Timed out");
+      await load(sandbox, work);
+    };
+    try {
+      await runs.begin("slow-load");
+      await runs.untilPassed("slow-load");
+    } finally {
+      code.load = load;
+    }
+    expect(keys).toEqual([
+      "slow-load/attempt-1/load",
+      "slow-load/attempt-1/load",
+      "slow-load/check-1/load",
+    ]);
+  });
+
   it("pauses when a check fails three times, and counts again after a person steps in", async () => {
     let checks = 0;
     world.script("keeps-failing", {

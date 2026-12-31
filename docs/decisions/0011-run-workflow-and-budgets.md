@@ -16,8 +16,9 @@
 - Approving, pausing, resuming and stopping are small workflows, because each may have to start another one. Creating and steering a run are plain transactions, so that text a person typed never enters DBOS's tables. A command's key is saved in the same transaction as its effect, so a repeat is recognised even after its workflow was cancelled.
 - A check may use all the time the run has left. If that runs out, the check could not run and the run pauses at its limit, because this says nothing about the code.
 - A run's time counts only while the harness follows an agent or a check, so an outage does not use it up. `attempt.finished` says how long that was.
-- Every outside call has a time limit, because one that hangs would hold up a pause and the limits. Stopping an agent, or passing it a message, takes at most the 30 seconds an agent gets to stop.
-- Recovery saves code only if it finds an agent. Without one, the repo may have been only partly loaded.
+- Every outside call has a time limit, because one that hangs would hold up a pause and the limits. Stopping an agent, or passing it a message, takes at most the 30 seconds an agent gets to stop. Then the harness takes up to 10 more to read what the agent left, and destroys the sandbox.
+- A call that took too long may still finish later. So loading code takes an idempotency key too, and a retry joins the load under way.
+- Recovery looks for an agent until it gets an answer. It saves code only if it finds one. Without one, the repo may have been only partly loaded.
 - The workflow version is a hash of the source files of `apps/control-plane`, `packages/core` and `packages/db`, and of the installed DBOS version, because workflows save results that all of these shape. At startup, a run whose workflow began with other code has its work ended and is paused.
 - `CodeTransfer` in `packages/core` moves commits in and out of a sandbox. Tests use a fake one until task 13.
 

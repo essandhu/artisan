@@ -428,3 +428,65 @@ it("does not repeat a message that an agent confirmed while no server was there"
   await runs.whyPaused("confirmed");
   expect(await runs.find("confirmed", "steer.delivered")).toHaveLength(1);
 }, 60_000);
+
+it("keeps the work of an agent that recovery could not look up at first", async () => {
+  const world = new World();
+  world.script("unfound", {
+    attempts: [agent(usage(1000), [500, usage(600_000)], [3_600_000, finished()])],
+    speed: "normal",
+    brokenFinds: 8,
+  });
+  await draft("unfound");
+  start(world, { approve: "unfound" });
+  await runs.untilEvent("unfound", "spend.recorded");
+  await kill();
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+
+  start(world, { version: "v2" });
+  await runs.whyPaused("unfound");
+  const [ended] = await runs.find("unfound", "attempt.finished");
+  expect(ended?.payload.commit).toBeDefined();
+  expect((await readRunBudget(database.pool, "unfound")).spentMicroUsd).toBe(600_000);
+}, 60_000);
+
+it("counts what an agent spent if the server restarts while stopping it", async () => {
+  const world = new World();
+  world.ignoresStop = true;
+  const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
+  world.script("stopping", {
+    attempts: [
+      agent(
+        usage(1000),
+        [1500, usage(400_000)],
+        [1600, { type: "finished", outcome: "completed", transcript }],
+      ),
+    ],
+    speed: "normal",
+  });
+  await draft("stopping");
+  const dying = start(world, {
+    approve: "stopping",
+    beforeReply: (call) => {
+      if (call === "stop") dying.kill("SIGKILL");
+    },
+  });
+  await runs.untilEvent("stopping", "spend.recorded");
+  await inTransaction(database.pool, (tx) =>
+    recordRunEvent(tx, {
+      type: "run.pause_requested",
+      version: 1,
+      runId: "stopping",
+      actor: { kind: "user", id: "erick" },
+      payload: {},
+    }),
+  );
+  await once(dying, "exit");
+  // Longer than an agent gets to stop.
+  await new Promise((resolve) => setTimeout(resolve, 2000));
+
+  start(world);
+  await runs.whyPaused("stopping");
+  expect((await readRunBudget(database.pool, "stopping")).spentMicroUsd).toBe(400_000);
+  const [ended] = await runs.find("stopping", "attempt.finished");
+  expect(ended?.payload).toMatchObject({ outcome: "completed", transcript });
+}, 60_000);

@@ -1,7 +1,7 @@
-import type { AttemptFailure, SandboxRef, TranscriptRef } from "@artisan/core";
+import type { AttemptFailure, ExecRef, SandboxRef, TranscriptRef } from "@artisan/core";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 
-import type { AgentBatch, AlreadyKnown, Outside } from "./outside.ts";
+import type { AgentBatch, AlreadyKnown, CheckProgress, Outside } from "./outside.ts";
 import { plainText, toProblem, withLimit, type Problem, type Result } from "./problem.ts";
 import {
   closeUnfinishedWork,
@@ -25,6 +25,7 @@ import {
 import type { Transact } from "./transact.ts";
 
 type Next = "build" | "check" | "nothing";
+type CheckEnded = Exclude<CheckProgress, { kind: "running" }>;
 
 /** Any longer and a person would wonder whether the run is stuck. */
 const MAX_RETRY_MS = 60_000;
@@ -104,7 +105,7 @@ export class RunWorkflow {
       const keep: KeptWork = { attemptId, workedMs };
       kept.push(keep);
       if (!sandbox || branch === null) continue;
-      const ended = await this.#endAgent(runId, attemptId, sandbox);
+      const ended = await this.#endAgent(runId, attemptId, sandbox, Infinity);
       // Without an agent there is no work, and the code may have been only partly loaded.
       if (!ended) continue;
       const saved = await this.#retry("save-code", () =>
@@ -146,15 +147,19 @@ export class RunWorkflow {
 
   /**
    * Stops an agent that nothing is following, records what it left and returns its transcript.
-   * Returns nothing if no agent was found.
+   * Returns nothing if no agent was found. `tries` is how often to look for it: recovery never gives
+   * up, because it would then destroy work without knowing that there is any.
    */
   async #endAgent(
     runId: string,
     attemptId: string,
     sandbox: SandboxRef,
+    tries = TRIES,
   ): Promise<{ transcript?: TranscriptRef } | undefined> {
-    const found = await this.#retry("find-agent", () =>
-      this.#outside.findAgent(runId, attemptId, sandbox),
+    const found = await this.#retry(
+      "find-agent",
+      () => this.#outside.findAgent(runId, attemptId, sandbox),
+      { tries },
     );
     const agent = found.ok ? found.value : null;
     if (!agent) return undefined;
@@ -219,7 +224,7 @@ export class RunWorkflow {
     worked: { ms: number },
   ): Promise<AttemptEnd> {
     const loaded = await this.#retry("load-code", () =>
-      this.#outside.loadCode(runId, sandbox, attempt.commit),
+      this.#outside.loadCode(runId, attempt.attemptId, sandbox, attempt.commit),
     );
     if (!loaded.ok) return failed(loaded.problem);
 
@@ -270,6 +275,7 @@ export class RunWorkflow {
         () => this.#outside.readAgent(runId, agent, seq, known, until),
         Infinity,
       );
+      worked.ms += read.ms;
       if (!read.ok) {
         if (read.problem.reason === "sandbox_lost" || ++failures >= TRIES) {
           return giveUp(read.problem);
@@ -280,14 +286,24 @@ export class RunWorkflow {
       failures = 0;
       const batch = read.value;
       seq = batch.seq;
-      worked.ms += batch.workedMs;
 
       const progress = await this.#transact("record-progress", (tx) =>
         recordProgress(tx, runId, attempt, batch.events),
       );
       if (batch.finished) return toAttemptEnd(batch.finished, stop?.reason);
       if (stop && batch.now >= stop.deadline) {
-        // Destroying the sandbox ends the agent for certain.
+        // The server may have been away since it asked the agent to stop. So this reads whatever is
+        // left, and then destroying the sandbox ends the agent for certain.
+        const left = await this.#retry(
+          "read-left",
+          () => this.#outside.readLeft(agent, this.#options.stopGraceMs / 3),
+          { limitMs: Infinity },
+        );
+        if (left.ok) {
+          const { attemptId } = attempt;
+          await this.#transact("record-left", (tx) => recordLeft(tx, runId, attemptId, left.value));
+          if (left.value.finished) return toAttemptEnd(left.value.finished, stop.reason);
+        }
         return { outcome: stop.reason === "limit_reached" ? "limit_reached" : "interrupted" };
       }
 
@@ -331,24 +347,41 @@ export class RunWorkflow {
       recordSandbox(tx, runId, sandbox, use),
     );
 
+    let workedMs = 0;
+    const followToEnd = async (command: ExecRef): Promise<Result<CheckEnded>> => {
+      for (let failures = 0; ;) {
+        const step = await this.#step(
+          "follow-check",
+          () => this.#outside.followCheck(runId, check, command, workedMs),
+          Infinity,
+        );
+        workedMs += step.ms;
+        if (step.ok) {
+          const progress = step.value;
+          if (progress.kind !== "running") return { ok: true, value: progress };
+          failures = 0;
+          continue;
+        }
+        if (step.problem.reason === "sandbox_lost" || ++failures >= TRIES) return step;
+        await DBOS.sleepms(this.#wait(failures));
+      }
+    };
     const run = async (): Promise<CheckEnd> => {
       if (requested) return { result: "could_not_run", durationMs: 0 };
       const loaded = await this.#retry("load-code", () =>
-        this.#outside.loadCode(runId, sandbox, check.commit),
+        this.#outside.loadCode(runId, check.checkId, sandbox, check.commit),
       );
       if (!loaded.ok) return couldNotRun(loaded.problem);
       const command = await this.#retry("start-check-command", () =>
         this.#outside.startCheck(runId, sandbox, check),
       );
       if (!command.ok) return couldNotRun(command.problem);
-      const followed = await this.#retry(
-        "follow-check",
-        () => this.#outside.followCheck(runId, check, command.value),
-        { limitMs: Infinity },
-      );
-      if (!followed.ok) return couldNotRun(followed.problem);
+      const followed = await followToEnd(command.value);
+      // Each step of following it counts, also one that failed.
+      const durationMs = workedMs;
+      if (!followed.ok) return { ...couldNotRun(followed.problem), durationMs };
 
-      const { kind, durationMs } = followed.value;
+      const { kind } = followed.value;
       if (kind === "requested") return { result: "could_not_run", durationMs };
       if (kind === "ended_early") {
         const message = "The check was cut off before it finished.";
@@ -391,21 +424,21 @@ export class RunWorkflow {
     });
   }
 
-  /** Only a call that limits its own time may go without a limit here. */
+  /** Also measures the call. Only one that limits its own time may go without a limit here. */
   #step<T>(
     name: string,
     work: () => Promise<T>,
     limitMs = this.#options.callMs,
-  ): Promise<Result<T>> {
+  ): Promise<Result<T> & { ms: number }> {
     return DBOS.runStep(
-      async (): Promise<Result<T>> => {
+      async (): Promise<Result<T> & { ms: number }> => {
+        const begunAt = Date.now();
+        const ms = () => Math.max(0, Date.now() - begunAt);
         try {
-          return {
-            ok: true,
-            value: await (limitMs === Infinity ? work() : withLimit(work, limitMs)),
-          };
+          const value = await (limitMs === Infinity ? work() : withLimit(work, limitMs));
+          return { ok: true, value, ms: ms() };
         } catch (error) {
-          return { ok: false, problem: toProblem(error) };
+          return { ok: false, problem: toProblem(error), ms: ms() };
         }
       },
       { name },
