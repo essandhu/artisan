@@ -481,6 +481,15 @@ describe("removing secrets from text that arrives in pieces", () => {
     expect(stream.add(text) + stream.end()).toBe(text.replace(BEGIN, "[removed]"));
   });
 
+  it.each(["a=a=b;", "a=b;", "a=a", "a=a=b; "])("is quick on many short cookies: %j", (part) => {
+    const begunAt = performance.now();
+    // Short, because a pattern that tries every split would take hours on this already.
+    removeSecrets(`Cookie: ${part.repeat(60)}!`);
+    expect(performance.now() - begunAt).toBeLessThan(100);
+    removeSecrets(`Cookie: ${part.repeat(20_000)}!`);
+    expect(performance.now() - begunAt).toBeLessThan(2000);
+  });
+
   it.each([" a:", " a: ", "\na: ", "\n\na: a", "\\na: ", "\n", " \n", "\na: \n "])(
     "is quick on what may be the header lines of a key: %j",
     (part) => {

@@ -55,8 +55,12 @@ const NOT_A_GROUP = String.raw`(?!\d{1,6}(?:\W|$))`;
 /** As in `host:3000,` and `ssh://git:22@host`. A tag such as `image:22@sha256:…` is no secret either. */
 const NOT_A_PORT = String.raw`(?!\d{1,5}[,;)@])`;
 const COOKIE_CHAR = `(?!;)${VALUE_CHAR}`;
-/** One cookie, up to the next, so that a sentence after the last one stays. */
-const COOKIE = String.raw`[\w.-]{1,60}=(?:${COOKIE_CHAR})*(?:;[${SPACE}]{0,3}(?=[\w.-]{1,60}=))?`;
+const COOKIE = String.raw`[\w.-]{1,60}=`;
+/**
+ * A cookie with others after it. The sentence after the last one stays. Each has to end in `;`,
+ * because a value can hold `=` too, and there must be only one way to divide a text into cookies.
+ */
+const COOKIE_BEFORE = String.raw`${COOKIE}(?:${COOKIE_CHAR})*;[${SPACE}]{0,3}(?=${COOKIE})`;
 /** A user and password in base64, as registries keep them. Not every one has a digit. */
 const BASE64 = String.raw`(?=[a-z+/]{0,200}[A-Z\d=])(?:[A-Za-z0-9+/]{4}){2,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?`;
 
@@ -168,7 +172,7 @@ const PATTERNS = [
   `(?<=curl(?=[${SPACE}])[^\\n]{0,500}[${SPACE}](?:-u|--user)[${SPACE}=]{1,3}${QUOTE}?[^${SPACE}"':/]{1,100}:)${NOT_A_PLACEHOLDER}${VALUE_CHAR}{4,}`,
   String.raw`(?<=machine[${SPACE}\n]{1,9}(?:localhost|[\w-]{1,60}\.[\w.-]{1,100})[${SPACE}\n]{1,9}login[${SPACE}\n]{1,9}${VALUE_CHAR}{1,100}[${SPACE}\n]{1,9}password[${SPACE}\n]{1,9})${NOT_A_PLACEHOLDER}${VALUE_CHAR}{4,}`,
   `(?<=login[${SPACE}]{1,3}${VALUE_CHAR}{1,100}[${SPACE}]{1,3}password[${SPACE}]{1,3})${NOT_CODE}${LOOKS_SECRET}${VALUE_CHAR}{4,}`,
-  String.raw`(?<=${anyCase("cookie")}${IS}${QUOTE}?)(?=(?:${COOKIE}){0,50}[\w.-]{1,60}=(?:${COOKIE_CHAR}){8})(?:${COOKIE}){1,200}`,
+  String.raw`(?<=${anyCase("cookie")}${IS}${QUOTE}?)(?=(?:${COOKIE_BEFORE}){0,50}${COOKIE}(?:${COOKIE_CHAR}){8})(?:${COOKIE_BEFORE}){0,199}${COOKIE}(?:${COOKIE_CHAR})*`,
 ];
 const SECRET = new RegExp(PATTERNS.join("|"), "g");
 
@@ -295,7 +299,9 @@ export class SecretStream {
     if (to <= this.#returned) return "";
     const { cleaned, end, crossing = end } = cleanPart(this.#text, this.#returned, to);
     // The rest of a secret can only be recognised by its start, and a cookie by those before it.
-    const cookies = Math.max(end - MAX_HELD, startOfCookies(this.#text, end) - MAX_BEFORE);
+    const before = Math.max(0, end - MAX_HELD, startOfCookies(this.#text, end) - MAX_BEFORE);
+    // Lines of code can look like a run of cookies, and keeping those would be slow.
+    const cookies = /cookie/i.test(this.#text.slice(before, end)) ? before : end;
     const forget = Math.max(0, end - MAX_SECRET, Math.min(end - MAX_BEFORE, crossing, cookies));
     this.#text = this.#text.slice(forget);
     this.#returned = end - forget;
