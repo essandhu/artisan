@@ -208,7 +208,7 @@ importers:
         version: 8.79.0(eslint@10.17.0)(typescript@6.0.3)
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8))
+        version: 5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(yaml@2.9.1))
 
   packages/core:
     dependencies:
@@ -217,11 +217,21 @@ importers:
         version: 4.6.7
 
   packages/db:
-    devDependencies:
-      '@types/pg':
+    dependencies:
+      '@artisan/core':
+        specifier: workspace:*
+        version: link:../core
+      pg:
         specifier: ^8.23.1
         version: 8.23.1
-      pg:
+    devDependencies:
+      '@dbos-inc/dbos-sdk':
+        specifier: ^5.9.0
+        version: 5.9.0
+      '@dbos-inc/node-pg-datasource':
+        specifier: ^5.9.0
+        version: 5.9.0(@dbos-inc/dbos-sdk@5.9.0)
+      '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
 
@@ -232,6 +242,21 @@ packages:
 
   '@cacheable/utils@2.5.2':
     resolution: {integrity: sha512-tg+/fHidqcD3cDa1n3CzrGjCVL9UzxP4UORvMgNtR1qSa3k95v8qkD3JfigHJwkoyec3ewI4pDlSIvWbs709pQ==}
+
+  '@dbos-inc/dbos-sdk@5.9.0':
+    resolution: {integrity: sha512-xgcj/cWlBXnlEN40JBGH30Wexi64UetziQEbFb2wyWnytePtrot7JRTnpOvu5mRh4hYP1dZM7wWaA0fSyjn7Tw==}
+    engines: {node: '>=20'}
+    hasBin: true
+    peerDependencies:
+      '@dbos-inc/dbos-enterprise': ~5.9.0
+    peerDependenciesMeta:
+      '@dbos-inc/dbos-enterprise':
+        optional: true
+
+  '@dbos-inc/node-pg-datasource@5.9.0':
+    resolution: {integrity: sha512-CjQLH0yK2Y+9i9DJT37OZhoaJjws6VmuGzXzk9Faua2K1Us+g5GKz/3goGnNPVNtMkuRkR6EL7+Q+j9xgm6TlQ==}
+    peerDependencies:
+      '@dbos-inc/dbos-sdk': '*'
 
   '@eslint-community/eslint-utils@4.10.1':
     resolution: {integrity: sha512-cuadcxVFE8sDK6iWJbs8Sn0av2Nrh2QSGQhVlBW9AaAHqHwjWsZHT8LJ4hFGPh7ASBV2deFdM7H/DPjulmh8rg==}
@@ -559,6 +584,14 @@ packages:
     resolution: {integrity: sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==}
     engines: {node: '>=18'}
 
+  commander@12.1.0:
+    resolution: {integrity: sha512-Vw8qHK3bZM9y/P10u3Vib8o/DdkvA2OtPtZvD871QKjy74Wj1WSKFILMPRPSdUSx5RFK1arlJzEtA4PkFgnbuA==}
+    engines: {node: '>=18'}
+
+  copy-anything@3.0.5:
+    resolution: {integrity: sha512-yCEafptTtb4bk7GLEQoM8KVJpxAfdBJYaXyzQEgQQQgYrZiDp8SJmGKlYza6CYjEDNstAdNdKA3UuoULlEbS6w==}
+    engines: {node: '>=12.13'}
+
   cross-spawn@7.1.2:
     resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
@@ -711,6 +744,10 @@ packages:
   is-glob@4.0.3:
     resolution: {integrity: sha512-xelSayHH36ZgE7ZWhli7pW34hNbNl8Ojv5KVmkJD4hBdD3th8Tfk9vYasLM+mXWOZhFkgZfxhLSnrwRr4elSSg==}
     engines: {node: '>=0.10.0'}
+
+  is-what@4.1.16:
+    resolution: {integrity: sha512-ZhMwEosbFJkA0YhFnNDgTM4ZxDRsS6HqTo7qsZM08fehyRYIYa0yHu5R6mgo1n/8MgaPBXiPimPD77baVFYg+A==}
+    engines: {node: '>=12.13'}
 
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
@@ -942,6 +979,10 @@ packages:
     engines: {node: '>=10'}
     hasBin: true
 
+  serialize-error@8.1.0:
+    resolution: {integrity: sha512-3NnuWfM6vBYoy5gZFvHiYsVbafvI9vZv/+jlIigFn4oP4zjNPK3LhcY0xSCgeb1a5L8jO71Mit9LlNoi2UfDDQ==}
+    engines: {node: '>=10'}
+
   shebang-command@2.0.0:
     resolution: {integrity: sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA==}
     engines: {node: '>=8'}
@@ -960,6 +1001,10 @@ packages:
 
   std-env@4.3.0:
     resolution: {integrity: sha512-OtU/EgQ1kIm5KwqQpBC6ZEMXrZRui11w8zgfTWp8cdO9B8OaPsbA8bTHO2P+HNo1VlUTGMVBwPhydu6poeXiag==}
+
+  superjson@1.13.3:
+    resolution: {integrity: sha512-mJiVjfd2vokfDxsQPOwJ/PtanO87LhpYY88ubI5dUB1Ab58Txbyje3+jpm+/83R/fevaq/107NNhtYBLuoTrFg==}
+    engines: {node: '>=10'}
 
   tinybench@6.2.6:
     resolution: {integrity: sha512-0VTuwLCnhglnPcrN1N4QAE2OIjYP25YJy6/o5YEYG6I9vrJ+z60WX4tLgozOyxo4M5P0XwLO/SnwPfH+mlR/Yg==}
@@ -982,6 +1027,10 @@ packages:
   type-check@0.4.0:
     resolution: {integrity: sha512-XleUoc9uwGXqjWwXaUTZAmzMcFZ5858QA2vvx1Ur5xIcixXIP+8LnFDgRplU30us6teqdlskFfu+ae4K79Ooew==}
     engines: {node: '>= 0.8.0'}
+
+  type-fest@0.20.2:
+    resolution: {integrity: sha512-Ne+eE4r0/iWnpAxD852z3A+N0Bt5RN//NjJwRd2VFHEmrywxf5vsZlh4R6lixl6B+wz/8d+maTSAkN1FIkI3LQ==}
+    engines: {node: '>=10'}
 
   typescript-eslint@8.79.0:
     resolution: {integrity: sha512-X0NgCgaj+3dIQieK/Z0d2ws/eHkrl81d6hNgjuSwh5ELU83MVDxhmwsrzgd2o5cVdKNq2FuWRgcbBT83tfsUEQ==}
@@ -1103,6 +1152,11 @@ packages:
     resolution: {integrity: sha512-LKYU1iAXJXUgAXn9URjiu+MWhyUXHsvfp7mcuYm9dSUKK0/CjtrUwFAxD82/mCWbtLsGjFIad0wIsod4zrTAEQ==}
     engines: {node: '>=0.4'}
 
+  yaml@2.9.1:
+    resolution: {integrity: sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==}
+    engines: {node: '>= 14.6'}
+    hasBin: true
+
   yocto-queue@0.1.0:
     resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
     engines: {node: '>=10'}
@@ -1123,6 +1177,24 @@ snapshots:
     dependencies:
       hashery: 3.0.6
       keyv: 5.6.0
+
+  '@dbos-inc/dbos-sdk@5.9.0':
+    dependencies:
+      commander: 12.1.0
+      pg: 8.23.1
+      serialize-error: 8.1.0
+      superjson: 1.13.3
+      yaml: 2.9.1
+    transitivePeerDependencies:
+      - pg-native
+
+  '@dbos-inc/node-pg-datasource@5.9.0(@dbos-inc/dbos-sdk@5.9.0)':
+    dependencies:
+      '@dbos-inc/dbos-sdk': 5.9.0
+      pg: 8.23.1
+      superjson: 1.13.3
+    transitivePeerDependencies:
+      - pg-native
 
   '@eslint-community/eslint-utils@4.10.1(eslint@10.17.0)':
     dependencies:
@@ -1365,14 +1437,14 @@ snapshots:
       '@typescript-eslint/types': 8.79.0
       eslint-visitor-keys: 5.0.1
 
-  '@vitest/mocker@5.1.2(vite@8.4.6(@types/node@22.20.8))':
+  '@vitest/mocker@5.1.2(vite@8.4.6(@types/node@22.20.8)(yaml@2.9.1))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
       estree-walker: 3.0.3
       magic-string: 1.5.4
     optionalDependencies:
-      vite: 8.4.6(@types/node@22.20.8)
+      vite: 8.4.6(@types/node@22.20.8)(yaml@2.9.1)
 
   '@vitest/spy@5.1.2': {}
 
@@ -1406,6 +1478,12 @@ snapshots:
       qified: 0.13.4
 
   chai@6.3.0: {}
+
+  commander@12.1.0: {}
+
+  copy-anything@3.0.5:
+    dependencies:
+      is-what: 4.1.16
 
   cross-spawn@7.1.2:
     dependencies:
@@ -1550,6 +1628,8 @@ snapshots:
   is-glob@4.0.3:
     dependencies:
       is-extglob: 2.1.1
+
+  is-what@4.1.16: {}
 
   isexe@2.0.0: {}
 
@@ -1749,6 +1829,10 @@ snapshots:
 
   semver@7.8.6: {}
 
+  serialize-error@8.1.0:
+    dependencies:
+      type-fest: 0.20.2
+
   shebang-command@2.0.0:
     dependencies:
       shebang-regex: 3.0.0
@@ -1760,6 +1844,10 @@ snapshots:
   split2@4.2.0: {}
 
   std-env@4.3.0: {}
+
+  superjson@1.13.3:
+    dependencies:
+      copy-anything: 3.0.5
 
   tinybench@6.2.6: {}
 
@@ -1777,6 +1865,8 @@ snapshots:
   type-check@0.4.0:
     dependencies:
       prelude-ls: 1.2.1
+
+  type-fest@0.20.2: {}
 
   typescript-eslint@8.79.0(eslint@10.17.0)(typescript@6.0.3):
     dependencies:
@@ -1799,7 +1889,7 @@ snapshots:
     dependencies:
       punycode: 2.3.1
 
-  vite@8.4.6(@types/node@22.20.8):
+  vite@8.4.6(@types/node@22.20.8)(yaml@2.9.1):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
@@ -1810,11 +1900,12 @@ snapshots:
       '@types/node': 22.20.8
       fsevents: 2.3.3
       napi-windows-process-start-time: 0.1.0
+      yaml: 2.9.1
 
-  vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)):
+  vitest@5.1.2(@types/node@22.20.8)(vite@8.4.6(@types/node@22.20.8)(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@22.20.8))
+      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@22.20.8)(yaml@2.9.1))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
@@ -1825,7 +1916,7 @@ snapshots:
       tinybench: 6.2.6
       tinyexec: 1.6.0
       tinyglobby: 0.2.17
-      vite: 8.4.6(@types/node@22.20.8)
+      vite: 8.4.6(@types/node@22.20.8)(yaml@2.9.1)
       why-is-node-running: 3.2.1
     optionalDependencies:
       '@types/node': 22.20.8
@@ -1841,6 +1932,8 @@ snapshots:
   word-wrap@1.2.5: {}
 
   xtend@4.0.2: {}
+
+  yaml@2.9.1: {}
 
   yocto-queue@0.1.0: {}
 

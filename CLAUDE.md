@@ -12,6 +12,7 @@ Needs Node 22.18 or later, pnpm and Docker.
 | --- | --- |
 | `pnpm install` | Install dependencies |
 | `pnpm db:up` | Start Postgres and wait until it is ready. Run this before the tests |
+| `pnpm db:migrate` | Apply new migrations to the local database. Tests do not need it, because they create their own databases |
 | `pnpm check` | Every check: formatting, lint, types and tests. CI runs the same command |
 | `pnpm test` | All tests. Add a path to run one file: `pnpm test packages/db/test/postgres.test.ts` |
 | `pnpm lint` | ESLint |

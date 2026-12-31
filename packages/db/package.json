@@ -3,8 +3,13 @@
   "private": true,
   "type": "module",
   "exports": "./src/index.ts",
-  "devDependencies": {
-    "@types/pg": "^8.23.1",
+  "dependencies": {
+    "@artisan/core": "workspace:*",
     "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@dbos-inc/dbos-sdk": "^5.9.0",
+    "@dbos-inc/node-pg-datasource": "^5.9.0",
+    "@types/pg": "^8.23.1"
   }
 }

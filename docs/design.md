@@ -202,6 +202,11 @@ interface RunEvent {
 
 Stage 1 has 28 event types, defined with their schemas in `packages/core/src/events.ts`. An event with a missing, unknown or invalid field is rejected.
 
+Stage 1 has tables for repo, run, brief, task, attempt, check result and event, in `packages/db/migrations`. The other records arrive with the features that need them.
+
+- **One way to write:** `recordRunEvent` in `packages/db` locks the run, applies the event, updates the tables and adds the event to the log. The caller's transaction commits all of it or none.
+- **Order:** the lock makes writers to one run take turns, so `seq` has no gaps or repeats and times follow the same order.
+- **Fixed history:** the database refuses to change or delete an event or a brief version. Editing a brief adds a version, and an approval or edit based on an older version is refused.
 - **State changes:** only an event can change a run's state, through `applyRunEvent` in `packages/core`. A replay therefore always reaches the stored state.
 - **Authority:** each type names who may record it. Approving, editing, steering, resuming, stopping and raising limits need a user, so hidden instructions cannot approve a run.
 - **Money:** amounts are whole millionths of a dollar. An attempt's cost is recorded as a running total, so a repeated report cannot count twice.
