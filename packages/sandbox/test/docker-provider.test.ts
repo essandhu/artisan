@@ -17,7 +17,14 @@ vi.setConfig({ testTimeout: 120_000, hookTimeout: 120_000 });
 
 /** Whether this Docker can keep the system from ending a sandbox's own processes. */
 const canSpare = await docker(
-  ...["run", "--rm", "--oom-score-adj=-1000", "--entrypoint=true", TEST_IMAGE],
+  ...[
+    "run",
+    "--rm",
+    "--oom-score-adj=-1000",
+    "--cap-add=SYS_RESOURCE",
+    "--entrypoint=true",
+    TEST_IMAGE,
+  ],
 ).then(
   () => true,
   () => false,
@@ -96,13 +103,56 @@ it("makes commands the first to go when memory runs out, and spares the rest if 
   if (process.env["CI"]) expect(canSpare).toBe(true);
 
   const ref = await create();
+  // Waits, because a supervisor raises its own score for the moment in which it starts a command.
   const score = async (script: string) =>
-    Number((await run(ref, "sh", "-c", `cat /proc/${script}/oom_score_adj`)).output);
+    Number((await run(ref, "sh", "-c", `sleep 0.3; cat /proc/${script}/oom_score_adj`)).output);
   expect(await score("self")).toBe(500);
   // The container's first process, and the supervisor of this command.
   const spared = canSpare ? -1000 : 0;
   expect(await score("1")).toBe(spared);
   expect(await score("$PPID")).toBe(spared);
+});
+
+it("does not let a command protect itself from being ended when memory runs out", async () => {
+  const ref = await create();
+  const script = "echo -1000 >/proc/self/oom_score_adj; cat /proc/self/oom_score_adj";
+  expect((await run(ref, "sh", "-c", `(${script}) 2>/dev/null`)).output).toBe("500\n");
+});
+
+it("does not let a command answer in place of a helper", async () => {
+  const ref = await create();
+  await run(ref, "mkfifo", "/tmp/pipe");
+  // A preview's helper stays for as long as its connection, so there is time to look at it.
+  const server = "net.createServer(() => console.log('open')).listen(3000, '127.0.0.1')";
+  const serving = await exec(ref, "node", "-e", `${server}.on('listening', () => console.log(1))`);
+  await waitForOutput(serving);
+  const { url } = await provider.preview(ref, 3000);
+  const page = fetch(url).catch(() => undefined);
+  await vi.waitFor(async () => {
+    expect(await processes(ref)).toContain("relay 3000");
+  }, 10_000);
+  const find = "for p in /proc/[0-9]*; do grep -qs relay $p/cmdline && echo $p; done";
+  const helpers = (await run(ref, "sh", "-c", `${find} | grep -v self`)).output.split("\n");
+  let looked = 0;
+  for (const folder of helpers.filter((name) => name !== "")) {
+    const args = (await run(ref, "sh", "-c", `tr '\\0' ' ' <${folder}/cmdline`)).output;
+    if (!args.trimEnd().endsWith("relay 3000")) continue;
+    looked++;
+    expect((await run(ref, "ls", `${folder}/fd`)).exit.code).toBeGreaterThan(0);
+    expect((await run(ref, "sh", "-c", `kill -9 ${folder.slice(6)}`)).exit.code).toBeGreaterThan(0);
+  }
+  expect(looked).toBeGreaterThan(0);
+  await provider.destroy(ref);
+  await page;
+});
+
+it("starts a command on a retry if nothing came to watch over it the first time", async () => {
+  const ref = await create();
+  const command = { idempotencyKey: "retried", argv: ["echo", "ran"], maxSeconds: 60 };
+  const folder = `/artisan/commands/${containerName("retried").slice("artisan-".length)}`;
+  await docker("exec", ref.id, "sh", "-c", `mkdir ${folder}; echo {} >${folder}/command`);
+  await expect(provider.exec(ref, command)).rejects.toMatchObject({ code: "unavailable" });
+  expect((await follow(await provider.exec(ref, command))).output).toBe("ran\n");
 });
 
 it("ends a sandbox when its time is up, without any help from the harness", async () => {
@@ -120,6 +170,24 @@ it("counts a sandbox as lost once its time is up, even if its own timer stood st
   await delay(3000);
   await expect(provider.readFile(ref, "a.txt", 1)).rejects.toMatchObject({ code: "lost" });
   expect(await exists(ref.id)).toBe(false);
+});
+
+it("stops waiting for a paused sandbox once its time is up", async () => {
+  const ref = await create({ maxMinutes: 3 / 60 });
+  await docker("pause", ref.id);
+  await expect(run(ref, "echo")).rejects.toMatchObject({ code: "lost" });
+});
+
+it("makes a new sandbox when the one with the same key is past its time", async () => {
+  const wanted = spec({ maxMinutes: 3 / 60 });
+  const old = await provider.create(wanted);
+  created.push(old);
+  await docker("pause", old.id);
+  await delay(3000);
+  const ref = await provider.create({ ...wanted, maxMinutes: 5 });
+  created.push(ref);
+  expect(ref.id).not.toBe(old.id);
+  expect((await run(ref, "echo", "ready")).output).toBe("ready\n");
 });
 
 it("removes a sandbox that was made but never started, after its time", async () => {
@@ -200,6 +268,22 @@ it("kills everything that a command started, even in a session of its own", asyn
   expect(await processes(ref)).toContain("sleep 1234");
   await provider.kill(command);
   expect(await processes(ref)).not.toContain("sleep 1234");
+});
+
+it("can still kill a command that has used up every process it may have", async () => {
+  const ref = await create({ resources: { cpus: 2, memoryGb: 4 } });
+  const fill = `$| = 1;
+    for (;;) {
+      my $child = fork;
+      if (!defined $child) { print "full\n" unless $full++; select undef, undef, undef, 0.01 }
+      elsif (!$child) { sleep 1000 while 1 }
+    }`;
+  const command = await exec(ref, "perl", "-e", fill);
+  await waitForOutput(command);
+  await provider.kill(command);
+  expect((await follow(command)).exit.reason).toBe("killed");
+  expect(await processes(ref)).not.toContain("perl");
+  expect((await run(ref, "echo", "still here")).output).toBe("still here\n");
 });
 
 it("ends a command with its program, and does not wait for what that left running", async () => {
@@ -303,6 +387,21 @@ it("shows a page served in the sandbox, until the sandbox is gone", async () => 
   await expect(fetch(nobody.url)).rejects.toThrow();
   await provider.destroy(ref);
   await expect(fetch(url)).rejects.toThrow();
+});
+
+it("gives no address for a sandbox that something else removed", async () => {
+  const ref = await create();
+  await new DockerSandboxProvider().destroy(ref);
+  await expect(provider.preview(ref, 3000)).rejects.toMatchObject({ code: "lost" });
+});
+
+it("recovers after Docker's command line could not be started", async () => {
+  const fresh = new DockerSandboxProvider();
+  const wanted = spec();
+  vi.stubEnv("PATH", "/nowhere");
+  await expect(fresh.create(wanted)).rejects.toMatchObject({ code: "unavailable" });
+  vi.unstubAllEnvs();
+  created.push(await fresh.create(wanted));
 });
 
 it("says that it is unavailable, not that a sandbox is lost, when Docker does not answer", async () => {

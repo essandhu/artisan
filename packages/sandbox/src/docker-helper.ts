@@ -50,12 +50,8 @@ const CHUNK_BYTES = 64 * 1024;
 /** The longest time a timer can hold, about 24 days. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
-/**
- * Starts the program without a shell reading its arguments. The first line makes the
- * system end it, and not its supervisor, when memory runs out.
- */
-const START = `echo 500 >/proc/self/oom_score_adj || exit 126
-cd -P "$1" || exit 126
+/** Starts the program without a shell reading its arguments. */
+const START = `cd -P "$1" || exit 126
 shift
 [ $# -gt 0 ] || exit 127
 exec "$@"`;
@@ -138,7 +134,18 @@ function setUp() {
   }
 }
 
+/**
+ * Uses files and ports with the rights of a command, and no more. The process still belongs to
+ * root, so a command cannot open, stop or answer for it.
+ */
+function actAsUser() {
+  process.setgroups?.([]);
+  process.setegid?.(USER);
+  process.seteuid?.(USER);
+}
+
 function readFile() {
+  actAsUser();
   const { path, maxBytes } = readRequest() as { path: string; maxBytes: number };
   const tooLarge = () =>
     new CodedError("file_too_large", `${path} is over ${String(maxBytes)} bytes`);
@@ -167,6 +174,7 @@ function readFile() {
 }
 
 function writeFiles() {
+  actAsUser();
   const files = readRequest() as { path: string; size: number }[];
   for (const { path, size } of files) {
     mkdirSync(dirname(path), { recursive: true });
@@ -214,25 +222,82 @@ async function start(id: string) {
     rmSync(folder, { recursive: true });
     isFirst = false;
   }
+  let isGone = () => false;
   if (isFirst) {
     const again = [...process.execArgv, "supervise", id];
-    spawn(process.execPath, again, { detached: true, stdio: "ignore" }).unref();
+    const supervisor = spawn(process.execPath, again, { detached: true, stdio: "ignore" });
+    let hasEnded = false;
+    supervisor.on("error", () => (hasEnded = true)).on("exit", () => (hasEnded = true));
+    supervisor.unref();
+    isGone = () => hasEnded;
   }
-  await waitUntilStarted(id);
+  await waitUntilStarted(id, isGone);
 }
 
-async function waitUntilStarted(id: string) {
+/** `isGone` says whether the supervisor is known to have ended. */
+async function waitUntilStarted(id: string, isGone = () => false) {
   const folder = folderOf(id);
   if (!existsSync(folder)) throw new Error(`This sandbox never ran command ${id}`);
-  for (let tries = 0; tries < 1000; tries++) {
-    if (existsSync(`${folder}/pid`) || existsSync(`${folder}/exit`)) return;
+  const hasStarted = () => existsSync(`${folder}/pid`) || existsSync(`${folder}/exit`);
+  for (let tries = 0; tries < 1000 && !isGone(); tries++) {
+    if (hasStarted()) return;
     await delay(10);
+  }
+  if (hasStarted()) return;
+
+  if (claim(id)) {
+    // No supervisor got as far as running the command, and now none can. A retry starts afresh.
+    const old = mkdtempSync(`${STATE}/new-`);
+    renameSync(folder, `${old}/command`);
+    rmSync(old, { recursive: true });
+  } else if (!(await isWatched(id))) {
+    // A supervisor died around the moment it ran the command, which must not run twice.
+    await endOrphan(id);
+    return;
   }
   throw new CodedError("unavailable", `Command ${id} did not start`);
 }
 
+/** Whoever claims a command decides whether it runs. Only the first to ask gets it. */
+function claim(id: string): boolean {
+  try {
+    closeSync(openSync(`${folderOf(id)}/claimed`, "wx"));
+    return true;
+  } catch (error) {
+    // Without the folder, another call has just cleared it away.
+    if (!["EEXIST", "ENOENT"].includes(String(systemCode(error)))) throw error;
+    return false;
+  }
+}
+
+async function isWatched(id: string): Promise<boolean> {
+  if (!existsSync(folderOf(id))) return true;
+  const { connection, gone } = watchSupervisor(id);
+  const answers = new Promise<boolean>((resolve) => {
+    connection.on("connect", () => {
+      resolve(true);
+    });
+  });
+  const isAlive = await Promise.race([answers, gone.then(() => false)]);
+  connection.destroy();
+  return isAlive;
+}
+
+/** Runs `work` with a score that what it starts will keep. Only a process with rights can lower it. */
+function withHigherScore<T>(work: () => T): T {
+  const path = "/proc/self/oom_score_adj";
+  const before = readFileSync(path, "utf8");
+  writeFileSync(path, "500");
+  try {
+    return work();
+  } finally {
+    writeFileSync(path, before.trim());
+  }
+}
+
 /** Runs one command to its end, long after the call that started it has returned. */
 async function supervise(id: string) {
+  if (!claim(id)) return;
   const folder = folderOf(id);
   const { argv, cwd, env, maxSeconds } = JSON.parse(
     readFileSync(`${folder}/command`, "utf8"),
@@ -268,15 +333,17 @@ async function supervise(id: string) {
 
   const { name = "", home = HOME } = findUser() ?? {};
   try {
-    child = spawn("/bin/sh", ["-c", START, "sh", cwd, ...argv], {
-      cwd: "/",
-      env: { ...process.env, HOME: home, USER: name, LOGNAME: name, ...env },
-      uid: USER,
-      gid: USER,
-      // Starts a session, by which `killAll` finds what the command started.
-      detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    child = withHigherScore(() =>
+      spawn("/bin/sh", ["-c", START, "sh", cwd, ...argv], {
+        cwd: "/",
+        env: { ...process.env, HOME: home, USER: name, LOGNAME: name, ...env },
+        uid: USER,
+        gid: USER,
+        // Starts a session, by which `killAll` finds what the command started.
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    );
   } catch (error) {
     await fail(error);
     return;
@@ -320,6 +387,7 @@ function listProcesses() {
  */
 async function killAll(first: number) {
   const sessions = new Set([first]);
+  const stopped = new Set<number>();
   for (let tries = 0; tries < 200; tries++) {
     const processes = listProcesses();
     const found = new Set<number>();
@@ -331,10 +399,13 @@ async function killAll(first: number) {
     }
     const alive = processes.filter(({ pid, state }) => found.has(pid) && state !== "Z");
     if (alive.length === 0) return;
+    // All of them stand still first, so that none can start another while the rest are killed.
+    const isStill = alive.every(({ pid }) => stopped.has(pid));
     for (const { pid, session } of alive) {
       sessions.add(session);
+      stopped.add(pid);
       try {
-        process.kill(pid, "SIGKILL");
+        process.kill(pid, isStill ? "SIGKILL" : "SIGSTOP");
       } catch {
         // It has just ended.
       }
@@ -421,6 +492,7 @@ async function follow(id: string, afterByte: number) {
 
 /** Joins the harness to a port in the sandbox, which has no network that reaches outside it. */
 async function relay(port: number) {
+  actAsUser();
   for (const host of ["127.0.0.1", "::1"]) {
     const socket = connect({ port, host });
     const isOpen = await new Promise<boolean>((resolve) => {

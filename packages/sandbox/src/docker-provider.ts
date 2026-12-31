@@ -11,7 +11,6 @@ import {
   type FileInput,
   type OutputChunk,
   type PreviewUrl,
-  type SandboxErrorCode,
   type SandboxProvider,
   type SandboxRef,
   type SandboxSpec,
@@ -19,6 +18,7 @@ import {
 } from "@artisan/core";
 
 import { runDocker, startDocker, type Finished } from "./docker-cli.ts";
+import { readFrames, type Frame } from "./docker-frames.ts";
 import { requireFilePaths } from "./paths.ts";
 
 // Keep these the same as in docker-helper.ts.
@@ -26,11 +26,18 @@ const STDOUT = 1;
 const STDERR = 2;
 const DONE = 3;
 const ERROR = 4;
-const USER = 1000;
 const HOME = "/workspace";
 const STATE = "/artisan";
 
-const HEADER_BYTES = 5;
+/** How often a create tries again after it finds an old sandbox with the same key. */
+const MAX_STARTS = 3;
+/**
+ * How many processes and threads commands may have, and how many more root may. This leaves room to
+ * kill a command that has used all of its own. Linux counts the first for user 1000 across the whole
+ * machine, which may include the developer, so it is generous.
+ */
+const COMMAND_PROCESSES = 8192;
+const SPARE_PROCESSES = 1024;
 const MAX_PREVIEW_MS = 60 * 60_000;
 /** On every sandbox, and on the snapshots made from one. */
 const LABEL = "artisan.sandbox";
@@ -41,8 +48,11 @@ const EXPIRES_LABEL = "artisan.expires";
  */
 const PROXY_VARIABLES = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PROXY"];
 
-/** Keeps the system from ending a process when memory runs out. */
-const SPARED = "-1000";
+/**
+ * When memory runs out, the system then never ends what keeps the sandbox going, or a helper or
+ * supervisor. The right lets a supervisor give its command a higher score, which that cannot undo.
+ */
+const SPARE = ["--oom-score-adj=-1000", "--cap-add=SYS_RESOURCE"];
 
 let helper: string | undefined;
 /** The program that does each call's work inside the sandbox. */
@@ -56,13 +66,7 @@ const lostError = (ref: SandboxRef) => new SandboxError("lost", `Sandbox ${ref.i
 /** Not made any simpler, so that the sandbox itself looks up every part of it. */
 const fromHome = (path: string) => (path.startsWith("/") ? path : `${HOME}/${path}`);
 
-interface Frame {
-  kind: number;
-  content: Buffer;
-}
-
 interface Call {
-  user: number;
   action: string[];
   request?: unknown;
   /** Sent after the request. */
@@ -94,23 +98,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     void this.#removeExpired().catch(() => undefined);
 
     const name = `artisan-${hash(spec.idempotencyKey)}`;
-    let started = await this.#start(name, spec);
-    if (spec.source.kind === "image" && /no such image/i.test(started.stderr)) {
-      const pulled = await runDocker("pull", "--quiet", spec.source.name);
-      if (pulled.code !== 0) throw new SandboxError("unavailable", pulled.stderr);
-      started = await this.#start(name, spec);
-    }
-
-    // Looks by name even after a failure, because an earlier call may have made it.
-    const found = await runDocker(
-      ...["container", "inspect", "--format", "{{.Id}} {{.State.Status}}", name],
-    );
-    if (found.code !== 0) {
-      if (!isMissing(found)) throw new SandboxError("unavailable", found.stderr);
-      if (started.code === 0) throw new SandboxError("lost", "The sandbox ended at once");
-      throw new Error(`Docker could not create the sandbox: ${started.stderr}`);
-    }
-    const [id = "", status] = found.stdout.split(" ");
+    const { id, status } = await this.#startOrFind(name, spec);
     const ref = { provider: "docker", id };
     if (status === "created") {
       // Either the start failed, or the call that made it has not got that far.
@@ -121,7 +109,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       }
     }
     try {
-      await this.#ask(ref, { user: 0, action: ["set-up"] });
+      await this.#ask(ref, { action: ["set-up"] });
     } catch (error) {
       // A retry may still finish what an unavailable Docker did not.
       if (!(error instanceof SandboxError)) await this.destroy(ref);
@@ -134,14 +122,14 @@ export class DockerSandboxProvider implements SandboxProvider {
     const id = hash(command.idempotencyKey);
     const { argv, cwd = "", env = {}, maxSeconds } = command;
     const request = { argv, cwd: fromHome(cwd), env, maxSeconds };
-    await this.#ask(ref, { user: 0, action: ["start", id], request });
+    await this.#ask(ref, { action: ["start", id], request });
     return { sandbox: { ...ref }, id };
   }
 
   async *output(ref: ExecRef, afterByte: number): AsyncGenerator<OutputChunk> {
     const action = ["follow", ref.id, String(afterByte)];
     let offset = afterByte;
-    for await (const { kind, content } of this.#call(ref.sandbox, { user: 0, action })) {
+    for await (const { kind, content } of this.#call(ref.sandbox, { action })) {
       if (kind === DONE) {
         const exit = JSON.parse(content.toString()) as Omit<
           Extract<OutputChunk, { kind: "exit" }>,
@@ -157,18 +145,17 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   async kill(ref: ExecRef): Promise<void> {
-    await this.#ask(ref.sandbox, { user: 0, action: ["kill", ref.id] });
+    await this.#ask(ref.sandbox, { action: ["kill", ref.id] });
   }
 
   async readFile(ref: SandboxRef, path: string, maxBytes: number): Promise<Uint8Array> {
     const request = { path: fromHome(path), maxBytes };
-    return this.#ask(ref, { user: USER, action: ["read-file"], request }, maxBytes);
+    return this.#ask(ref, { action: ["read-file"], request }, maxBytes);
   }
 
   async writeFiles(ref: SandboxRef, files: FileInput[]): Promise<void> {
     requireFilePaths(files);
     await this.#ask(ref, {
-      user: USER,
       action: ["write-files"],
       request: files.map(({ path, content }) => ({ path: fromHome(path), size: content.length })),
       contents: files.map(({ content }) => content),
@@ -187,7 +174,12 @@ export class DockerSandboxProvider implements SandboxProvider {
   /** Lasts only as long as this process. After a restart, ask for a new address. */
   async preview(ref: SandboxRef, port: number): Promise<PreviewUrl> {
     const expiresAt = Math.min(await this.#requireAlive(ref), Date.now() + MAX_PREVIEW_MS);
-    const args = helperArgs(ref, { user: USER, action: ["relay", String(port)] });
+    // Something else may have removed it, and nothing below would notice.
+    const format = "{{.State.Running}}";
+    const found = await runDocker("container", "inspect", "--format", format, ref.id);
+    if (found.stdout !== "true") throw await this.#explain(ref, found.stderr);
+
+    const args = helperArgs(ref, ["relay", String(port)]);
     const connections = new Set<() => void>();
     const server = createServer((socket) => {
       const { child, ended } = startDocker(args);
@@ -246,16 +238,47 @@ export class DockerSandboxProvider implements SandboxProvider {
     throw new SandboxError("unavailable", removed.stderr);
   }
 
+  async #startOrFind(name: string, spec: SandboxSpec) {
+    for (let tries = 1; ; tries++) {
+      let started = await this.#start(name, spec);
+      if (spec.source.kind === "image" && /no such image/i.test(started.stderr)) {
+        const pulled = await runDocker("pull", "--quiet", spec.source.name);
+        if (pulled.code !== 0) throw new SandboxError("unavailable", pulled.stderr);
+        started = await this.#start(name, spec);
+      }
+
+      // Looks by name even after a failure, because an earlier call may have made it.
+      const format = `{{.Id}} {{.State.Status}} {{index .Config.Labels "${EXPIRES_LABEL}"}}`;
+      const found = await runDocker("container", "inspect", "--format", format, name);
+      if (found.code === 0) {
+        const [id = "", status = "", expires] = found.stdout.split(" ");
+        const isOver =
+          Number(expires) <= Date.now() || ["exited", "removing", "dead"].includes(status);
+        if (!isOver) return { id, status };
+        // An earlier sandbox had this key, and is only waiting to be removed.
+        await this.destroy({ provider: "docker", id });
+      } else if (!isMissing(found)) {
+        throw new SandboxError("unavailable", found.stderr);
+      } else if (started.code !== 0 && !/already in use/i.test(started.stderr)) {
+        throw new Error(`Docker could not create the sandbox: ${started.stderr}`);
+      }
+      if (tries === MAX_STARTS) throw new SandboxError("lost", "The sandbox ended at once");
+    }
+  }
+
   /** Tries it once. Docker refuses if it lacks the right itself, as rootless Docker does. */
   async #canSpareProcesses(image: string): Promise<boolean> {
     this.#sparesProcesses ??= runDocker(
       ...["run", "--rm", "--pull=never", "--network=none", "--log-driver=none"],
-      ...[`--oom-score-adj=${SPARED}`, "--entrypoint=sleep", image, "0"],
+      ...[...SPARE, "--entrypoint=sleep", image, "0"],
     ).then(({ code, stderr }) => {
       if (code === 0) return true;
-      return /oom_score_adj/.test(stderr) ? false : undefined;
+      return /oom_score_adj|capabilit/i.test(stderr) ? false : undefined;
     });
-    const answer = await this.#sparesProcesses;
+    const answer = await this.#sparesProcesses.catch((error: unknown) => {
+      this.#sparesProcesses = undefined;
+      throw error;
+    });
     // It failed for another reason, such as a missing image, so the next call tries again.
     if (answer === undefined) this.#sparesProcesses = undefined;
     return answer ?? true;
@@ -276,10 +299,8 @@ export class DockerSandboxProvider implements SandboxProvider {
       memory,
       // The same as the memory, which leaves no swap.
       "memory-swap": memory,
-      // When memory runs out, the system then never ends what keeps the sandbox going, or a helper
-      // or supervisor. Each command raises its own score, so that it is ended instead.
-      ...(spare && { "oom-score-adj": SPARED }),
-      "pids-limit": "4096",
+      "pids-limit": String(COMMAND_PROCESSES + SPARE_PROCESSES),
+      ulimit: `nproc=${String(COMMAND_PROCESSES)}`,
       network: "none",
       "cap-drop": "ALL",
       "security-opt": "no-new-privileges",
@@ -294,6 +315,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       ...Object.entries(options).map(([option, value]) => `--${option}=${value}`),
       // What the helper needs to run commands as another user, and to kill them.
       ...["CHOWN", "SETUID", "SETGID", "KILL"].map((name) => `--cap-add=${name}`),
+      ...(spare ? SPARE : []),
       ...PROXY_VARIABLES.flatMap((name) => [name, name.toLowerCase()]).map(
         (name) => `--env=${name}=`,
       ),
@@ -365,9 +387,10 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   /** Runs the helper in a sandbox, and returns its frames up to the one that says it is done. */
   async *#call(ref: SandboxRef, call: Call): AsyncGenerator<Frame> {
-    await this.#requireAlive(ref);
     for (;;) {
-      const { child, ended } = startDocker(helperArgs(ref, call));
+      // Each time, because a sandbox that stays paused cannot end itself.
+      await this.#requireAlive(ref);
+      const { child, ended } = startDocker(helperArgs(ref, call.action));
       try {
         if (call.request !== undefined) {
           const request = Buffer.from(JSON.stringify(call.request));
@@ -379,10 +402,10 @@ export class DockerSandboxProvider implements SandboxProvider {
         for await (const frame of readFrames(child.stdout)) {
           if (frame.kind === ERROR) {
             const { code, message } = JSON.parse(frame.content.toString()) as {
-              code: SandboxErrorCode | null;
+              code: string | null;
               message: string;
             };
-            throw code ? new SandboxError(code, message) : new Error(message);
+            throw isHelperCode(code) ? new SandboxError(code, message) : new Error(message);
           }
           yield frame;
           if (frame.kind === DONE) return;
@@ -401,32 +424,16 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 }
 
+/** Only Docker itself can say that a sandbox is lost. */
+const HELPER_CODES = ["unavailable", "file_not_found", "file_too_large"] as const;
+const isHelperCode = (code: string | null): code is (typeof HELPER_CODES)[number] =>
+  HELPER_CODES.some((known) => known === code);
+
 const isContainerId = (id: string) => /^[0-9a-f]{64}$/.test(id);
 const isMissing = ({ code, stderr }: Finished) => code !== 0 && /no such container/i.test(stderr);
 
-const helperArgs = (ref: SandboxRef, { user, action }: Call) => [
-  ...["exec", "--interactive", `--user=${String(user)}:${String(user)}`, "--workdir=/", ref.id],
+/** As root, because a command could change the answers of a process of its own user. */
+const helperArgs = (ref: SandboxRef, action: string[]) => [
+  ...["exec", "--interactive", "--user=0:0", "--workdir=/", ref.id],
   ...["node", "--input-type=module", "--eval", readHelper(), ...action],
 ];
-
-async function* readFrames(stream: AsyncIterable<Buffer>): AsyncGenerator<Frame> {
-  let waiting: Buffer[] = [];
-  let size = 0;
-  let needed = HEADER_BYTES;
-  for await (const chunk of stream) {
-    waiting.push(chunk);
-    size += chunk.length;
-    if (size < needed) continue;
-    let data = Buffer.concat(waiting);
-    for (;;) {
-      needed = HEADER_BYTES;
-      if (data.length < needed) break;
-      needed += data.readUInt32BE(1);
-      if (data.length < needed) break;
-      yield { kind: data.readUInt8(), content: data.subarray(HEADER_BYTES, needed) };
-      data = data.subarray(needed);
-    }
-    waiting = [data];
-    size = data.length;
-  }
-}

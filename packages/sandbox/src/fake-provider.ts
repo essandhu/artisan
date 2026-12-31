@@ -210,8 +210,8 @@ export class FakeSandboxProvider implements SandboxProvider {
 
   async #run(sandbox: FakeSandbox, { argv, cwd, env }: Command, command: FakeCommand) {
     const { signal } = command;
-    // A trailing slash makes the last part be looked up too.
-    const folder = lookUp(sandbox.files, HOME, `${cwd ?? "."}/`);
+    // The end makes the last part be looked up too.
+    const folder = lookUp(sandbox.files, HOME, cwd ? `${cwd}/` : ".");
 
     const run = async (folder: string, [name = "", ...args]: string[]): Promise<number> => {
       signal.throwIfAborted();

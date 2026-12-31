@@ -149,6 +149,7 @@ describe.each(providers)("$name sandbox provider", (underTest) => {
       expect((await run(ref, ["cat", "src/a.txt"])).stdout).toBe("hello");
       expect((await run(ref, ["cat", "a.txt"], { cwd: "src" })).stdout).toBe("hello");
       const folder = (await run(ref, ["pwd"])).stdout.trim();
+      expect((await run(ref, ["pwd"], { cwd: "" })).stdout.trim()).toBe(folder);
       expect(await read(ref, `${folder}/src/a.txt`)).toBe("hello");
       expect((await run(ref, ["cat", "a.txt"], { cwd: `${folder}/src` })).stdout).toBe("hello");
     });

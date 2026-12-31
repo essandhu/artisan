@@ -6,6 +6,8 @@
 - Commands run as user 1000, without root's powers and with no way to gain them. The image must hold every tool they need, because they cannot install system packages.
 - A small Node program does each call's work inside the container, so an image needs Node 18 or later. It is sent with each call, so it always matches the provider.
 - For each command it leaves a supervisor running as root. That keeps the output, the time limit and the exit code in a folder only root can open. A command cannot change its own result, and the result is still there after the harness restarts.
+- Reading and writing files, and previews, use the rights of user 1000, but in a process that still belongs to root. Otherwise a command could answer in its place.
+- Commands may have 8,192 processes and threads, and root 1,024 more, so a command that has used all of its own can still be killed. Linux counts user 1000 across the whole machine, so sandboxes share this number, also with a developer who is user 1000.
 - A command ends when its program does. Whatever it left running is then killed, as it is after a kill or a timeout. Something that has to keep running, such as an app to preview, needs a command of its own.
 - When memory runs out, the system ends a command before anything else, and spares the sandbox's own processes. In a test without this, it also ended the container's first process once, and the sandbox was lost. Docker needs extra rights on its host to spare them, which rootless Docker and Claude Code's cloud sessions lack. There the sandbox works, but can still be lost in this way.
 - A container's name comes from the idempotency key, so Docker itself refuses a second one.
