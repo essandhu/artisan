@@ -114,6 +114,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 9b, 10
   - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, an attempt that reaches its limit stops even if it reports no spend, a transcript from another run is refused, and the problems with the preview listed below are fixed, each with a test.
   - Also record `file.changed`, which nothing does yet.
+  - Keep web search and web fetch off. Let each repo's settings list its own documentation and package sites, which the agent's sandbox can then reach as allowed hosts ([decision 21](../decisions/0021-web-lookup.md)).
   - Set `CLAUDE_CODE_MAX_OUTPUT_TOKENS` lower. The SDK asks for up to 128,000 tokens of output, which could cost $1.41 with Sonnet. That is more than a run's usual limit, so one request that is cut off would end the run ([decision 19](../decisions/0019-model-use.md)).
   - Before any sandbox gets a key, limit what one request can use up. A request that is broken off counts as the most it could cost, which can be $23.23, more than the usual limit for a month. Allow only the models that the attempt was given, refuse requests once its limit is used up, and agree how to lower the highest cost of ordinary requests, which is often several times the real one ([decision 19](../decisions/0019-model-use.md)).
   - Give the control plane an `EgressProxy` with the real key and `modelLedger`. Nothing outside the tests makes one yet.
@@ -128,6 +129,14 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
     - An agent that finishes while out of reach has its result or question ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670823)).
     - Slow setup uses up the agent's own time, so a run can keep pausing without getting anywhere ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670744)).
     - Time when the server was down can count as work after a later deploy ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661646)).
+  - Spends tokens: agree an amount first.
+
+- [ ] **11b. Controlled web lookup. Plan first.** Let the agent ask a question about something outside the repo, such as how a library works. A separate reader, which cannot see the repo, looks it up and returns a short answer with its sources ([decision 21](../decisions/0021-web-lookup.md)).
+  - Needs: 11
+  - The reader runs outside the agent's sandbox. By default it reads only the documentation sites that the repo's settings list. Searching the whole web is a setting for each repo, and is off at first.
+  - It opens only listed sites and pages that a search returned, and never an address from the agent.
+  - Questions are short, checked for known secrets, and recorded with the pages that were read. The cost counts against the run's budget.
+  - Done when: a question gets an answer with its sources, an address made up by the agent is never opened, a question that holds a known secret is refused, the cost shows in the run's spending, and the reader has no access to the repo. Each has a test.
   - Spends tokens: agree an amount first.
 
 ### Brief to pull request
@@ -154,9 +163,9 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 ### Finish
 
-- [ ] **15. Full run.** Turn a real issue in the sample app into a pull request and check all three "done when" items for the stage.
-  - Needs: 11, 12, 13, 14, 14b
-  - Done when: the evidence is saved in the repo with private content removed, and measured costs replace the estimates in the design.
+- [ ] **15. Full run.** Turn a real issue in the sample app into a pull request and check all three "done when" items for the stage. Also run the same few issues with and without web lookup, to see how much it helps.
+  - Needs: 11, 11b, 12, 13, 14, 14b
+  - Done when: the evidence is saved in the repo with private content removed, and measured costs replace the estimates in the design, and the results with and without web lookup are compared.
   - Spends tokens.
 
 - [ ] **16. Provider trial.** Run the same small job on Vercel Sandbox and E2B, comparing the points listed in the [design](../design.md#stages).
@@ -172,7 +181,7 @@ Work through tasks 1 to 4 one at a time, because everything else depends on them
 | --- | --- |
 | 5, then 6 | 7a, or 10 |
 | 8, then 9a, then 9b | 7b, then 7c |
-| 11, then 13 | 14, then 14b |
+| 11, then 11b, then 13 | 14, then 14b |
 
 Tasks 12, 15 and 16 are best done alone.
 

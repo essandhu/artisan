@@ -484,7 +484,7 @@ The harness treats everything inside a sandbox as untrusted, including the repo'
 | --- | --- | --- |
 | Code in the sandbox steals a key | Real keys stay in the harness; the egress proxy adds them to matching requests. Sandboxes for checks get none | Code can still spend through the proxy, up to the attempt's limit |
 | Instructions hidden in an issue or file mislead the agent | Outside content is marked as data, people approve the brief, and the agent has little authority | An agent can still be misled into writing bad code, so review matters |
-| Repo content is sent elsewhere | Only listed hosts are reachable, by name and never by IP range | An allowed host, such as a package registry, could still receive data |
+| Repo content is sent elsewhere | Only listed hosts are reachable, by name and never by IP range. The agent has no web search, and a separate reader that cannot see the repo will look things up ([decision 21](decisions/0021-web-lookup.md)) | An allowed host, such as a package registry, could still receive data |
 | The agent weakens its own checks | Workflow comes from main; checks run in a clean sandbox against locked tests | Weak tests still pass weak code |
 | Bad code reaches main | Only the integrator can push, and only to its own branches; main is protected on GitHub | A person can approve a bad change |
 | A preview page attacks the web app | Each preview has a site of its own, a sandboxed frame, a link that ends with its sandbox, and a policy that lets the page connect only to its own app ([decision 18](decisions/0018-app-preview.md)) | Anyone on this machine who holds a live link can open it until then, and WebRTC is not covered by the policy |
