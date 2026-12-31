@@ -103,6 +103,21 @@ export async function readModelUse(
   return { isMeasured, spentMicroUsd: spent, heldMicroUsd: held, tokens };
 }
 
+/** Whether an attempt has requests that began after this time and have not ended. */
+export async function hasOpenRequests(
+  database: Queryable,
+  runId: string,
+  attemptId: string,
+  since: Date,
+): Promise<boolean> {
+  const { rowCount } = await database.query(
+    `select 1 from model_request
+     where run_id = $1 and attempt_id = $2 and ended_at is null and started_at >= $3 limit 1`,
+    [runId, attemptId, since],
+  );
+  return rowCount === 1;
+}
+
 export interface AttemptSpending extends ModelUse {
   /** What the log says so far, which may come from the agent itself. */
   recordedMicroUsd: number;

@@ -243,6 +243,8 @@ it("goes by the API's count of a prompt, and a little more, when that is less", 
 it("has the API count all that makes a prompt longer, and nothing else", () => {
   const counted = JSON.parse(toCount(check(FROM_AGENT_SDK))) as object;
   expect(Object.keys(counted).sort()).toEqual([
+    // The count is then of what is left after the API clears old content.
+    "context_management",
     "messages",
     "model",
     "output_config",

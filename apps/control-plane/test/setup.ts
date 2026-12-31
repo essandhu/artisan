@@ -1,5 +1,8 @@
 /** Short waits, so that tests are quick. */
-export const TIMING = { pollMs: 20, stopGraceMs: 300, retryMs: 10, callMs: 2000, followMs: 100 };
+export const TIMING = {
+  ...{ pollMs: 20, stopGraceMs: 300, retryMs: 10, callMs: 2000, followMs: 100 },
+  settleMs: 500,
+};
 export const SETUP = {
   model: "fake",
   sandbox: {

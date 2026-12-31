@@ -20,6 +20,7 @@ import {
 } from "@artisan/core";
 import {
   countAgentText,
+  hasOpenRequests,
   readApprovedBrief,
   readArtifact,
   readAttemptSpending,
@@ -69,6 +70,11 @@ export interface Timing {
   callMs: number;
   /** How long one step may follow an agent or a check, so that a restart repeats little. */
   followMs: number;
+  /**
+   * How long an agent's last requests to its model may take to end once its sandbox is gone. The
+   * egress proxy waits up to a minute for the start of an answer, which says what was read.
+   */
+  settleMs: number;
 }
 
 export type SeenEvent =
@@ -138,6 +144,8 @@ const agentKey = (runId: string, attemptId: string) => `${runId}/${attemptId}`;
 export class Outside {
   readonly #options: OutsideOptions;
   readonly #database: Queryable;
+  /** Requests to a model from before this belong to a harness that is gone, and never end. */
+  readonly #begunAt = new Date();
   /** Open streams of agents' events, by attempt, so that each batch need not start a new one. */
   readonly #agents = new Map<string, AgentStream>();
   /** The most that was read of each agent before the connection to it failed. */
@@ -178,6 +186,19 @@ export class Outside {
 
   destroySandbox(sandbox: SandboxRef): Promise<void> {
     return this.#options.sandboxes.destroy(sandbox);
+  }
+
+  /**
+   * Waits until it is known what an attempt's requests to its model cost. Until then they count at
+   * the most they could cost. Its sandbox must be gone, so that no new ones begin.
+   */
+  async settleModelUse(runId: string, attemptId: string): Promise<void> {
+    const { pollMs, settleMs } = this.#options.timing;
+    const until = Date.now() + settleMs;
+    while (await hasOpenRequests(this.#database, runId, attemptId, this.#begunAt)) {
+      if (Date.now() >= until) return;
+      await delay(pollMs);
+    }
   }
 
   /** `workId` is the attempt or check that the code is for. */

@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 import { DEFAULT_LIMITS, startControlPlane, type ControlPlane } from "@artisan/control-plane";
 import { modelLedger, readMonthBudget } from "@artisan/db";
 import { recordings } from "@artisan/runner";
@@ -130,6 +132,18 @@ it("stops an agent whose request did not fit in the limit, though it reports not
   expect(ended?.payload.outcome).toBe("limit_reached");
   const spent = await runs.find("refused", "spend.recorded");
   expect(spent.map(({ payload }) => payload)).toEqual([{ totalMicroUsd: 61_000, tokens }]);
+
+  // Another agent would soon be refused too, so none starts until there is enough.
+  await runs.resume("refused");
+  await runs.until("the run has paused again", async () => {
+    return (await runs.find("refused", "run.paused")).length === 2;
+  });
+  const [first, again] = await runs.find("refused", "run.paused");
+  expect(again?.payload).toEqual(first?.payload);
+  expect(await runs.find("refused", "sandbox.created")).toHaveLength(1);
+  await runs.limit("refused", DEFAULT_LIMITS);
+  await runs.resume("refused");
+  await runs.untilPassed("refused");
 });
 
 it("says so when both the run and the month are too low for a refused request", async () => {
@@ -186,6 +200,33 @@ it("says how much is used when a person pauses the run", async () => {
   expect(await runs.whyPaused("paused")).toMatchObject({
     ...{ reason: "requested", usedMicroUsd: 99_000 },
   });
+});
+
+it("waits for the cost of a request that ends just after its sandbox", async () => {
+  world.script("settles", { attempts: [endless()] });
+  await runs.begin("settles");
+  await runs.untilEvent("settles", "attempt.started");
+  const ledger = modelLedger(database.pool);
+  const chargedTo = { runId: "settles", attemptId: "attempt-1" };
+  await ledger.start({ id: "settles-1", chargedTo, model: "fake", maxMicroUsd: 970_000 });
+
+  // The egress proxy learns what was read only after the program in the sandbox is gone.
+  const { sandboxes } = world;
+  const destroy = sandboxes.destroy.bind(sandboxes);
+  const ended: Promise<void>[] = [];
+  sandboxes.destroy = async (ref) => {
+    await destroy(ref);
+    ended.push(delay(100).then(() => ledger.end("settles-1", { microUsd: 20_000 })));
+  };
+  try {
+    await runs.pause("settles");
+    expect(await runs.whyPaused("settles")).toMatchObject({ usedMicroUsd: 20_000 });
+  } finally {
+    sandboxes.destroy = destroy;
+    await Promise.all(ended);
+  }
+  const spent = await runs.find("settles", "spend.recorded");
+  expect(spent.at(-1)?.payload.totalMicroUsd).toBe(20_000);
 });
 
 it("stops an agent that goes past its limit, even if it does not stop itself", async () => {

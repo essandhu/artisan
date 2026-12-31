@@ -214,10 +214,13 @@ export const withCount = <R extends PricedRequest>(request: R, inputTokens: numb
   ),
 });
 
-/** What decides how long a prompt is. The API refuses the other options when it only counts. */
+/**
+ * What decides how long a prompt is. With `context_management`, the API counts what is left after it
+ * has cleared old content. The API refuses the other options when it only counts.
+ */
 const COUNTED_FIELDS = [
   ...["model", "messages", "system", "tools", "tool_choice", "thinking", "cache_control"],
-  ...["output_config", "output_format"],
+  ...["output_config", "output_format", "context_management"],
 ];
 
 /** What to send to have the prompt of a checked request counted, which is free. */

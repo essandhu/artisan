@@ -113,6 +113,18 @@ function whyRefused(run: RunBudget, month: Money, neededMicroUsd: number): Pause
   return { reason: isMonthShort ? "month_limit" : "run_limit", explanation, neededMicroUsd };
 }
 
+/** The same for an attempt whose request was refused, if one was. */
+async function whyStillRefused(
+  tx: Transaction,
+  runId: string,
+  attemptId: string,
+  run: RunBudget,
+  month: Money,
+): Promise<Pause | undefined> {
+  const { refusedMicroUsd } = await readAttemptSpending(tx, runId, attemptId);
+  return refusedMicroUsd === null ? undefined : whyRefused(run, month, refusedMicroUsd);
+}
+
 /**
  * No real key may enter a sandbox, and the log keeps each command. Running it with the secret taken
  * out would fail for a reason that no agent can fix.
@@ -214,8 +226,14 @@ export async function startBuild(
   const budget = await readRunBudget(tx, runId);
   const month = await readMonthBudget(tx);
   const command = await readCheckCommand(tx, runId);
+  const last = work.attempt;
   // Before the agent, because work that cannot be checked is not worth paying for.
-  const blocked = whyLimited(budget, month) ?? (hasSecret(command) ? SECRET_IN_CHECK : undefined);
+  const blocked =
+    (last?.outcome === "limit_reached"
+      ? await whyStillRefused(tx, runId, last.id, budget, month)
+      : undefined) ??
+    whyLimited(budget, month) ??
+    (hasSecret(command) ? SECRET_IN_CHECK : undefined);
   if (blocked) {
     await pause(tx, run, blocked);
     return { next: "nothing" };
@@ -488,10 +506,9 @@ async function whyPauseAfter(
       return end.pause;
     case "limit_reached": {
       const [run, month] = [await readRunBudget(tx, runId), await readMonthBudget(tx)];
-      const { refusedMicroUsd } = await readAttemptSpending(tx, runId, attemptId);
       return (
         // First, because it says how much is needed.
-        (refusedMicroUsd === null ? undefined : whyRefused(run, month, refusedMicroUsd)) ??
+        (await whyStillRefused(tx, runId, attemptId, run, month)) ??
         whyLimited(run, month) ?? {
           reason: "run_limit",
           explanation:
