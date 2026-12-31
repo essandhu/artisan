@@ -8,9 +8,9 @@ import {
   type RunState,
   type RunStatus,
 } from "@artisan/core";
-import type { ClientBase, Pool, QueryResult } from "pg";
+import type { ClientBase, QueryResult } from "pg";
 
-import { inTurn } from "./transaction.ts";
+import type { Queryable, Transaction } from "./transaction.ts";
 
 /** The brief changed after the person last saw it, so their approval or edit does not apply. */
 export class StaleBriefError extends Error {
@@ -20,18 +20,19 @@ export class StaleBriefError extends Error {
 /**
  * Records an event and every change that follows from it. This is the only way to change a run.
  *
- * `client` must be in a transaction, which the caller commits. Writers to the same run wait for
- * each other until then, so keep it short. In a workflow, use DBOS's data source: an event written
- * in an ordinary DBOS step can be recorded twice after a crash.
+ * Writers to the same run wait for each other until the transaction ends, so keep it short. In a
+ * workflow, use `joinTransaction` in DBOS's data source: an event written in an ordinary DBOS step
+ * can be recorded twice after a crash.
  *
  * If this throws, it has undone its own writes, so the caller may catch the error and carry on.
- * Calls on the same client take turns. In a DBOS transaction, wait for every call to end, even
- * after one fails, because DBOS does not wait for them before it rolls back.
  */
-export async function recordRunEvent(client: ClientBase, input: NewRunEvent): Promise<RunEvent> {
+export async function recordRunEvent(
+  transaction: Transaction,
+  input: NewRunEvent,
+): Promise<RunEvent> {
   const event = newRunEventSchema.parse(input);
 
-  return inTurn(client, async () => {
+  return transaction.takeTurn(async (client) => {
     await client.query("savepoint record_run_event");
     try {
       const recorded = await writeEvent(client, event);
@@ -83,11 +84,11 @@ async function writeEvent(client: ClientBase, event: NewRunEvent): Promise<RunEv
  * `run.brief_ready` or `brief.edited` with it in the same transaction.
  */
 export async function saveBrief(
-  client: ClientBase,
+  transaction: Transaction,
   runId: string,
   content: Record<string, unknown>,
 ): Promise<number> {
-  return inTurn(client, async () => {
+  return transaction.takeTurn(async (client) => {
     // The lock makes two editors take turns, so the second one's edit is refused as stale.
     await lockRun(client, runId);
     const { rows } = await client.query<{ version: number }>(
@@ -102,11 +103,11 @@ export async function saveBrief(
 
 /** Returns a run's events after `afterSeq`, in order. */
 export async function readRunEvents(
-  client: ClientBase | Pool,
+  database: Queryable,
   runId: string,
   afterSeq = 0,
 ): Promise<RunEvent[]> {
-  const { rows } = await client.query<EventRow>(
+  const { rows } = await database.query<EventRow>(
     "select * from event where run_id = $1 and seq > $2 order by seq",
     [runId, afterSeq],
   );

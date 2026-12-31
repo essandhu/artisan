@@ -1,3 +1,5 @@
+import { setTimeout } from "node:timers/promises";
+
 import {
   applyRunEvent,
   IllegalRunEventError,
@@ -31,12 +33,11 @@ const example = <T extends RunEventType>(
   return { ...base, runId, payload: { ...base.payload, ...payload } } as NewRunEvent;
 };
 
-const record = (event: NewRunEvent) =>
-  inTransaction(pool, (client) => recordRunEvent(client, event));
+const record = (event: NewRunEvent) => inTransaction(pool, (tx) => recordRunEvent(tx, event));
 const recordBrief = (runId: string, event: (version: number) => NewRunEvent) =>
-  inTransaction(pool, async (client) => {
-    const version = await saveBrief(client, runId, { goal: "Add CSV export" });
-    return recordRunEvent(client, event(version));
+  inTransaction(pool, async (tx) => {
+    const version = await saveBrief(tx, runId, { goal: "Add CSV export" });
+    return recordRunEvent(tx, event(version));
   });
 
 const createRun = (runId: string) => record(example(runId, "run.created"));
@@ -65,8 +66,8 @@ describe("a failed write", () => {
     await draftBrief("rollback");
     const before = await runRow("rollback");
 
-    const failed = inTransaction(pool, async (client) => {
-      await recordRunEvent(client, example("rollback", "run.approved"));
+    const failed = inTransaction(pool, async (tx) => {
+      await recordRunEvent(tx, example("rollback", "run.approved"));
       throw new Error("the server broke");
     });
     await expect(failed).rejects.toThrow("the server broke");
@@ -109,8 +110,8 @@ describe("a failed write", () => {
       const id = `caught-${type}`;
       await createRun(id);
       const before = await runRow(id);
-      await inTransaction(pool, async (client) => {
-        await expect(recordRunEvent(client, example(id, type))).rejects.toThrow(problem);
+      await inTransaction(pool, async (tx) => {
+        await expect(recordRunEvent(tx, example(id, type))).rejects.toThrow(problem);
       });
       expect(await runRow(id)).toEqual(before);
       expect((await record(example(id, "budget.warned"))).seq).toBe(2);
@@ -118,16 +119,12 @@ describe("a failed write", () => {
     },
   );
 
-  it("refuses to write outside a transaction", async () => {
-    const client = await pool.connect();
-    try {
-      const write = recordRunEvent(client, example("no-transaction", "run.created"));
-      await expect(write).rejects.toThrow(/transaction/);
-      await expect(saveBrief(client, "no-transaction", {})).rejects.toThrow(/transaction/);
-    } finally {
-      client.release();
-    }
-    expect(await runRow("no-transaction")).toBeUndefined();
+  it("refuses to write once the transaction has ended", async () => {
+    const ended = await inTransaction(pool, (tx) => Promise.resolve({ tx }));
+    const write = recordRunEvent(ended.tx, example("too-late", "run.created"));
+    await expect(write).rejects.toThrow(/already ended/);
+    await expect(saveBrief(ended.tx, "too-late", {})).rejects.toThrow(/already ended/);
+    expect(await runRow("too-late")).toBeUndefined();
   });
 });
 
@@ -136,8 +133,8 @@ describe("parallel writers", () => {
     await createRun("parallel");
     const results = await Promise.allSettled(
       upTo(150).map((n) =>
-        inTransaction(pool, async (client) => {
-          const event = await recordRunEvent(client, example("parallel", "budget.warned"));
+        inTransaction(pool, async (tx) => {
+          const event = await recordRunEvent(tx, example("parallel", "budget.warned"));
           if (n % 3 === 0) throw new Error("fails after writing");
           return event.seq;
         }),
@@ -172,10 +169,10 @@ describe("parallel writers", () => {
 
   it("take turns even inside one transaction", async () => {
     await createRun("one-client");
-    await inTransaction(pool, (client) =>
+    await inTransaction(pool, (tx) =>
       Promise.all([
-        recordRunEvent(client, example("one-client", "run.stop_requested")),
-        recordRunEvent(client, example("one-client", "budget.warned")),
+        recordRunEvent(tx, example("one-client", "run.stop_requested")),
+        recordRunEvent(tx, example("one-client", "budget.warned")),
       ]),
     );
     expect(await seqs("one-client")).toEqual([1, 2, 3]);
@@ -185,17 +182,50 @@ describe("parallel writers", () => {
   it("save nothing when one of several writes in a transaction fails", async () => {
     await createRun("one-fails");
     const before = await runRow("one-fails");
-    const work = inTransaction(pool, (client) =>
+    const work = inTransaction(pool, (tx) =>
       Promise.all([
-        recordRunEvent(client, example("one-fails", "run.sent_back")),
-        recordRunEvent(client, example("one-fails", "run.stop_requested")),
-        recordRunEvent(client, example("one-fails", "budget.warned")),
+        recordRunEvent(tx, example("one-fails", "run.sent_back")),
+        recordRunEvent(tx, example("one-fails", "run.stop_requested")),
+        recordRunEvent(tx, example("one-fails", "budget.warned")),
       ]),
     );
     await expect(work).rejects.toThrow(IllegalRunEventError);
     expect(await runRow("one-fails")).toEqual(before);
     expect(await seqs("one-fails")).toEqual([1]);
   });
+
+  it.each([0, 30])(
+    "save nothing when a write starts %i ms after another one failed",
+    async (pause) => {
+      const id = `late-${String(pause)}`;
+      await createRun(id);
+      const before = await runRow(id);
+      let late: Promise<unknown> | undefined;
+      const work = inTransaction(pool, (tx) => {
+        late = saveBrief(tx, id, {}).then(async () => {
+          if (pause > 0) await setTimeout(pause);
+          return recordRunEvent(tx, example(id, "run.stop_requested"));
+        });
+        return Promise.all([recordRunEvent(tx, example(id, "run.sent_back")), late]);
+      });
+      await expect(work).rejects.toThrow(IllegalRunEventError);
+
+      // These reuse the connection the late write was meant for, and must not notice it.
+      const others = Promise.all(
+        upTo(5).map(() =>
+          inTransaction(pool, async (tx) => {
+            await setTimeout(50);
+            return (await tx.query("select 1")).rowCount;
+          }),
+        ),
+      );
+      // With no pause it can still join the transaction, and is then undone with the rest.
+      if (pause > 0) await expect(late).rejects.toThrow(/already ended/);
+      expect(await others).toEqual([1, 1, 1, 1, 1]);
+      expect(await runRow(id)).toEqual(before);
+      expect(await seqs(id)).toEqual([1]);
+    },
+  );
 
   it("cannot both edit the same brief", async () => {
     await createRun("two-edits");

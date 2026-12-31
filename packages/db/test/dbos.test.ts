@@ -54,6 +54,13 @@ it("rolls back our rows with a failed DBOS transaction", async () => {
   expect(run.rows).toEqual([{ last_seq: 1 }]);
 });
 
+it("rolls back writes that were still going when another one failed", async () => {
+  await app.write("overlapping", "run.created");
+  await expect(app.overlappingWrites("overlapping")).rejects.toThrow("Cannot apply run.sent_back");
+  await app.write("overlapping", "budget.warned");
+  expect(await types("overlapping")).toEqual(["run.created", "budget.warned"]);
+});
+
 it("numbers events from parallel DBOS transactions with no gaps", async () => {
   await app.write("parallel", "run.created");
   await Promise.all(Array.from({ length: 30 }, () => app.write("parallel", "budget.warned")));
