@@ -258,6 +258,53 @@ it("finishes making a sandbox when the server died before it started", async () 
   expect((await run(ref, "echo", "ready")).output).toBe("ready\n");
 });
 
+/**
+ * On a busy machine, Docker refuses a second container with a name before it shows the first one.
+ * This holds Docker in that moment, for a number of times that the container is looked up.
+ */
+async function hideContainer(name: string, lookups: number) {
+  const folder = await mkdtemp(join(tmpdir(), "artisan-docker-"));
+  const count = join(folder, "count");
+  const script = `#!/bin/sh
+PATH='${process.env["PATH"] ?? ""}'
+for last; do :; done
+if [ "$1 $2 $last" = "container inspect ${name}" ]; then
+  echo >>'${count}'
+  if [ "$(wc -l <'${count}')" -le ${String(lookups)} ]; then
+    echo "Error response from daemon: No such container: $last" >&2
+    exit 1
+  fi
+fi
+exec docker "$@"
+`;
+  await writeFile(join(folder, "docker"), script, { mode: 0o755 });
+  vi.stubEnv("PATH", `${folder}:${process.env["PATH"] ?? ""}`);
+  return () => rm(folder, { recursive: true });
+}
+
+it("waits for a sandbox that Docker has named but does not show yet", async () => {
+  const wanted = spec();
+  const first = await provider.create(wanted);
+  created.push(first);
+  const remove = await hideContainer(containerName(wanted.idempotencyKey), 6);
+  try {
+    expect(await provider.create(wanted)).toEqual(first);
+  } finally {
+    await remove();
+  }
+});
+
+it("is unavailable, not lost, when Docker never shows the sandbox it has named", async () => {
+  const wanted = spec();
+  created.push(await provider.create(wanted));
+  const remove = await hideContainer(containerName(wanted.idempotencyKey), 1_000_000);
+  try {
+    await expect(provider.create(wanted)).rejects.toMatchObject({ code: "unavailable" });
+  } finally {
+    await remove();
+  }
+});
+
 it("gives a sandbox no network, and refuses to promise any", async () => {
   const code = "console.log(Object.keys(os.networkInterfaces()).join())";
   expect((await node(await create(), code)).output.trim()).toMatch(/^(lo)?$/);
