@@ -212,7 +212,9 @@ describe("a run", () => {
     world.script("drops-often", {
       attempts: [works()],
       check: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+        // Much longer than what must be counted below. The writes between the steps that follow a
+        // check are not counted, and they take longer on a busy machine.
+        await new Promise((resolve) => setTimeout(resolve, 3000));
         return 0;
       },
     });
