@@ -4,7 +4,8 @@
 - `startApi` in `apps/control-plane` uses Node's own HTTP server. Commands are POST requests, and each run has one stream of server-sent events. The command bodies have schemas in `packages/core`, so that the web app can share them.
 - Every command needs an `Idempotency-Key` header with a UUID. It becomes the id of a new run or a message. For the other commands it counts only for that command on that run, so a reused key cannot swallow a stop.
 - A stream sends each event with its `seq` as the id. It continues after the `Last-Event-ID` header, or after `?after=` on a first connection. This is exact because writers to a run take turns: once an event is visible, none with a lower `seq` can still appear.
-- An open stream asks Postgres for new events every quarter of a second. It stays open after a run ends, because costs and cleanup can still be recorded, and while the database cannot be read, because a browser gives up for good on an error.
+- An open stream asks Postgres for new events every quarter of a second. It stays open while the database cannot be read, because a browser gives up for good on an error. It ends once the run is over and its sandboxes are gone, and 204 then tells the browser not to connect again.
+- Browsers open at most six connections to one address, across all tabs. The server answers to both `localhost` and `127.0.0.1`, which count as two. `startApi` returns one for commands and one for streams, so that open pages never hold up a stop. Tried in Chromium with eight streams open: a stop sent to the streams' address waited, and one sent to the other was answered.
 - The server listens only on this machine, and records everything as one person, whom its own settings name. It refuses other websites by their `Origin`, and refuses a `Host` other than localhost. The web app's origin must be listed.
 - `removeSecrets` in `packages/core` replaces known kinds of secret with `[removed]`. `recordRunEvent`, `saveBrief` and `saveArtifact` call it, so no caller can skip it.
 - DBOS keeps what steps return, so text from an agent is cleaned as it is read, and error messages as they are caught. Commands that go through DBOS take no free text.
@@ -14,7 +15,13 @@
 
 **Why:** A handful of addresses does not need a framework. Any page open in a browser can send requests to localhost, and these commands spend money. Events, briefs and DBOS's steps are kept for good, so a secret has to be gone before the first write.
 
-**Limits:** Only secrets with a known shape are found: common key formats, private keys, passwords in a URL, and values that contain a digit and have a name such as `API_TOKEN` or `password`, also as a JSON field. A password in an ordinary sentence is not. Nothing writes the `repo` table yet. Whatever does must refuse a secret in a repo's settings.
+**Limits:** What has no known shape is not found, and some text is removed by mistake. `packages/core/test/secrets.test.ts` holds examples of all of these.
+
+- Found: common key formats, private keys, signed tokens, passwords in a URL, cookies, authorization headers, and values with a name such as `API_TOKEN`, `password` or `client_secret`. A name also counts in JSON, XML, command options, `.netrc` and coloured output.
+- A named value is left alone when it has no digit, is shorter than eight characters, starts with `$`, `<` or `{{`, or reads as code, such as `readToken(…)` or `process.env.TOKEN`. So `PASSWORD=onlyletters` is stored.
+- Also stored: a password in a sentence, after `==` or `-p`, or after a quote inside its own quotes, a name and value on separate lines, and anything encoded, such as in base64.
+- Removed by mistake: an ordinary word of eight or more characters with a digit right after such a name, such as `token: Token2Type`. Losing a word costs less than keeping a secret for good.
+- Nothing writes the `repo` table yet. Whatever does must refuse a secret in a repo's settings.
 
 **Rejected:**
 - Express, Fastify or Hono: another dependency, mostly for routing nine addresses.

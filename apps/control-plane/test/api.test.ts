@@ -57,7 +57,7 @@ const refusal = async (response: Response) => {
 async function* follow(
   runId: string,
   { after, lastId, signal }: { after?: number; lastId?: number; signal?: AbortSignal } = {},
-  url = api.url,
+  url = api.eventsUrl,
 ): AsyncGenerator<RunEvent> {
   const query = after === undefined ? "" : `?after=${String(after)}`;
   const response = await fetch(`${url}/runs/${runId}/events${query}`, {
@@ -238,7 +238,10 @@ describe("closing", () => {
       actor: { kind: "user", id: "erick" },
       payload: { messageId: "m", text: "x".repeat(20_000_000) },
     } satisfies RunEvent;
-    const endless: ControlPlane = { ...plane, readEvents: () => Promise.resolve([event]) };
+    const endless: ControlPlane = {
+      ...plane,
+      readEvents: () => Promise.resolve({ events: [event], isOver: false }),
+    };
     const path = `/runs/${event.runId}/events`;
     expect(await closes(endless, `GET ${path} HTTP/1.1\r\nhost: localhost\r\n\r\n`)).toBeLessThan(
       2000,
@@ -393,6 +396,39 @@ describe("the event stream", () => {
     expect(await response.text()).toContain("id: 2\n");
   });
 
+  it("has an address of its own, because browsers limit the connections to each", async () => {
+    expect(new URL(api.eventsUrl).host).not.toBe(new URL(api.url).host);
+    const runId = randomUUID();
+    await runs.draft(runId);
+    const cut = new AbortController();
+    const open = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        fetch(`${api.eventsUrl}/runs/${runId}/events`, { signal: cut.signal }),
+      ),
+    );
+    expect(open.map(({ status }) => status)).toEqual(Array(8).fill(200));
+    expect((await send(`/runs/${runId}/stop`)).status).toBe(204);
+    cut.abort();
+  });
+
+  it("ends for good once the run is over, so that it does not hold a connection", async () => {
+    const runId = randomUUID();
+    world.script(runId, { attempts: [endless()], speed: "normal" });
+    await runs.begin(runId);
+    await runs.untilEvent(runId, "spend.recorded");
+    const url = `${api.url}/runs/${runId}/events`;
+    const response = await fetch(url);
+    await runs.stop(runId);
+    const text = await response.text();
+    const log = await runs.events(runId);
+    expect(log.at(-1)?.type).toBe("run.stopped");
+    expect(text.match(/^id: \d+$/gm)).toEqual(log.map(({ seq }) => `id: ${String(seq)}`));
+    // This answer tells a browser not to connect again.
+    expect((await fetch(`${url}?after=${String(log.length)}`)).status).toBe(204);
+    // Someone who opens it later still gets all of it.
+    expect(await (await fetch(url)).text()).toBe(text);
+  });
+
   it("stays open while the database cannot be read, and then goes on", async () => {
     const runId = randomUUID();
     await runs.draft(runId);
@@ -404,14 +440,14 @@ describe("the event stream", () => {
       async readEvents(id, after) {
         reads++;
         if (reads < 3 || reads === 4) throw new Error("The database is down");
-        const events = await plane.readEvents(id, after);
-        return events.slice(0, 1);
+        const { events, isOver } = await plane.readEvents(id, after);
+        return { events: events.slice(0, 1), isOver };
       },
     };
     const other = await startApi({ plane: flaky, userId: "erick", port: 0, pollMs: 10 });
     try {
       const seen: number[] = [];
-      for await (const { seq } of follow(runId, {}, other.url)) {
+      for await (const { seq } of follow(runId, {}, other.eventsUrl)) {
         seen.push(seq);
         if (seen.length === 2) break;
       }

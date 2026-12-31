@@ -24,7 +24,13 @@ export interface ApiOptions {
 }
 
 export interface Api {
+  /** Where to send commands. */
   url: string;
+  /**
+   * Where a browser must stream events from. It is the same server under another name. A browser
+   * opens at most six connections to one name, so open pages would otherwise hold up a stop.
+   */
+  eventsUrl: string;
   /** Ends open streams and waits a while for commands under way. Close this before the control plane. */
   close(): Promise<void>;
 }
@@ -161,6 +167,9 @@ export async function startApi(options: ApiOptions): Promise<Api> {
    *
    * While events cannot be read, the stream stays open and keeps trying. A browser gives up for good
    * on an answer other than 200, so ending the stream or refusing it could stop the live view.
+   *
+   * Once the run is over, the stream ends, and 204 tells a browser not to connect again. Browsers
+   * open at most six connections to one address, so a stream without a use must not keep one.
    */
   async function stream(
     req: IncomingMessage,
@@ -178,16 +187,20 @@ export async function startApi(options: ApiOptions): Promise<Api> {
     let failures = 0;
     const read = async () => {
       try {
-        const events = await plane.readEvents(runId, seq);
+        const found = await plane.readEvents(runId, seq);
         failures = 0;
-        return events;
+        return found;
       } catch (error) {
         if (isRefusal(error)) throw error;
         if (failures++ === 0) logError(error);
-        return [];
+        return { events: [], isOver: false };
       }
     };
-    let events = await read();
+    let { events, isOver } = await read();
+    if (isOver && events.length === 0) {
+      res.writeHead(204).end();
+      return;
+    }
     res.writeHead(200, {
       "content-type": "text/event-stream",
       "cache-control": "no-cache, no-transform",
@@ -206,19 +219,20 @@ export async function startApi(options: ApiOptions): Promise<Api> {
             await once(res, "drain", { signal });
           }
         }
+        if (isOver) break;
         if (Date.now() - sentAt >= HEARTBEAT_MS) {
           sentAt = Date.now();
           res.write(": still connected\n\n");
         }
         const wait = Math.min(MAX_RETRY_MS, pollMs * 2 ** Math.min(failures, 10));
         await delay(Math.max(pollMs, wait), undefined, { signal });
-        events = await read();
+        ({ events, isOver } = await read());
       }
     } catch (error) {
       // If the run turned out not to exist, the client connects again and is told so.
       if (!signal.aborted && !isRefusal(error)) logError(error);
-      res.end();
     }
+    res.end();
   }
 
   const server = createServer((req, res) => {
@@ -232,8 +246,10 @@ export async function startApi(options: ApiOptions): Promise<Api> {
   server.listen(options.port, "127.0.0.1");
   await once(server, "listening");
 
+  const port = String((server.address() as AddressInfo).port);
   return {
-    url: `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`,
+    url: `http://127.0.0.1:${port}`,
+    eventsUrl: `http://localhost:${port}`,
     async close() {
       closing.abort();
       // A client that stopped reading, or never finishes its request, would hold this up for ever.

@@ -39,6 +39,12 @@ describe("removing secrets", () => {
     "tokens: 123456789, token_count=123456789, max_token = 100000000",
     "secret_name: database-credentials-2, and tokenizer=cl100k_base",
     "Password: at least 8 characters, 1 digit",
+    "Send the header Authorization: Bearer ${apiToken2} or Bearer <token> with each call",
+    "Authorization: Basic authentication, x-api-key: <your-key-goes-here-1>",
+    "postgres://${DB_USER}:${DB_PASS}@localhost/app and https://user:<password>@example.com",
+    "docker://node:22@sha256:9b2f1c1e6f0a4c579d3e2f7f0c9d8e11",
+    "Open http://localhost:3000, admin@example.com or http://localhost:3000,admin@example.com",
+    "TOKEN=<your-token-1> SECRET={{secrets.TOKEN_2}}",
     "The bearer of this certificate, and basic authorization in general",
     "9b2f1c1e-6f0a-4c57-9d3e-2f7f0c9d8e11",
     "src/task-admin-panel-permissions-page.ts and task-or-subtask-assignment-view",
@@ -60,6 +66,77 @@ describe("removing secrets", () => {
     });
   });
 
+  // Text as it turns up in briefs, messages and check output.
+  const value = `${MARK}hunter2c3D4`;
+  it.each([
+    `password='two2 words ${value}'`,
+    `password := "${value}"`,
+    `'password' => '${value}'`,
+    `<password>${value}</password>`,
+    `DB_PASS=${value}`,
+    `PGPASSWORD=${value} psql`,
+    `Server=db;Uid=app;Pwd=${value};`,
+    `passphrase: ${value}`,
+    `credentials: ${value}`,
+    `ENCRYPTION_KEY=${value}`,
+    `The API key: ${value}`,
+    `AccountKey=${value}==;EndpointSuffix=core`,
+    `authToken: '${value}'`,
+    `x-auth-token: ${value}`,
+    `?access_token=${value}&page=1`,
+    `{\\"token\\":\\"${value}\\"}`,
+    `\x1b[36mtoken\x1b[0m=\x1b[33m${value}\x1b[0m`,
+    `"\\u001b[32mTOKEN\\u001b[39m=${value}"`,
+    `redis://:${value}@cache:6379`,
+    `mysql://root:p@ss${value}@db/app`,
+    `mysqldump --password ${value} app`,
+    `curl -u admin:${value} https://example.com`,
+    `machine github.com login erick password ${value}`,
+    `Set-Cookie: session=${value}; Path=/`,
+    `Cookie: theme=dark-blue-1; session=${value}`,
+  ])("removes the secret from: %s", (text) => {
+    expect(removeSecrets(text)).not.toContain(MARK);
+  });
+
+  it.each([
+    "const password = await hash(input.password1);",
+    "password: z.string().min(8), secret: config.secret2, token: tokens[index1]",
+    "if (password === confirmPassword2) return;",
+    "apiKey: import.meta.env.VITE_KEY_2",
+    "src/token/token2.ts:12:4 and packages/auth/password.test.ts:42:10 failed",
+    'import { token2 } from "./secret/token2.ts"; secret: ./secrets/file-2.txt',
+    "PWD=/home/user2/project and OLDPWD=/home/user2",
+    "password: ******** and password=[redacted]",
+    'password: "Password must have 8 characters"',
+    "Authorization: Bearer YOUR_TOKEN_HERE, or Bearer $TOKEN",
+    "TOKEN=$(cat file2) TOKEN=%TOKEN2% TOKEN=${{ secrets.TOKEN_2 }}",
+    "the token: 2 of them, and the password: see page 1234",
+    "resolution: {integrity: sha512-a1B2c3D4e5F6g7H8a1B2c3D4==}",
+    "git@github.com:acme/app.git, https://user@host/x, ssh://git:22@host and @scope/pkg:1@x",
+    '"tokenizer": "cl100k_base", max_tokens: 100000',
+    "docker run -u 1000:1000 app, and git push -u origin feature-1",
+    "This site uses cookies: 12 of them. Cookie: see page 12345678",
+  ])("leaves this alone: %s", (text) => {
+    expect(removeSecrets(text)).toBe(text);
+  });
+
+  // Not wanted, but known. Decision 12 lists these, so change it with them.
+  it.each([
+    ["kept", "The password is hunter2secret9"],
+    ["kept", "PASSWORD=onlyletters"],
+    ["kept", "password=short1"],
+    ["kept", "password=$tarts2024with"],
+    ["kept", 'password="with\\"quote2024"'],
+    ["kept", "mysql -phunter2secret9"],
+    ["kept", "name: API_TOKEN\nvalue: a1B2c3D4e5F6"],
+    ["kept", "password == hunter2secret9"],
+    ["kept", Buffer.from("password=hunter2secret9").toString("base64")],
+    ["removed", "token: Token2Type"],
+    ["removed", "password: issue-1234"],
+  ])("a known limit: this is %s: %s", (what, text) => {
+    expect(removeSecrets(text) === text).toBe(what === "kept");
+  });
+
   it("uses the name of a field to recognise what is in it", () => {
     const value = "abcdef123456789";
     expect(
@@ -72,6 +149,8 @@ describe("removing secrets", () => {
         Authorization: `Basic ${value}`,
         token: "Make 2 kinds of token",
         tokens: { input: 123456789 },
+        env2: [{ name: "API_TOKEN", value }],
+        headers: [["Authorization", `Bearer ${value}`]],
       }),
     ).toEqual({
       env: { API_TOKEN: "[removed]", NODE_ENV: value },
@@ -82,6 +161,8 @@ describe("removing secrets", () => {
       Authorization: "[removed]",
       token: "Make 2 kinds of token",
       tokens: { input: 123456789 },
+      env2: [{ name: "API_TOKEN", value: "[removed]" }],
+      headers: [["Authorization", "[removed]"]],
     });
   });
 

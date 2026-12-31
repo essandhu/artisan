@@ -234,7 +234,7 @@ The control plane serves its commands and events over HTTP, on localhost only un
 | `POST /runs/{id}/pause`, `/resume`, `/stop` | Asks the run to pause, resume or stop |
 | `POST /runs/{id}/limits` | Changes the run's limits |
 | `POST /month-limit` | Changes the limit for all runs together |
-| `GET /runs/{id}/events` | Streams events after the last `seq` seen |
+| `GET /runs/{id}/events` | Streams events after the last `seq` seen, and ends when the run is over |
 
 Each command carries an `Idempotency-Key` header, so sending it again after a lost answer is safe. A refusal has a code for the web app and a message for people.
 

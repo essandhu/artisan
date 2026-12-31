@@ -3,6 +3,7 @@ import { setTimeout } from "node:timers/promises";
 import {
   applyRunEvent,
   IllegalRunEventError,
+  removeSecrets,
   type NewRunEvent,
   type RunEventType,
   type RunState,
@@ -507,6 +508,11 @@ describe("secrets", () => {
     expect(Buffer.from((await readArtifact(pool, "artifacts", "cut")) ?? []).toString()).toBe(
       " the end",
     );
+    // Also where the bytes of a letter would each be read as a character of their own.
+    await save("every", Buffer.from(everySecret));
+    const every = Buffer.from((await readArtifact(pool, "artifacts", "every")) ?? []).toString();
+    expect(every).not.toContain(MARK);
+    expect(every).toBe(removeSecrets(everySecret));
     // Everything else stays as it is, whatever its bytes are.
     const bytes = Uint8Array.from({ length: 256 }, (_, i) => i);
     await save("bytes", bytes);

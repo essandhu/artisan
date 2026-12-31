@@ -70,6 +70,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 - [ ] **7. Live run view. Plan first.** Show the run's phase, agent activity, changed files, check results and spend against the limit, with steer, pause and stop. Build it on the `recordings` in `packages/runner`, then connect it to the API.
   - Needs: 4 for the view, 6 to connect it
+  - Stream events from `eventsUrl` and send commands to `url`, so that open pages cannot hold up a stop. Decide how more than six runs are followed at once ([decision 12](../decisions/0012-api-and-secret-removal.md)).
   - Connecting it also needs a small program that starts the control plane and `startApi` with the fake agent and sandbox, and offers a brief to approve. Only tests start them today ([decision 12](../decisions/0012-api-and-secret-removal.md)).
   - Done when: a fake run can be followed and stopped in the browser, by mouse or keyboard, and the user has approved the look.
 

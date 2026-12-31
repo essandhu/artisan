@@ -9,7 +9,9 @@ import {
   readActiveRuns,
   readMessage,
   readMonthBudget,
+  readRun,
   readRunEvents,
+  readUnfinishedWork,
   readWaitingMessages,
   recordRunEvent,
   refuseSecretIds,
@@ -18,7 +20,6 @@ import {
   runExists,
   type RunView,
   type Transaction,
-  UnknownRunError,
 } from "@artisan/db";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { NodePostgresDataSource } from "@dbos-inc/node-pg-datasource";
@@ -99,8 +100,8 @@ export interface ControlPlane {
     change: { runId: string; userId: string; limits: Limits },
   ): Promise<void>;
   changeMonthLimit(key: string, change: { userId: string; microUsd: number }): Promise<void>;
-  /** Returns a run's events after `afterSeq`, in order. */
-  readEvents(runId: string, afterSeq: number): Promise<RunEvent[]>;
+  /** Returns a run's events after `afterSeq`, in order, and whether any more can follow them. */
+  readEvents(runId: string, afterSeq: number): Promise<{ events: RunEvent[]; isOver: boolean }>;
   shutdown(): Promise<void>;
 }
 
@@ -384,11 +385,14 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
     changeLimits: command("change-limits", changeLimits),
     changeMonthLimit: command("change-month-limit", changeMonthLimit),
     async readEvents(runId, afterSeq) {
-      const events = await readRunEvents(pool, runId, afterSeq);
-      if (events.length === 0 && !(await runExists(pool, runId))) {
-        throw new UnknownRunError(`There is no run ${runId}`);
+      // Before the events, so that a run which is over by then has all of them in the log.
+      const { status } = await readRun(pool, runId);
+      let isOver = status === "stopped" || status === "pull_request_open";
+      if (isOver) {
+        const { attempts, checks, sandboxes } = await readUnfinishedWork(pool, runId);
+        isOver = attempts.length + checks.length + sandboxes.length === 0;
       }
-      return events;
+      return { events: await readRunEvents(pool, runId, afterSeq), isOver };
     },
     async shutdown() {
       await DBOS.shutdown();
