@@ -17,13 +17,15 @@
 
 **Limits:** What has no known shape is not found, and some text is removed by mistake. `packages/core/test/secrets.test.ts` holds examples of all of these.
 
-- Found: common key formats, private keys, signed tokens, passwords in a URL, cookies, authorization headers, and values with a name such as `API_TOKEN`, `password` or `client_secret`. A name also counts in JSON, XML, command options, `.netrc` and coloured output.
-- A named value is left alone when it has no digit, is shorter than eight characters, starts with `$`, `<` or `{{`, or reads as code, such as `readToken(…)` or `process.env.TOKEN`. So `PASSWORD=onlyletters` is stored.
-- Also stored: a password in a sentence, after `==` or `-p`, or after a quote inside its own quotes, a value whose name goes on in other ways, such as `passwordValue`, a cookie after one in quotes, a name and value on separate lines, and anything encoded, such as in base64.
-- Removed by mistake: an ordinary word of eight or more characters with a digit right after such a name, such as `token: Token2Type`, and an example password in a URL. Losing a word costs less than keeping a secret for good.
+- Found: most key formats that the scanner [gitleaks](https://github.com/gitleaks/gitleaks) recognises by their start, and some more, private keys, signed tokens, passwords in a URL, cookies, authorization headers, and values with a name such as `API_TOKEN`, `password`, `STRIPE_KEY` or `client_secret`. A name also counts in JSON, XML, command options, `.netrc` and coloured output.
+- After `curl -u` and in `.netrc` any password counts. Elsewhere, a named value is left alone when it has no digit, is shorter than eight characters, starts with `$`, `<` or `{{`, or reads as code outside quotes, such as `readToken(…)` or `process.env.TOKEN`. So `PASSWORD=onlyletters` and `password: Xk9(fT2pLq7m` are stored.
+- Also stored: a password in a sentence, after `==` or `-p`, or after a quote inside its own quotes, a value whose name goes on in other ways, such as `passwordValue`, a lower-case name such as `stripe_key`, what follows a backslash, a cookie after one in quotes, a name and value on separate lines, and anything encoded, such as in base64.
+- Removed by mistake: an ordinary word of eight or more characters with a digit right after such a name, such as `token: Token2Type`, a cookie that is only an example, and an example password in a URL. Losing a word costs less than keeping a secret for good.
 - Nothing writes the `repo` table yet. Whatever does must refuse a secret in a repo's settings.
+- The exact keys that the harness holds are not removed by their value yet. Task 9 adds that, when the proxy first holds one.
 
 **Rejected:**
+- Running gitleaks itself: it is a separate program to install and start for every text, and it has no rule for some keys that matter here, such as those of Docker Hub and Groq. Its rules are the list to compare with when a new service appears.
 - Express, Fastify or Hono: another dependency, mostly for routing nine addresses.
 - WebSockets: commands already have ordinary requests, and browsers reconnect a stream of server-sent events by themselves.
 - Postgres `LISTEN` and `NOTIFY`: it needs a connection of its own and a fallback for when that drops, to save a small query for each open page.

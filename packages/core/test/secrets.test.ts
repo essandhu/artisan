@@ -104,6 +104,30 @@ describe("removing secrets", () => {
     `PASSWORD1=${value}`,
     `TOKEN2=${value} API_KEY2=${value}`,
     `password12_old: ${value}`,
+    // Between quotes it is no code, whatever it looks like.
+    `password: "Xk9(${value}"`,
+    `{"password":"Xk9(${value}"}`,
+    `"client_secret": "this.${value}"`,
+    `mysql --password "Xk9(${value}" app`,
+    `Authorization: "Xk9(${value}"`,
+    `curl -u "admin:Xk9(${value}" https://example.com`,
+    `DB_PASSWORD=/${value}+w==`,
+    `DB_PASSWORD=Xk9fT2pLq7<${value}`,
+    `DB_PASSWORD=Xk9<${value}`,
+    `DB_PASSWORD=Xk9"${value}`,
+    `DB_PASSWORD=Xk9fT2pLq7'${value}`,
+    `<add key="ClearTextPassword" value="${value}" />`,
+    `<b>PASSWORD=${value}</b>`,
+    `POSTGRES_PASSWORD: /${value}`,
+    `Server=db;Uid=app;Pwd=/${value};`,
+    `Server=db;UID=app;PWD=/${value};`,
+    `STRIPE_KEY=${value}`,
+    `OPENAI_KEY: "${value}"`,
+    `DEPLOY_KEY_2=${value}`,
+    `GITHUB_PAT=${value}`,
+    `//registry.example.com/:_auth=${value}`,
+    `_auth = "${value}=="`,
+    `{"auths":{"ghcr.io":{"auth":"dXNlcjpw${value}"}}}`,
   ])("removes the secret from: %s", (text) => {
     expect(removeSecrets(text)).not.toContain(MARK);
   });
@@ -116,6 +140,12 @@ describe("removing secrets", () => {
     "src/token/token2.ts:12:4 and packages/auth/password.test.ts:42:10 failed",
     'import { token2 } from "./secret/token2.ts"; secret: ./secrets/file-2.txt',
     "PWD=/home/user2/project and OLDPWD=/home/user2",
+    '{"PWD":"/home/user2/project"}',
+    "CACHE_KEY=node-22-linux PUBLIC_KEY=abcdef12345 PRIMARY_KEY=user_id_2",
+    "cache_key: node-22-linux, keyboard: layout-105, MONKEY=banana-12345",
+    'auth: "required", "auth": "oauth2", auth: { type: "basic" }, basic_auth: enabled-1',
+    "The xai-grok-integration-for-the-settings-page-2 and dapi-helpers-for-the-control-plane",
+    "gsk_configuration_helper_for_every_run_2, lin_api_client_configuration_for_everyone_2",
     "password: ******** and password=[redacted]",
     'password: "Password must have 8 characters"',
     "Authorization: Bearer YOUR_TOKEN_HERE, or Bearer $TOKEN",
@@ -143,6 +173,46 @@ describe("removing secrets", () => {
     },
   );
 
+  it.each([
+    [
+      "Send Cookie: theme=darkmode; a=b with the request, then add a test",
+      "Send Cookie: [removed] with the request, then add a test",
+    ],
+    [
+      "cookie: maxAge=86400000 is too long. Never touch the admin routes",
+      "cookie: [removed] is too long. Never touch the admin routes",
+    ],
+  ])("keeps what comes after the cookies in: %s", (text, cleaned) => {
+    expect(removeSecrets(text)).toBe(cleaned);
+  });
+
+  it("does not take a sentence or a path for the name of the text after it", () => {
+    const value = [
+      ["Users can reset their password", "Rate-limit-5xx errors are shown"],
+      ["src/auth/token", "src/session2.ts"],
+      { name: "Rotate the signing key", value: "every-30-days, by cron" },
+    ];
+    expect(removeSecretsFromJson(value)).toEqual(value);
+  });
+
+  // The command or file makes it clear, so these need no digit.
+  it.each([
+    "curl -u admin:SuperSecretPw https://example.com",
+    "curl -sS -X POST --user 'admin:SuperSecretPw' https://example.com",
+    "machine example.com login erick password SuperSecretPw",
+    "machine example.com\n  login erick\n  password SuperSecretPw\n",
+  ])("removes a password without a digit from: %s", (text) => {
+    expect(removeSecrets(text)).toBe(text.replace("SuperSecretPw", "[removed]"));
+  });
+
+  it.each([
+    "curl -u $USER:$PASSWORD https://example.com, or curl -u <user>:<password>",
+    "On this machine the login and password form is broken",
+    "The cookie: x=1. Then set NODE_ENV=production before the build and add a test",
+  ])("leaves this alone as well: %s", (text) => {
+    expect(removeSecrets(text)).toBe(text);
+  });
+
   // Not wanted, but known. Decision 12 lists these, so change it with them.
   it.each([
     ["kept", "passwordValue=hunter2secret9"],
@@ -156,6 +226,9 @@ describe("removing secrets", () => {
     ["kept", "name: API_TOKEN\nvalue: a1B2c3D4e5F6"],
     ["kept", "password == hunter2secret9"],
     ["kept", Buffer.from("password=hunter2secret9").toString("base64")],
+    ["kept", "password: Xk9(fT2pLq7m"],
+    ["kept", "password=short\\\\hunter2secret9"],
+    ["kept", "stripe_key: a1B2c3D4e5F6"],
     ["removed", "token: Token2Type"],
     ["removed", "password: issue-1234"],
   ])("a known limit: this is %s: %s", (what, text) => {
@@ -178,6 +251,12 @@ describe("removing secrets", () => {
         headers: [["Authorization", `Bearer ${value}`]],
         Cookie: `lang=en; session=${value}`,
         authorization: value,
+        passwd: "Xk9(fT2pLq7mZ",
+        db_password: "/k9fT2pLq7mZ",
+        PWD: "/home/user2",
+        auth: "dXNlcjpwYXNz",
+        root_password: 12345678,
+        secret: { value: "hunter2secret9" },
       }),
     ).toEqual({
       env: { API_TOKEN: "[removed]", NODE_ENV: value },
@@ -192,17 +271,25 @@ describe("removing secrets", () => {
       headers: [["Authorization", "[removed]"]],
       Cookie: "[removed]",
       authorization: "[removed]",
+      passwd: "[removed]",
+      db_password: "[removed]",
+      PWD: "/home/user2",
+      auth: "[removed]",
+      root_password: "***",
+      secret: { value: "[removed]" },
     });
   });
 
   it("never leaves part of a secret when it keeps only the end", () => {
-    const text = `start ${everySecret} end`;
-    for (let keep = 0; keep <= text.length; keep++) {
-      const kept = removeSecrets(text, keep);
-      // The start of a secret may be all that is cut off, so any part of one counts.
-      if (/LEAK|EAK7|aB3|3dE|dE5/.test(kept))
-        throw new Error(`Keeping ${String(keep)} left ${kept}`);
-      expect(kept.length).toBeLessThanOrEqual(keep);
+    for (const [around, secret] of Object.values(secrets)) {
+      const text = `start ${around.replace("@@", secret)} end`;
+      for (let keep = 0; keep <= text.length; keep++) {
+        const kept = removeSecrets(text, keep);
+        // The start of a secret may be all that is cut off, so any part of one counts.
+        if (/LEAK|EAK7|aB3|3dE|dE5/.test(kept))
+          throw new Error(`Keeping ${String(keep)} left ${kept}`);
+        expect(kept.length).toBeLessThanOrEqual(keep);
+      }
     }
     expect(removeSecrets("abcdef", 3)).toBe("def");
   });
@@ -224,6 +311,10 @@ describe("removing secrets", () => {
         "login a password ",
         "cookie: ",
         "cookie: a=",
+        "curl -u a:",
+        "machine a login a password ",
+        "cookie:a=b;",
+        "a=b; ",
         "=aaaaaaa;",
         "Authorization: a ",
         "\x1b[0m",
@@ -232,6 +323,13 @@ describe("removing secrets", () => {
         "ghp_",
         "-----BEGIN ",
         "%3D",
+        "auth: '",
+        "_auth=",
+        "A_KEY=",
+        "PWD=/",
+        "gsk_",
+        "1:AA",
+        "aaa1Q~",
       ],
       BEGIN,
       `${BEGIN}\n${"A".repeat(16)}`,
@@ -243,6 +341,7 @@ describe("removing secrets", () => {
     removeSecrets(text);
     removeSecrets(`${BEGIN}${text}`);
     removeSecrets(`TOKEN=${text}`);
+    removeSecrets(`Cookie: ${text}`);
     expect(performance.now() - begunAt).toBeLessThan(2000);
   });
 });

@@ -83,6 +83,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 - [ ] **9. Egress proxy. Plan first.** Give sandboxes no direct network access. A proxy outside them allows only listed hosts and adds the model key to matching requests. It also measures each attempt's model use, because a cost reported from inside the sandbox can be false.
   - Needs: 8
+  - Also remove the exact keys that the harness holds from everything that is stored, whatever they look like. Patterns alone cannot find a key with no known shape ([decision 12](../decisions/0012-api-and-secret-removal.md)). Do this before task 11, when a real agent first runs.
   - Done when: a test finds no key in the sandbox's environment, files or processes, an unlisted host is refused, a direct IP address is refused, and an attempt's model use is counted even when the sandbox reports none.
   - Give agents and checks separate network settings. A check runs code that an agent wrote and has no attempt to count spend against, so its sandbox gets no model key.
 
