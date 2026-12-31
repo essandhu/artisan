@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { request } from "node:http";
+import { connect } from "node:net";
 
 import type { RunEvent } from "@artisan/core";
 import {
@@ -56,9 +57,10 @@ const refusal = async (response: Response) => {
 async function* follow(
   runId: string,
   { after, lastId, signal }: { after?: number; lastId?: number; signal?: AbortSignal } = {},
+  url = api.url,
 ): AsyncGenerator<RunEvent> {
   const query = after === undefined ? "" : `?after=${String(after)}`;
-  const response = await fetch(`${api.url}/runs/${runId}/events${query}`, {
+  const response = await fetch(`${url}/runs/${runId}/events${query}`, {
     headers: { ...(lastId !== undefined && { "last-event-id": String(lastId) }) },
     ...(signal && { signal }),
   });
@@ -206,6 +208,66 @@ describe("commands", () => {
   });
 });
 
+describe("closing", () => {
+  const closes = async (plane: ControlPlane, sent: string) => {
+    const other = await startApi({ plane, userId: "erick", port: 0, closeGraceMs: 200 });
+    const socket = connect(Number(new URL(other.url).port), "127.0.0.1");
+    socket.on("error", () => undefined);
+    // Nothing reads from this socket, as if its client had frozen.
+    socket.pause();
+    socket.write(sent);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const begunAt = performance.now();
+    await other.close();
+    socket.destroy();
+    return performance.now() - begunAt;
+  };
+
+  it("does not wait for ever for a request that never ends", async () => {
+    const head = `POST /runs HTTP/1.1\r\nhost: localhost\r\nidempotency-key: ${randomUUID()}\r\n`;
+    expect(await closes(plane, `${head}content-length: 100\r\n\r\n{`)).toBeLessThan(2000);
+  });
+
+  it("does not wait for ever for a client that stopped reading", async () => {
+    const event = {
+      runId: randomUUID(),
+      seq: 1,
+      at: new Date().toISOString(),
+      type: "steer.sent",
+      version: 1,
+      actor: { kind: "user", id: "erick" },
+      payload: { messageId: "m", text: "x".repeat(20_000_000) },
+    } satisfies RunEvent;
+    const endless: ControlPlane = { ...plane, readEvents: () => Promise.resolve([event]) };
+    const path = `/runs/${event.runId}/events`;
+    expect(await closes(endless, `GET ${path} HTTP/1.1\r\nhost: localhost\r\n\r\n`)).toBeLessThan(
+      2000,
+    );
+  });
+
+  it("lets a command under way finish first", async () => {
+    let finish: (() => void) | undefined;
+    const slow: ControlPlane = {
+      ...plane,
+      changeMonthLimit: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    };
+    const other = await startApi({ plane: slow, userId: "erick", port: 0 });
+    const answer = fetch(`${other.url}/month-limit`, {
+      method: "POST",
+      headers: { "idempotency-key": randomUUID() },
+      body: JSON.stringify({ microUsd: 1 }),
+    });
+    await vi.waitUntil(() => finish);
+    const closed = other.close();
+    finish?.();
+    expect((await answer).status).toBe(204);
+    await closed;
+  });
+});
+
 describe("other websites", () => {
   const ask = (headers: Record<string, string>, method = "POST") =>
     new Promise<{ status: number | undefined; allowed: string | undefined }>((resolve, reject) => {
@@ -329,5 +391,36 @@ describe("the event stream", () => {
     const response = await fetch(`${other.url}/runs/${runId}/events`);
     await other.close();
     expect(await response.text()).toContain("id: 2\n");
+  });
+
+  it("stays open while the database cannot be read, and then goes on", async () => {
+    const runId = randomUUID();
+    await runs.draft(runId);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let reads = 0;
+    // Down for the first reads, and again after the first event was sent.
+    const flaky: ControlPlane = {
+      ...plane,
+      async readEvents(id, after) {
+        reads++;
+        if (reads < 3 || reads === 4) throw new Error("The database is down");
+        const events = await plane.readEvents(id, after);
+        return events.slice(0, 1);
+      },
+    };
+    const other = await startApi({ plane: flaky, userId: "erick", port: 0, pollMs: 10 });
+    try {
+      const seen: number[] = [];
+      for await (const { seq } of follow(runId, {}, other.url)) {
+        seen.push(seq);
+        if (seen.length === 2) break;
+      }
+      expect(seen).toEqual([1, 2]);
+      // Once for each time it went down, however often it was tried.
+      expect(logged).toHaveBeenCalledTimes(2);
+    } finally {
+      logged.mockRestore();
+      await other.close();
+    }
   });
 });

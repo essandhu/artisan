@@ -155,33 +155,42 @@ it("refuses a secret as the id or key of a command, before anything is stored", 
   ]) {
     await expect(command()).rejects.toMatchObject({ name: "SecretInIdError" });
   }
-  expect(JSON.stringify([...(await everything())])).not.toContain(MARK);
+  expect(JSON.stringify([...(await everything())]).includes(MARK)).toBe(false);
 });
 
-it("removes a secret from a check command, which then runs without it", async () => {
+it("runs nothing for a repo whose check command holds a secret, until that is fixed", async () => {
+  const setCommand = (runId: string, command: string) =>
+    database.pool.query("update repo set check_command = $2 where id = $1", [runId, command]);
   world.script("command", { attempts: [agent(finished())] });
   await runs.draft("command");
-  await database.pool.query("update repo set check_command = $1 where id = 'command'", [
-    `TOKEN=${token} pnpm check command`,
-  ]);
-  const { sandboxes } = world;
-  const commands: string[] = [];
-  const exec = sandboxes.exec.bind(sandboxes);
-  sandboxes.exec = (ref, command) => {
-    commands.push(...command.argv);
-    return exec(ref, { ...command, argv: ["pnpm", "check", "command"] });
-  };
-  try {
-    await runs.approve("command");
-    await runs.untilPassed("command");
-  } finally {
-    sandboxes.exec = exec;
-  }
-  expect(commands).toEqual(["sh", "-c", "TOKEN=[removed] pnpm check command"]);
-  // Nothing writes a repo's settings yet, so this test put the token there itself.
+  // Nothing writes a repo's settings yet, so this test puts the token there itself.
+  await setCommand("command", `TOKEN=${token} pnpm check command`);
+  await runs.approve("command");
+  const why = await runs.whyPaused("command");
+  expect(why.explanation).toContain("check command");
+  expect(why.resumeTo).toBe("running");
+  // Found before any money is spent on work that could not be checked.
+  expect(await runs.types("command")).not.toContain("attempt.started");
   const tables = await everything();
   tables.delete("public.repo");
-  expect(JSON.stringify([...tables])).not.toContain(MARK);
+  expect(JSON.stringify([...tables]).includes(MARK)).toBe(false);
+
+  // The same if it is changed while the agent works.
+  world.script("command", {
+    attempts: [agent(finished())],
+    whileLoading: async () => {
+      await setCommand("command", "postgres://app:secret@localhost/app pnpm check command");
+    },
+  });
+  await setCommand("command", "pnpm check command");
+  await runs.resume("command");
+  await runs.untilEvent("command", "run.paused", 2);
+  expect(await runs.whyPaused("command")).toMatchObject({ resumeTo: "checking" });
+  expect(await runs.types("command")).not.toContain("check.started");
+  world.script("command", { attempts: [] });
+  await setCommand("command", "pnpm check command");
+  await runs.resume("command");
+  await runs.untilPassed("command");
 });
 
 it("keeps no part of a secret that a long check printed where its output is cut", async () => {

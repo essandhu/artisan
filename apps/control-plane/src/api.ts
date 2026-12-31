@@ -19,11 +19,13 @@ export interface ApiOptions {
   origins?: string[];
   /** How often an open stream looks for new events. */
   pollMs?: number;
+  /** How long closing waits for commands under way before it drops every connection. */
+  closeGraceMs?: number;
 }
 
 export interface Api {
   url: string;
-  /** Ends open streams and waits for commands under way. Close this before the control plane. */
+  /** Ends open streams and waits a while for commands under way. Close this before the control plane. */
   close(): Promise<void>;
 }
 
@@ -31,6 +33,8 @@ export interface Api {
 const MAX_BODY_BYTES = 5_000_000;
 /** An idle stream sends something this often, so that both ends notice a dead connection. */
 const HEARTBEAT_MS = 15_000;
+/** The longest wait before trying again to read events that could not be read. */
+const MAX_RETRY_MS = 5000;
 /** How long a browser waits before it connects again. */
 const RECONNECT_MS = 1000;
 
@@ -55,6 +59,9 @@ const REFUSALS: Record<string, [status: number, code: string]> = {
   SecretInIdError: [400, "invalid_request"],
 };
 
+const isRefusal = (error: unknown): error is Error =>
+  error instanceof Error && Object.hasOwn(REFUSALS, error.name);
+
 type RunCommand = Exclude<keyof Commands, "create" | "monthLimit">;
 
 /**
@@ -62,7 +69,7 @@ type RunCommand = Exclude<keyof Commands, "create" | "monthLimit">;
  * yet, so what protects it is that other machines cannot connect and other websites are refused.
  */
 export async function startApi(options: ApiOptions): Promise<Api> {
-  const { plane, userId, origins = [], pollMs = 250 } = options;
+  const { plane, userId, origins = [], pollMs = 250, closeGraceMs = 5000 } = options;
   const closing = new AbortController();
 
   /** Each command's key includes its run, so that a key used for two runs still acts on both. */
@@ -151,6 +158,9 @@ export async function startApi(options: ApiOptions): Promise<Api> {
    * each, and a browser sends back the last id it saw when it connects again. No event can turn up
    * late with a lower `seq`, because writers to a run take turns, so reading on from there neither
    * misses nor repeats one.
+   *
+   * While events cannot be read, the stream stays open and keeps trying. A browser gives up for good
+   * on an answer other than 200, so ending the stream or refusing it could stop the live view.
    */
   async function stream(
     req: IncomingMessage,
@@ -165,7 +175,19 @@ export async function startApi(options: ApiOptions): Promise<Api> {
     const signal = AbortSignal.any([gone.signal, closing.signal]);
     // The header is newer than the address, which stays the same when a browser reconnects.
     let seq = readSeq(req.headers["last-event-id"] ?? after ?? "0");
-    let events = await plane.readEvents(runId, seq);
+    let failures = 0;
+    const read = async () => {
+      try {
+        const events = await plane.readEvents(runId, seq);
+        failures = 0;
+        return events;
+      } catch (error) {
+        if (isRefusal(error)) throw error;
+        if (failures++ === 0) logError(error);
+        return [];
+      }
+    };
+    let events = await read();
     res.writeHead(200, {
       "content-type": "text/event-stream",
       "cache-control": "no-cache, no-transform",
@@ -188,12 +210,13 @@ export async function startApi(options: ApiOptions): Promise<Api> {
           sentAt = Date.now();
           res.write(": still connected\n\n");
         }
-        await delay(pollMs, undefined, { signal });
-        events = await plane.readEvents(runId, seq);
+        const wait = Math.min(MAX_RETRY_MS, pollMs * 2 ** Math.min(failures, 10));
+        await delay(Math.max(pollMs, wait), undefined, { signal });
+        events = await read();
       }
     } catch (error) {
-      if (!signal.aborted) logError(error);
-      // Either way the client connects again, and continues from the last event it has.
+      // If the run turned out not to exist, the client connects again and is told so.
+      if (!signal.aborted && !isRefusal(error)) logError(error);
       res.end();
     }
   }
@@ -213,11 +236,16 @@ export async function startApi(options: ApiOptions): Promise<Api> {
     url: `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`,
     async close() {
       closing.abort();
+      // A client that stopped reading, or never finishes its request, would hold this up for ever.
+      const timer = setTimeout(() => {
+        server.closeAllConnections();
+      }, closeGraceMs);
       await new Promise<void>((resolve) => {
         server.close(() => {
           resolve();
         });
       });
+      clearTimeout(timer);
     },
   };
 }
@@ -283,7 +311,7 @@ async function readBody<T extends z.ZodType>(req: IncomingMessage, schema: T): P
 
 function toHttpError(error: unknown): HttpError {
   if (error instanceof HttpError) return error;
-  if (error instanceof Error && Object.hasOwn(REFUSALS, error.name)) {
+  if (isRefusal(error)) {
     const [status, code] = REFUSALS[error.name] ?? [500, "internal_error"];
     return new HttpError(status, code, error.message);
   }

@@ -1,9 +1,10 @@
-import type {
-  AttemptFailure,
-  NewRunEvent,
-  PauseReason,
-  SandboxRef,
-  TranscriptRef,
+import {
+  hasSecret,
+  type AttemptFailure,
+  type NewRunEvent,
+  type PauseReason,
+  type SandboxRef,
+  type TranscriptRef,
 } from "@artisan/core";
 import {
   countFailedChecks,
@@ -84,6 +85,16 @@ function whyLimited(run: RunBudget, month?: Money): Pause | undefined {
   }
   return undefined;
 }
+
+/**
+ * No real key may enter a sandbox, and the log keeps each command. Running it with the secret taken
+ * out would fail for a reason that no agent can fix.
+ */
+const SECRET_IN_CHECK: Pause = {
+  reason: "internal_error",
+  explanation:
+    "The repo's check command seems to hold a password or key, so it was not run. Take it out of the command, then resume. A harmless test password can go in the repo's own test setup.",
+};
 
 async function pause(
   tx: Transaction,
@@ -167,9 +178,11 @@ export async function startBuild(
 
   const budget = await readRunBudget(tx, runId);
   const month = await readMonthBudget(tx);
-  const limited = whyLimited(budget, month);
-  if (limited) {
-    await pause(tx, run, limited);
+  const command = await readCheckCommand(tx, runId);
+  // Before the agent, because work that cannot be checked is not worth paying for.
+  const blocked = whyLimited(budget, month) ?? (hasSecret(command) ? SECRET_IN_CHECK : undefined);
+  if (blocked) {
+    await pause(tx, run, blocked);
     return { next: "nothing" };
   }
 
@@ -442,13 +455,13 @@ export async function startCheck(tx: Transaction, runId: string): Promise<Starte
   if (commit.check?.result === "passed") return null;
 
   const budget = await readRunBudget(tx, runId);
-  const limited = whyLimited(budget);
-  if (limited) {
-    await pause(tx, run, limited);
+  const command = await readCheckCommand(tx, runId);
+  const blocked = whyLimited(budget) ?? (hasSecret(command) ? SECRET_IN_CHECK : undefined);
+  if (blocked) {
+    await pause(tx, run, blocked);
     return null;
   }
   const checkId = `check-${String(checks + 1)}`;
-  const command = await readCheckCommand(tx, runId);
   await recorder(
     tx,
     runId,

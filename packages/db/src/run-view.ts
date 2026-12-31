@@ -273,8 +273,7 @@ export async function readCheckCommand(database: Queryable, runId: string): Prom
     [runId],
   );
   if (!rows[0]) throw new Error(`There is no run ${runId}`);
-  // No secret may enter a sandbox, and DBOS and the log both keep this.
-  return removeSecrets(rows[0].check_command);
+  return rows[0].check_command;
 }
 
 /** How often a check has failed since a person last approved or resumed the run. */

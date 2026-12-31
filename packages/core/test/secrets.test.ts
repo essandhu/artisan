@@ -35,8 +35,16 @@ describe("removing secrets", () => {
     "git@github.com:acme/app.git at 5f5630d0c1b2a39485766f5e4d3c2b1a09f8e7d6",
     "const token = readToken(); const password: string = form.password;",
     "TOKEN=$NPM_TOKEN pnpm check, or API_KEY=process.env.API_KEY",
+    "const token = readToken2(input, 10); const apiKey = process.env.SERVICE_KEY_2;",
+    "tokens: 123456789, token_count=123456789, max_token = 100000000",
+    "secret_name: database-credentials-2, and tokenizer=cl100k_base",
+    "Password: at least 8 characters, 1 digit",
     "The bearer of this certificate, and basic authorization in general",
     "9b2f1c1e-6f0a-4c57-9d3e-2f7f0c9d8e11",
+    "src/task-admin-panel-permissions-page.ts and task-or-subtask-assignment-view",
+    "MSG.validationErrorMessages.someLongPropertyName",
+    "task_test_configurationHelperForEveryone, laughs_at_the_long_name_of_this_helper_function",
+    "sk-admin-panel-permissions-page",
     "Remove the -----BEGIN CERTIFICATE----- header",
   ])("leaves ordinary text alone: %s", (text) => {
     expect(removeSecrets(text)).toBe(text);
@@ -49,6 +57,31 @@ describe("removing secrets", () => {
       ...value,
       list: [{ note: "use [removed]" }],
       "[removed]": true,
+    });
+  });
+
+  it("uses the name of a field to recognise what is in it", () => {
+    const value = "abcdef123456789";
+    expect(
+      removeSecretsFromJson({
+        env: { API_TOKEN: value, NODE_ENV: value },
+        passwords: [value],
+        password: [value],
+        client_secret: `${value} and the rest`,
+        "x-api-key": "abcdefghijklmnopq",
+        Authorization: `Basic ${value}`,
+        token: "Make 2 kinds of token",
+        tokens: { input: 123456789 },
+      }),
+    ).toEqual({
+      env: { API_TOKEN: "[removed]", NODE_ENV: value },
+      passwords: [value],
+      password: ["[removed]"],
+      client_secret: "[removed]",
+      "x-api-key": "[removed]",
+      Authorization: "[removed]",
+      token: "Make 2 kinds of token",
+      tokens: { input: 123456789 },
     });
   });
 
@@ -68,7 +101,17 @@ describe("removing secrets", () => {
   it.each(
     [
       ...["A", "a1", "-", "\\n", " ", "eyJ", "eyJa.", "\\neyJ", "sk-", "SG.", "://", "://a:", ":a"],
-      ...["TOKEN=", "TOKEN=a", "bearer ", "Authorization: ", "ghp_", "-----BEGIN ", "%3D"],
+      ...[
+        "TOKEN=",
+        "token_a_a=",
+        "password_",
+        "TOKEN=a",
+        "bearer ",
+        "Authorization: ",
+        "ghp_",
+        "-----BEGIN ",
+        "%3D",
+      ],
       BEGIN,
       `${BEGIN}\n${"A".repeat(16)}`,
       "-----END ",
