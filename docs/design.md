@@ -126,7 +126,7 @@ Errors are typed, because a lost sandbox and an unavailable provider need differ
 
 One shared test suite sets the rules for every provider, including the in-memory fake ([decision 10](decisions/0010-fakes-and-recordings.md)).
 
-The first provider runs Docker containers on the developer's own machine ([decision 14](decisions/0014-docker-sandbox.md)). They have no network until task 9 adds a small local proxy, which stands in for hosted egress control. Hosted providers follow for the stage 1 trial, demos and team use.
+The first provider runs Docker containers on the developer's own machine ([decision 14](decisions/0014-docker-sandbox.md)). They have no network. A program in the sandbox passes connections to the egress proxy, which runs in the harness and stands in for hosted egress control ([decision 16](decisions/0016-egress-proxy.md)). Hosted providers follow for the stage 1 trial, demos and team use.
 
 ### Agent runner
 
@@ -220,7 +220,7 @@ Stage 1 has tables for repo, run, brief, task, attempt, check result, event, mon
 - **Live updates:** the browser streams a run's events from the first one and builds the current state from them. After a dropped connection it asks for what it missed, by the id of the last thing it has. Until it is connected again, the page says that it may be out of date. A page that nobody can see closes its stream, because browsers allow only a few.
 - **Replay:** the timeline applies the same events in order, so a recorded run plays in the browser with no backend.
 - **Agent text:** streamed words are grouped into short chunks of whole lines, and stored apart from the main log. Each has a fixed place among the events ([decision 15](decisions/0015-agent-text.md)). Full transcripts go to object storage.
-- **Privacy:** known secret patterns are removed before anything is stored, inside the functions that store it. What DBOS keeps is cleaned before it gets there.
+- **Privacy:** known secret patterns, and the exact keys that the harness holds, are removed before anything is stored, inside the functions that store it. What DBOS keeps is cleaned before it gets there.
 
 ### API
 
@@ -480,7 +480,7 @@ The harness treats everything inside a sandbox as untrusted, including the repo'
 
 | Threat | Control | What remains |
 | --- | --- | --- |
-| Code in the sandbox steals a key | Real keys stay outside; the egress proxy adds them to matching requests | Code can still spend through the proxy, up to the attempt's limit |
+| Code in the sandbox steals a key | Real keys stay in the harness; the egress proxy adds them to matching requests. Sandboxes for checks get none | Code can still spend through the proxy, up to the attempt's limit |
 | Instructions hidden in an issue or file mislead the agent | Outside content is marked as data, people approve the brief, and the agent has little authority | An agent can still be misled into writing bad code, so review matters |
 | Repo content is sent elsewhere | Only listed hosts are reachable, by name and never by IP range | An allowed host, such as a package registry, could still receive data |
 | The agent weakens its own checks | Workflow comes from main; checks run in a clean sandbox against locked tests | Weak tests still pass weak code |

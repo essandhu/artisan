@@ -176,6 +176,72 @@ const PATTERNS = [
 ];
 const SECRET = new RegExp(PATTERNS.join("|"), "g");
 
+const held = new Set<string>();
+/** Matches everything in `held`. */
+let heldSecret: RegExp | undefined;
+
+/**
+ * From now on `removeSecrets` also removes these exact secrets, whatever they look like. Whatever
+ * holds a key for the harness calls this before it first uses it.
+ */
+export function holdSecrets(secrets: string[]): void {
+  for (const secret of secrets) {
+    // A short one could be part of ordinary text. Others would not stand unchanged in what is kept.
+    if (!/^[!-~]{16,1000}$/.test(secret)) {
+      throw new Error("A secret must be 16 to 1,000 ASCII characters, without spaces");
+    }
+    for (const form of formsOf(secret)) held.add(form);
+  }
+  // The longest first, because one can be the start of another.
+  const forms = [...held].sort((a, b) => b.length - a.length);
+  if (forms.length > 0) heldSecret = new RegExp(forms.map(escaped).join("|"), "g");
+}
+
+/** Matches the text itself when it is part of a pattern. */
+const escaped = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
+
+/** The secret itself, and how it looks in a URL, in form data, in JSON and in base64. */
+function formsOf(secret: string): string[] {
+  const inForm = new URLSearchParams([["", secret]]).toString().slice(1);
+  const forms = [secret, JSON.stringify(secret).slice(1, -1)];
+  for (const encoded of [encodeURIComponent(secret), inForm]) {
+    forms.push(
+      encoded,
+      encoded.replace(/%../g, (code) => code.toLowerCase()),
+    );
+  }
+  // Three bytes become four characters, so it looks different after one or two other bytes. The
+  // characters that it shares with its neighbours are left out.
+  for (const before of [0, 1, 2]) {
+    const bytes = before + secret.length;
+    const encoded = btoa("\0".repeat(before) + secret);
+    const own = encoded.slice(Math.ceil((before * 8) / 6), Math.floor((bytes * 8) / 6));
+    forms.push(own, own.replaceAll("+", "-").replaceAll("/", "_"));
+  }
+  return forms;
+}
+
+/** Finds every secret in a text, in order. Those that overlap count as one. */
+function* findSecrets(text: string): Generator<{ 0: string; index: number }> {
+  if (!heldSecret) {
+    yield* text.matchAll(SECRET);
+    return;
+  }
+  const found = [...text.matchAll(heldSecret), ...text.matchAll(SECRET)]
+    .map(({ 0: secret, index }) => ({ index, end: index + secret.length }))
+    .sort((a, b) => a.index - b.index);
+  let last: (typeof found)[number] | undefined;
+  for (const next of found) {
+    if (last && next.index < last.end) {
+      last.end = Math.max(last.end, next.end);
+      continue;
+    }
+    if (last) yield { 0: text.slice(last.index, last.end), index: last.index };
+    last = next;
+  }
+  if (last) yield { 0: text.slice(last.index, last.end), index: last.index };
+}
+
 /** Never longer than the secret, so that a text within its length limit stays within it. */
 const inPlaceOf = (secret: string) =>
   secret.length >= REMOVED.length ? REMOVED : "***".slice(0, secret.length);
@@ -185,10 +251,10 @@ const REMOVED = "[removed]";
  * Replaces everything that has the shape of a known kind of secret. Call it on anything a person,
  * an agent or a repo wrote, before it is stored: events, briefs and DBOS's steps are kept for good.
  *
- * It cannot recognise a secret with no known shape, such as a password in a sentence. Decision 12
- * lists what it misses, and what it removes by mistake. Text must be
- * whole when it gets here, because half of a secret no longer looks like one. For text that arrives
- * in pieces there is `SecretStream`.
+ * It also replaces the exact secrets given to `holdSecrets`. It cannot recognise any other secret
+ * with no known shape, such as a password in a sentence. Decision 12 lists what it misses, and what
+ * it removes by mistake. Text must be whole when it gets here, because half of a secret no longer
+ * looks like one. For text that arrives in pieces there is `SecretStream`.
  *
  * `keepLast` keeps only that many characters from the end, without leaving part of a secret there.
  */
@@ -207,7 +273,7 @@ function cleanPart(
 ): { cleaned: string; end: number; crossing?: number } {
   let cleaned = "";
   let end = from;
-  for (const { 0: secret, index } of text.matchAll(SECRET)) {
+  for (const { 0: secret, index } of findSecrets(text)) {
     if (index >= to) break;
     const secretEnd = index + secret.length;
     if (secretEnd <= end) continue;

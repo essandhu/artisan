@@ -5,6 +5,10 @@ export const SETUP = {
   sandbox: {
     source: { kind: "image", name: "fake" } as const,
     resources: { cpus: 1, memoryGb: 1 },
-    network: { allowedHosts: [], injectedCredentials: [] },
   },
+  agentNetwork: {
+    allowedHosts: ["agents.example.com"],
+    injectedCredentials: [{ name: "model", host: "api.anthropic.com" }],
+  },
+  checkNetwork: { allowedHosts: ["checks.example.com"] },
 };

@@ -230,6 +230,7 @@ it.each([
     // The same key still finds the sandbox that the first server asked for.
     const sandbox = await world.sandboxes.create({
       ...SETUP.sandbox,
+      network: SETUP.agentNetwork,
       idempotencyKey: `${runId}/${work}/sandbox`,
       maxMinutes: 1,
     });

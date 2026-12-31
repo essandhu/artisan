@@ -19,6 +19,7 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [13](0013-live-run-view.md) | Build the live view on one run source, and show a design before the build |
 | [14](0014-docker-sandbox.md) | Run each Docker sandbox without a network, and watch its commands from inside as root |
 | [15](0015-agent-text.md) | Store what agents write line by line, with a place among the events |
+| [16](0016-egress-proxy.md) | Run the egress proxy in the harness, and pass connections to it out of a sandbox without a network |
 | [17](0017-live-run-from-the-api.md) | Read a live run with `fetch`, and let hidden pages go |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.

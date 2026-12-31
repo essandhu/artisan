@@ -22,7 +22,7 @@
 - Also stored: a password in a sentence, after `==` or `-p`, or after a quote inside its own quotes, a value whose name goes on in other ways, such as `passwordValue`, a lower-case name such as `stripe_key`, what follows a backslash, a cookie after one in quotes, a name and value on separate lines, and anything encoded, such as in base64.
 - Removed by mistake: an ordinary word of eight or more characters with a digit right after such a name, such as `token: Token2Type`, a cookie that is only an example, and an example password in a URL. Losing a word costs less than keeping a secret for good.
 - Nothing writes the `repo` table yet. Whatever does must refuse a secret in a repo's settings.
-- The exact keys that the harness holds are not removed by their value yet. Task 9 adds that, when the proxy first holds one.
+- The exact keys that the harness holds are removed by their value too ([decision 16](0016-egress-proxy.md)).
 
 **Rejected:**
 - Running gitleaks itself: it is a separate program to install and start for every text, and it has no rule for some keys that matter here, such as those of Docker Hub and Groq. Its rules are the list to compare with when a new service appears.

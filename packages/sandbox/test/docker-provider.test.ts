@@ -305,17 +305,12 @@ it("is unavailable, not lost, when Docker never shows the sandbox it has named",
   }
 });
 
-it("gives a sandbox no network, and refuses to promise any", async () => {
+it("gives a sandbox no network, whatever it may reach through the proxy", async () => {
   const code = "console.log(Object.keys(os.networkInterfaces()).join())";
   expect((await node(await create(), code)).output.trim()).toMatch(/^(lo)?$/);
-
-  const credential = { name: "model", host: "example.com" };
-  for (const network of [
-    { allowedHosts: ["example.com"], injectedCredentials: [] },
-    { allowedHosts: [], injectedCredentials: [credential] },
-  ]) {
-    await expect(provider.create(spec({ network }))).rejects.toThrow("cannot allow hosts");
-  }
+  expect(await processes(await create())).not.toContain("serve-proxy");
+  const network = { allowedHosts: ["127.0.0.1"], injectedCredentials: [] };
+  await expect(provider.create(spec({ network }))).rejects.toThrow("not a host");
 });
 
 it("runs commands as an ordinary user, who cannot touch what the harness keeps", async () => {

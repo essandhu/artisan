@@ -2,6 +2,7 @@ import { configDefaults, defineConfig } from "vitest/config";
 
 /** These keep the processor busy, which would upset tests that measure time. */
 const dockerTests = [
+  "packages/sandbox/test/docker-egress.test.ts",
   "packages/sandbox/test/docker-provider.test.ts",
   "packages/sandbox/test/provider.test.ts",
 ];

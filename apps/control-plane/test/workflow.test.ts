@@ -131,6 +131,22 @@ describe("a run", () => {
     ]);
   });
 
+  it("gives credentials to the sandboxes of agents, and never to those of checks", async () => {
+    const create = vi.spyOn(world.sandboxes, "create");
+    world.script("networks", { attempts: [works()] });
+    await runs.begin("networks");
+    await runs.untilPassed("networks");
+    const specs = create.mock.calls.map(([spec]) => spec);
+    create.mockRestore();
+    const networks = specs
+      .filter(({ idempotencyKey }) => idempotencyKey.startsWith("networks/"))
+      .map(({ network }) => network);
+    expect(networks).toEqual([
+      SETUP.agentNetwork,
+      { ...SETUP.checkNetwork, injectedCredentials: [] },
+    ]);
+  });
+
   it("gives a failed check's output to the next agent, then checks its work", async () => {
     let checks = 0;
     world.script("fails-once", {
