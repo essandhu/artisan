@@ -170,6 +170,33 @@ describe("parallel writers", () => {
     expect(await seqs("approved-once")).toEqual([1, 2, 3]);
   });
 
+  it("take turns even inside one transaction", async () => {
+    await createRun("one-client");
+    await inTransaction(pool, (client) =>
+      Promise.all([
+        recordRunEvent(client, example("one-client", "run.stop_requested")),
+        recordRunEvent(client, example("one-client", "budget.warned")),
+      ]),
+    );
+    expect(await seqs("one-client")).toEqual([1, 2, 3]);
+    expect(await runRow("one-client")).toMatchObject({ requested: "stop", last_seq: 3 });
+  });
+
+  it("save nothing when one of several writes in a transaction fails", async () => {
+    await createRun("one-fails");
+    const before = await runRow("one-fails");
+    const work = inTransaction(pool, (client) =>
+      Promise.all([
+        recordRunEvent(client, example("one-fails", "run.sent_back")),
+        recordRunEvent(client, example("one-fails", "run.stop_requested")),
+        recordRunEvent(client, example("one-fails", "budget.warned")),
+      ]),
+    );
+    await expect(work).rejects.toThrow(IllegalRunEventError);
+    expect(await runRow("one-fails")).toEqual(before);
+    expect(await seqs("one-fails")).toEqual([1]);
+  });
+
   it("cannot both edit the same brief", async () => {
     await createRun("two-edits");
     await draftBrief("two-edits");

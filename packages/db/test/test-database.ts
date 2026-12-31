@@ -21,8 +21,16 @@ export function useEmptyDatabase(): { readonly url: string; readonly pool: Pool 
   url.pathname = `/${name}`;
   const pool = new Pool({ connectionString: url.href, max: 20 });
 
+  // The pool can report itself closed before its connections are, and dropping the database then
+  // ends them. Any other lost connection still fails the tests.
+  let closing = false;
+  pool.on("error", (error: Error & { code?: string }) => {
+    if (!closing || error.code !== "57P01") throw error;
+  });
+
   beforeAll(() => admin(`create database ${name}`));
   afterAll(async () => {
+    closing = true;
     await pool.end();
     await admin(`drop database ${name} with (force)`);
   });

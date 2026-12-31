@@ -10,7 +10,7 @@ import {
 } from "@artisan/core";
 import type { ClientBase, Pool, QueryResult } from "pg";
 
-import { requireTransaction } from "./transaction.ts";
+import { inTurn } from "./transaction.ts";
 
 /** The brief changed after the person last saw it, so their approval or edit does not apply. */
 export class StaleBriefError extends Error {
@@ -25,21 +25,24 @@ export class StaleBriefError extends Error {
  * in an ordinary DBOS step can be recorded twice after a crash.
  *
  * If this throws, it has undone its own writes, so the caller may catch the error and carry on.
+ * Calls on the same client take turns. In a DBOS transaction, wait for every call to end, even
+ * after one fails, because DBOS does not wait for them before it rolls back.
  */
 export async function recordRunEvent(client: ClientBase, input: NewRunEvent): Promise<RunEvent> {
-  requireTransaction(client);
   const event = newRunEventSchema.parse(input);
 
-  await client.query("savepoint record_run_event");
-  try {
-    const recorded = await writeEvent(client, event);
-    await client.query("release savepoint record_run_event");
-    return recorded;
-  } catch (error) {
-    // This fails only if the connection is gone, which undoes everything anyway.
-    await client.query("rollback to savepoint record_run_event").catch(() => undefined);
-    throw error;
-  }
+  return inTurn(client, async () => {
+    await client.query("savepoint record_run_event");
+    try {
+      const recorded = await writeEvent(client, event);
+      await client.query("release savepoint record_run_event");
+      return recorded;
+    } catch (error) {
+      // This fails only if the connection is gone, which undoes everything anyway.
+      await client.query("rollback to savepoint record_run_event").catch(() => undefined);
+      throw error;
+    }
+  });
 }
 
 async function writeEvent(client: ClientBase, event: NewRunEvent): Promise<RunEvent> {
@@ -84,16 +87,17 @@ export async function saveBrief(
   runId: string,
   content: Record<string, unknown>,
 ): Promise<number> {
-  requireTransaction(client);
-  // The lock makes two editors take turns, so the second one's edit is refused as stale.
-  await lockRun(client, runId);
-  const { rows } = await client.query<{ version: number }>(
-    `insert into brief (run_id, version, content)
-     select $1, coalesce(max(version), 0) + 1, $2 from brief where run_id = $1
-     returning version`,
-    [runId, content],
-  );
-  return only(rows).version;
+  return inTurn(client, async () => {
+    // The lock makes two editors take turns, so the second one's edit is refused as stale.
+    await lockRun(client, runId);
+    const { rows } = await client.query<{ version: number }>(
+      `insert into brief (run_id, version, content)
+       select $1, coalesce(max(version), 0) + 1, $2 from brief where run_id = $1
+       returning version`,
+      [runId, content],
+    );
+    return only(rows).version;
+  });
 }
 
 /** Returns a run's events after `afterSeq`, in order. */

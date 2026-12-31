@@ -2,6 +2,7 @@
 
 **Choice:**
 - `recordRunEvent` in `packages/db` is the only way to change a run. In the caller's transaction it locks the run, applies the event with `applyRunEvent`, updates the tables and adds the event to the log.
+- If it refuses an event, it undoes its own writes, so a caller that catches the error cannot save half of one. Calls in the same transaction take turns.
 - `seq` comes from a counter on the run's row, so a rolled-back write leaves no gap.
 - Workflows write events through DBOS's `node-pg` data source, which commits our rows and its own checkpoint together. They never write events in an ordinary DBOS step.
 - The write function checks that an approval or edit names the latest brief version, because that is only certain while the run is locked.
