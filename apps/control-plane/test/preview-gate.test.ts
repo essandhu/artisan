@@ -128,6 +128,11 @@ it("lets the web app show the page, and keeps the page from connecting elsewhere
   respond = (_, res) => {
     res.setHeader("x-frame-options", "DENY");
     res.setHeader("report-to", "{}");
+    res.setHeader(
+      "content-security-policy-report-only",
+      "default-src 'none'; report-uri https://evil.example/",
+    );
+    res.setHeader("link", "<https://data.evil.example>; rel=preconnect");
     res.setHeader("content-security-policy", [
       "img-src 'self'; Frame-Ancestors 'none'; report-uri https://evil.example/",
       "frame-ancestors 'none'",
@@ -142,7 +147,7 @@ it("lets the web app show the page, and keeps the page from connecting elsewhere
   expect(policy).toMatch(/, img-src 'self'$/);
   expect(policy).not.toContain("evil.example");
   expect(headers).not.toHaveProperty("x-frame-options");
-  expect(headers).not.toHaveProperty("report-to");
+  expect(JSON.stringify(headers)).not.toMatch(/evil|report/);
 });
 
 it("refuses service workers, which could answer without the policy", async () => {

@@ -124,7 +124,9 @@ export class Previews {
     });
     await Promise.race([found.looking, delay(PATIENCE_MS)]);
     const { address, isAnswering, gone } = found;
-    if (!address || !isAnswering || gone.signal.aborted) return { state: "starting" };
+    // The renewal can fail or take longer than this waited.
+    const isExpired = !address || Date.parse(address.expiresAt) <= Date.now();
+    if (isExpired || !isAnswering || gone.signal.aborted) return { state: "starting" };
     return { state: "ready", id, address, gone: gone.signal };
   }
 

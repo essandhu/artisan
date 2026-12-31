@@ -207,6 +207,21 @@ it("gets a new address before the provider's ends, and keeps its own", async () 
   await runs.stop(runId);
 });
 
+it("does not send anyone to an address whose time is up", async () => {
+  const { port } = app.address() as AddressInfo;
+  const { url } = await address(port);
+  preview.mockResolvedValue({ url, expiresAt: new Date(Date.now() + 1500).toISOString() });
+  const runId = await draft();
+  await runs.approve(runId);
+  await untilReady(runId);
+  preview.mockRejectedValue(new Error("The provider is down"));
+  await new Promise((resolve) => setTimeout(resolve, 1600));
+  expect(await ask(runId)).toEqual({ state: "starting" });
+  preview.mockImplementation(() => address(port));
+  await untilReady(runId);
+  await runs.stop(runId);
+});
+
 it("does not run a command that holds a secret", async () => {
   const runId = await draft();
   await database.pool.query("update repo set preview_command = $2 where id = $1", [

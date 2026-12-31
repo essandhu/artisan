@@ -32,9 +32,19 @@ interface Door {
 
 /** These are about one connection, and there are two here. */
 const HOP_BY_HOP = ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade"];
-/** The first would keep the app out of the frame. The others can make a browser send reports. */
-const NOT_PASSED_BACK = ["x-frame-options", "report-to", "reporting-endpoints", "nel"];
-/** For the same two reasons. */
+/**
+ * The first would keep the app out of the frame. The policy does not cover what the others make a
+ * browser do, which is to send reports or to connect ahead of time.
+ */
+const NOT_PASSED_BACK = [
+  "x-frame-options",
+  "content-security-policy-report-only",
+  "report-to",
+  "reporting-endpoints",
+  "nel",
+  "link",
+];
+/** They keep the app out of the frame or send reports too. */
 const DIRECTIVES_NOT_PASSED_BACK = ["frame-ancestors", "report-uri", "report-to"];
 
 /** One of ours, whether or not there is still an app behind it. */
