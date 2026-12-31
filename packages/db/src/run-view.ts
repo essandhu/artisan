@@ -281,6 +281,19 @@ export async function readUnfinishedWork(
   return { attempts: attempts.rows, checks: checks.rows, sandboxes: sandboxes.rows };
 }
 
+/**
+ * Notes that a command is being applied, and returns whether this is the first time. Call it in the
+ * same transaction as the command's own writes: a repeat waits for that one to end, and if it was
+ * undone, so is the note.
+ */
+export async function noteCommand(transaction: Transaction, key: string): Promise<boolean> {
+  const { rowCount } = await transaction.query(
+    "insert into applied_command (key) values ($1) on conflict do nothing",
+    [key],
+  );
+  return rowCount === 1;
+}
+
 /** Saves content for events to point to. Saving the same id again changes nothing. */
 export async function saveArtifact(
   database: Queryable,

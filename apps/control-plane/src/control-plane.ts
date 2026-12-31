@@ -5,6 +5,7 @@ import {
   lockMonth,
   lockRun,
   moneyLeft,
+  noteCommand,
   readActiveRuns,
   readMessage,
   readMonthBudget,
@@ -13,6 +14,7 @@ import {
   setMonthLimit,
   runExists,
   type RunView,
+  type Transaction,
 } from "@artisan/db";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { NodePostgresDataSource } from "@dbos-inc/node-pg-datasource";
@@ -42,9 +44,8 @@ export class MonthLimitError extends Error {
 }
 
 /**
- * What a person can do to a run. `key` is an idempotency key: the same call made again with the
- * same key has no further effect. An error that comes back from such a repeat is a plain `Error`
- * with the same `name`, so tell errors apart by `name`.
+ * What a person can do to a run. `key` is an idempotency key: once a command has taken effect, the
+ * same command sent again with the same key does nothing. One that was refused can be sent again.
  */
 export interface ControlPlane {
   /** The run's id is its idempotency key. */
@@ -154,9 +155,13 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
 
   type Of<K extends keyof ControlPlane> = Parameters<ControlPlane[K]>[1];
 
+  /** Applies a command unless one with this key already was. Then it returns nothing. */
+  const applyOnce = <T>(key: string, apply: (tx: Transaction) => Promise<T>) =>
+    transact("apply-command", async (tx) => ((await noteCommand(tx, key)) ? apply(tx) : null));
+
   const approve = DBOS.registerWorkflow(
-    async ({ runId, userId, briefVersion, limits }: Of<"approveRun">) => {
-      const stretch = await transact("approve", async (tx) => {
+    async (key: string, { runId, userId, briefVersion, limits }: Of<"approveRun">) => {
+      const stretch = await applyOnce(key, async (tx) => {
         const { seq } = await recordRunEvent(tx, {
           type: "run.approved",
           version: 1,
@@ -175,17 +180,18 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
         });
         return seq;
       });
-      await startWork(runId, stretch);
+      if (stretch !== null) await startWork(runId, stretch);
     },
     { name: "approve" },
   );
 
   const request = async (
+    key: string,
     runId: string,
     event: "run.pause_requested" | "run.stop_requested",
     userId: string,
   ) => {
-    const settling = await transact(event, async (tx) => {
+    const settling = await applyOnce(key, async (tx) => {
       const { status, stretch } = await lockRun(tx, runId);
       const isActive = status === "drafting" || status === "running" || status === "checking";
       const stopsNow = event === "run.stop_requested" && !isActive;
@@ -198,17 +204,19 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
     if (settling) await DBOS.startWorkflow(settle)(runId, settling.stretch, settling.hasWorker);
   };
   const pause = DBOS.registerWorkflow(
-    ({ runId, userId }: Of<"pauseRun">) => request(runId, "run.pause_requested", userId),
+    (key: string, { runId, userId }: Of<"pauseRun">) =>
+      request(key, runId, "run.pause_requested", userId),
     { name: "pause" },
   );
   const stop = DBOS.registerWorkflow(
-    ({ runId, userId }: Of<"stopRun">) => request(runId, "run.stop_requested", userId),
+    (key: string, { runId, userId }: Of<"stopRun">) =>
+      request(key, runId, "run.stop_requested", userId),
     { name: "stop" },
   );
 
   const resume = DBOS.registerWorkflow(
-    async ({ runId, userId, to }: Of<"resumeRun">) => {
-      const resumed = await transact("resume", async (tx) => {
+    async (key: string, { runId, userId, to }: Of<"resumeRun">) => {
+      const resumed = await applyOnce(key, async (tx) => {
         const { resumeTo } = await lockRun(tx, runId);
         // A check would not show a message to anyone, so an agent gets it first.
         const hasMessage = (await readWaitingMessages(tx, runId)).length > 0;
@@ -224,14 +232,14 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
         return { target, stretch: seq };
       });
       // Task 12 adds the workflow that drafts a brief.
-      if (resumed.target !== "drafting") await startWork(runId, resumed.stretch);
+      if (resumed && resumed.target !== "drafting") await startWork(runId, resumed.stretch);
     },
     { name: "resume" },
   );
 
   const changeLimits = DBOS.registerWorkflow(
-    async ({ runId, userId, limits }: Of<"changeLimits">) => {
-      await transact("change-limits", (tx) =>
+    async (key: string, { runId, userId, limits }: Of<"changeLimits">) => {
+      await applyOnce(key, (tx) =>
         recordRunEvent(tx, {
           type: "run.limits_changed",
           version: 1,
@@ -244,16 +252,17 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
     { name: "change-limits" },
   );
   const changeMonthLimit = DBOS.registerWorkflow(
-    async ({ userId, microUsd }: Of<"changeMonthLimit">) => {
-      await transact("change-month-limit", (tx) => setMonthLimit(tx, microUsd, userId));
+    async (key: string, { userId, microUsd }: Of<"changeMonthLimit">) => {
+      await applyOnce(key, (tx) => setMonthLimit(tx, microUsd, userId));
     },
     { name: "change-month-limit" },
   );
 
   const command =
-    <T>(name: string, workflow: (input: T) => Promise<void>) =>
+    <T>(name: string, workflow: (key: string, input: T) => Promise<void>) =>
+    // The workflow gets a new id each time, because DBOS never runs a cancelled one again.
     async (key: string, input: T) => {
-      const handle = await DBOS.startWorkflow(workflow, { workflowID: `${name}/${key}` })(input);
+      const handle = await DBOS.startWorkflow(workflow)(`${name}/${key}`, input);
       await handle.getResult();
     };
 
@@ -275,7 +284,7 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
       unfinished
         .filter(({ workflowName }) => workflowName === "approve" || workflowName === "resume")
         .filter(isCurrent)
-        .map(({ input }) => (input?.[0] as { runId?: string } | undefined)?.runId),
+        .map(({ input }) => (input?.[1] as { runId?: string } | undefined)?.runId),
     );
 
     for (const active of await readActiveRuns(pool)) {

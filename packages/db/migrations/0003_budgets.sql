@@ -21,5 +21,12 @@ create table artifact (
   primary key (run_id, id)
 );
 
+-- Commands from people that took effect. A command is noted here together with what it changed, so
+-- sending it again with the same key is known to be a repeat.
+create table applied_command (
+  key text primary key,
+  at timestamptz not null default clock_timestamp()
+);
+
 create index attempt_started_at on attempt (started_at);
 create index event_budget_warned on event (at) where type = 'budget.warned';

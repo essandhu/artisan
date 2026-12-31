@@ -195,3 +195,32 @@ it.each([
   },
   60_000,
 );
+
+it("applies a command that a restart with other code cut off, when it is sent again", async () => {
+  const world = new World();
+  world.script("cut-off", { attempts: [agent(finished())] });
+  await draft("cut-off");
+  const holder = await database.pool.connect();
+  try {
+    // The approval waits for this lock, so the server dies before it can commit.
+    await holder.query("begin");
+    await holder.query("select 1 from run where id = 'cut-off' for update");
+    start(world, { approve: "cut-off" });
+    await runs.until("the approval is waiting", async () => {
+      const { rows } = await database.pool.query(
+        `select 1 from pg_stat_activity
+         where datname = current_database() and wait_event_type = 'Lock' and query like '%from run%'`,
+      );
+      return rows.length > 0;
+    });
+    await kill();
+  } finally {
+    await holder.query("rollback");
+    holder.release();
+  }
+  expect(await runs.status("cut-off")).toBe("awaiting_approval");
+
+  start(world, { version: "v2", approve: "cut-off" });
+  await runs.untilPassed("cut-off");
+  expect(await runs.find("cut-off", "run.approved")).toHaveLength(1);
+}, 60_000);
