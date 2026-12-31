@@ -70,10 +70,13 @@ function readPath(raw: string): string {
     repoPathSchema.safeParse(path).success &&
     Buffer.from(path).toString("latin1") === raw &&
     !path.includes("\\") &&
-    !path.split("/").some(isGitFolder);
+    path.split("/").length <= MAX_DEPTH &&
+    path.split("/").every((name) => !isTooLong(name) && !isGitFolder(name));
   if (!isSafe) throw new Error(`The agent left a file whose name is not allowed: ${show(path)}`);
   return path;
 }
+
+const isTooLong = (name: string) => Buffer.byteLength(name) > MAX_NAME_BYTES;
 
 const show = (path: string) => JSON.stringify(path.slice(0, 200));
 
@@ -81,9 +84,12 @@ const show = (path: string) => JSON.stringify(path.slice(0, 200));
  * Whether where a link leads is plainly in the repo. `..` counts only at the start, where the
  * folders above are real ones. After another name it could go up from wherever a link leads.
  */
-function staysInside(path: string, target: string): boolean {
+function staysInside(path: string, target: string, effort: Effort): boolean {
+  if (Buffer.byteLength(target) > MAX_TARGET_BYTES) return false;
   if (target === "" || /^\/|\\|\0|^[A-Za-z]:/.test(target)) return false;
   const names = target.split("/");
+  effort.spend(names.length);
+  if (names.some(isTooLong)) return false;
   let up = 0;
   while (names[up] === "..") up++;
   const rest = names.slice(up);
@@ -92,44 +98,107 @@ function staysInside(path: string, target: string): boolean {
 
 /** Systems give up after about this many links in a row. */
 const MAX_LINKS = 40;
+/** What Linux allows. Longer ones can only be meant to keep the harness busy. */
+const MAX_TARGET_BYTES = 4095;
+const MAX_NAME_BYTES = 255;
+/** How many folders deep a changed file may be. */
+const MAX_DEPTH = 100;
+/** How many names may be looked at for one save, over all of its links. Takes about a second. */
+const MAX_LOOKUPS = 2_000_000;
 
-/** Whether following a link, and every link on its way, leads out of the repo. */
-function leadsOutside(link: string, links: Map<string, string>): boolean {
-  let at: string[] = [];
-  const left = link.split("/");
-  for (let followed = 0; left.length > 0;) {
-    const name = left.shift() ?? "";
-    if (name === "" || name === ".") continue;
-    if (name === "..") {
-      if (at.length === 0) return true;
-      at = at.slice(0, -1);
-      continue;
+/** Bounds the work of one save, during which the harness can do nothing else. */
+class Effort {
+  #lookups = 0;
+
+  spend(names: number): void {
+    this.#lookups += names;
+    if (this.#lookups > MAX_LOOKUPS) {
+      throw new Error("The repo's links are too many or too long");
     }
-    const target = links.get([...at, name].join("/"));
-    if (target === undefined) {
-      at.push(name);
-      continue;
-    }
-    if (target.startsWith("/")) return true;
-    if (++followed > MAX_LINKS) return false;
-    left.unshift(...target.split("/"));
   }
-  return false;
+}
+
+/** The links of a repo, by the folders they are in, so that a lookup takes one name and not a path. */
+class LinkTree {
+  readonly #root: LinkNode = { below: new Map() };
+
+  constructor(links: Map<string, string>) {
+    for (const [path, target] of links) {
+      let node = this.#root;
+      for (const name of path.split("/")) {
+        const next = node.below.get(name) ?? { below: new Map() };
+        node.below.set(name, next);
+        node = next;
+      }
+      node.target = target;
+    }
+  }
+
+  /** Whether following a link, and every link on its way, leads out of the repo. */
+  leadsOutside(link: string, effort: Effort): boolean {
+    // Where it is, from the top. A folder without links below it is not in the tree.
+    const at: (LinkNode | undefined)[] = [this.#root];
+    // The next name is the last one here.
+    const left = link.split("/").reverse();
+    for (let followed = 0; ;) {
+      const name = left.pop();
+      if (name === undefined) return false;
+      effort.spend(1);
+      if (name === "" || name === ".") continue;
+      if (name === "..") {
+        if (at.length === 1) return true;
+        at.pop();
+        continue;
+      }
+      const next = at.at(-1)?.below.get(name);
+      if (next?.target === undefined) {
+        at.push(next);
+        continue;
+      }
+      if (next.target.startsWith("/")) return true;
+      if (++followed > MAX_LINKS) return false;
+      for (const part of next.target.split("/").reverse()) left.push(part);
+    }
+  }
+}
+
+interface LinkNode {
+  below: Map<string, LinkNode>;
+  target?: string;
 }
 
 /**
  * Also looks at the links that the agent did not touch, because a new link can go through one of
  * them, and one of them can lead elsewhere once a folder on its way is a link.
  */
-function requireLinksInside(base: Base, changes: Change[]): void {
+function requireLinksInside(base: Base, changes: Change[], effort: Effort): void {
   const links = new Map(base.links);
   for (const { path, ...change } of changes) {
     links.delete(path);
     if (change.mode === LINK) links.set(path, change.content.toString("latin1"));
   }
+  const before = new LinkTree(base.links);
+  const after = new LinkTree(links);
   for (const [path, target] of links) {
-    const isOld = base.links.get(path) === target && leadsOutside(path, base.links);
-    if (!isOld && leadsOutside(path, links)) throw outsideError(path);
+    if (!after.leadsOutside(path, effort)) continue;
+    const isOld = base.links.get(path) === target && before.leadsOutside(path, effort);
+    if (!isOld) throw outsideError(path);
+  }
+}
+
+/** Git would drop a file to make room for a folder of the same name, and what was checked with it. */
+function requireSeparate(base: Base, changes: Change[]): void {
+  const files = new Set(base.files.keys());
+  for (const { path, mode } of changes) {
+    if (mode === null) files.delete(path);
+    else files.add(path);
+  }
+  for (const path of files) {
+    for (let end = path.indexOf("/"); end >= 0; end = path.indexOf("/", end + 1)) {
+      if (files.has(path.slice(0, end))) {
+        throw new Error("The sandbox listed a file and a folder with the same name");
+      }
+    }
   }
 }
 
@@ -180,6 +249,7 @@ export function readChanges(printed: Buffer, base: Base, limits: ChangeLimits): 
     if (!base.files.has(path)) throw new Error("The sandbox deleted a file that was never there");
     return { path, mode: null };
   });
+  const effort = new Effort();
   let offset = lineEnd + 1;
   for (const { path: raw, mode, size } of files) {
     const path = check(raw);
@@ -187,7 +257,7 @@ export function readChanges(printed: Buffer, base: Base, limits: ChangeLimits): 
     if (content.length !== size) throw new Error("The sandbox sent less than it said");
     offset += size;
     if (mode === LINK) {
-      if (!staysInside(path, content.toString("utf8"))) throw outsideError(raw);
+      if (!staysInside(path, content.toString("utf8"), effort)) throw outsideError(raw);
       if (isModulesFile(path.split("/").at(-1) ?? "")) {
         throw new Error(`${show(path)} must not be a link, because git would refuse the commit`);
       }
@@ -195,7 +265,8 @@ export function readChanges(printed: Buffer, base: Base, limits: ChangeLimits): 
     changes.push({ path: raw, mode, content });
   }
   if (offset !== printed.length) throw new Error("The sandbox sent more than it said");
-  requireLinksInside(base, changes);
+  requireSeparate(base, changes);
+  requireLinksInside(base, changes, effort);
   return changes;
 }
 

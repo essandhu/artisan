@@ -124,6 +124,46 @@ it("refuses a link that leads outside through others", () => {
   expect(read(link("a", "a"), base)).toHaveLength(1);
 });
 
+it("is not kept busy by long links and names", () => {
+  const limits = { files: 5000, bytes: 50_000_000 };
+  const many = (target: (i: number) => string) =>
+    print(
+      Array.from({ length: 5000 }, (_, i) => ({
+        ...{ path: `l${String(i)}`, mode: "120000", content: target(i) },
+      })),
+    );
+  const long = "a/".repeat(2047);
+  const slow = [
+    many(() => long),
+    // Each leads through the next.
+    many((i) => `${"./".repeat(2000)}l${String(i + 1)}`),
+  ];
+  const begunAt = performance.now();
+  for (const printed of slow) {
+    expect(() => readChanges(printed, baseWith(), limits)).toThrow("too many or too long");
+  }
+  expect(() => read(print([{ path: `a${" ".repeat(4000)}b` }]))).toThrow("not allowed");
+  expect(() => readChanges(link("a", "a/".repeat(1_000_000)), baseWith(), limits)).toThrow(
+    "leads outside",
+  );
+  expect(performance.now() - begunAt).toBeLessThan(5000);
+  expect(() => read(print([{ path: "a/".repeat(101) + "b" }]))).toThrow("not allowed");
+  expect(() => read(link("a", `${"b".repeat(256)}/c`), baseWith())).toThrow();
+});
+
+it("refuses a file and a folder with the same name, which could hide a link", () => {
+  const base = baseWith({ ext: "/etc" });
+  const both = [
+    { path: "a", mode: "120000", content: "src" },
+    { path: "a/k", mode: "120000", content: "../ext/passwd" },
+  ];
+  expect(() => read(print(both), base)).toThrow("same name");
+  expect(() => read(print([{ path: "README.md/a" }]))).toThrow("same name");
+  expect(() => read(print([{ path: "src" }]))).toThrow("same name");
+  expect(read(print([{ path: "src" }], { deleted: ["src/app.ts"] }))).toHaveLength(2);
+  expect(read(print([{ path: "README.md/a" }], { deleted: ["README.md"] }))).toHaveLength(2);
+});
+
 it.each([".gitmodules", ".GITMODULES ", "GITMOD~1", "sub/.gitmodules"])(
   "refuses the link %j, with which git would refuse the commit",
   (path) => {

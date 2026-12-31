@@ -402,6 +402,53 @@ it("keeps a copy when it cannot tell whether a run needs it", async () => {
   report.mockRestore();
 });
 
+it("keeps a copy whose id is damaged or cannot be read, and repairs it when it is used", async () => {
+  const { code, sandbox, load } = start();
+  await load(await sandbox());
+  const id = join(folder, hash("repo-1"), "id");
+  const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  await writeFile(id, "");
+  await code.tidy();
+  expect(await readdir(folder)).toHaveLength(1);
+  await rm(id);
+  await mkdir(id);
+  await code.tidy();
+  expect(await readdir(folder)).toHaveLength(1);
+  expect(report).toHaveBeenCalledTimes(2);
+  report.mockRestore();
+
+  await rm(id, { recursive: true });
+  await writeFile(id, "repo");
+  const later = start();
+  await later.load(await later.sandbox());
+  expect(await readFile(id, "utf8")).toBe("repo-1");
+  await later.code.tidy();
+  expect(await readdir(folder)).toEqual([]);
+});
+
+it("goes on after a server that died in the middle of something", async () => {
+  const first = start(saying([{ path: "a", content: "1" }]));
+  const ref = await first.sandbox();
+  await first.load(ref);
+  const commit = await first.save(ref);
+  for (const name of ["config.lock", "packed-refs.lock", "refs/artisan/saved/x.lock"]) {
+    await writeFile(join(copyOf(), name), "");
+  }
+  const half = join(folder, hash("repo-1"), "new-half");
+  await mkdir(half);
+  // What is left of a copy that was being deleted.
+  await mkdir(join(folder, "gone-half", "repo.git"), { recursive: true });
+
+  await origin.commit({ "README.md": "New\n" });
+  const later = start();
+  await later.load(await later.sandbox());
+  expect(await later.save(ref)).toBe(commit);
+  const left = await readdir(join(folder, hash("repo-1")), { recursive: true });
+  expect(left.filter((name) => /new-|\.lock$/.test(name))).toEqual([]);
+  await later.code.tidy();
+  expect(await readdir(folder)).toEqual([]);
+});
+
 it("refuses a repo whose name would change the address", async () => {
   await database.pool.query(
     `insert into repo (id, owner, name, default_branch, check_command)

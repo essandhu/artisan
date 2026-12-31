@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { Change } from "./changes.ts";
@@ -35,12 +35,20 @@ export class RepoCopy {
     this.#git = join(folder, "repo.git");
   }
 
+  /** For the first use in this process, when no other git can be at work here. */
   async prepare(): Promise<void> {
-    // Safe to repeat, also after a server died in the middle.
-    await initialise(this.#git);
     for (const name of await readdir(this.#folder)) {
       if (name.startsWith("new-")) await remove(join(this.#folder, name));
     }
+    const existing = await stat(this.#git).catch(nothingIfGone);
+    if (existing) {
+      await removeLocks(this.#git);
+      return;
+    }
+    // Appears all at once, so one that is there is complete.
+    const made = join(this.#folder, `new-${randomUUID()}`);
+    await initialise(made);
+    await rename(made, this.#git);
   }
 
   run(args: string[], options?: GitOptions): Promise<Buffer> {
@@ -189,6 +197,16 @@ const initialise = (folder: string) =>
 const remove = (folder: string) =>
   rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 
+/** A git that was killed leaves these, and every later one would then refuse to go on. */
+async function removeLocks(folder: string): Promise<void> {
+  for (const entry of await readdir(folder, { withFileTypes: true })) {
+    const path = join(folder, entry.name);
+    // There are many folders of objects, and git makes no locks in them.
+    if (entry.isDirectory() && entry.name !== "objects") await removeLocks(path);
+    else if (entry.isFile() && entry.name.endsWith(".lock")) await rm(path, { force: true });
+  }
+}
+
 /** Counts what is there. Files and folders may come and go meanwhile. */
 async function sizeOf(folder: string): Promise<number> {
   const entries = await readdir(folder, { withFileTypes: true }).catch(nothingIfGone);
@@ -204,6 +222,15 @@ async function sizeOf(folder: string): Promise<number> {
 
 function nothingIfGone(error: NodeJS.ErrnoException): undefined {
   if (error.code !== "ENOENT") throw error;
+}
+
+/** Says which repo a copy is of. Appears all at once, because `tidy` goes by it. */
+async function writeId(folder: string, repoId: string): Promise<void> {
+  const path = join(folder, "id");
+  if ((await readFile(path, "utf8").catch(nothingIfGone)) === repoId) return;
+  const written = join(folder, `new-${randomUUID()}`);
+  await writeFile(written, repoId, { flush: true });
+  await rename(written, path);
 }
 
 interface Use {
@@ -237,7 +264,7 @@ export class RepoCopies {
       const copy = new RepoCopy(folder);
       use.ready ??= (async () => {
         await mkdir(folder, { recursive: true, mode: 0o700 });
-        await writeFile(join(folder, "id"), repoId);
+        await writeId(folder, repoId);
         await copy.prepare();
       })();
       await use.ready.catch((error: unknown) => {
@@ -260,10 +287,15 @@ export class RepoCopies {
       // Whoever wants it meanwhile waits. A run is recorded before it asks for its code, so one that
       // this does not see yet has nothing here.
       use.removal = (async () => {
-        const repoId = await readFile(join(folder, "id"), "utf8").catch(() => undefined);
-        if (repoId !== undefined && (await this.#isNeeded(repoId))) return;
+        // The id is there before anything else, so without one there is nothing to lose.
+        const repoId = await readFile(join(folder, "id"), "utf8").catch(nothingIfGone);
+        if (repoId !== undefined) {
+          if (hash(repoId) !== name) throw new Error(`The id of the copy ${name} is damaged`);
+          if (await this.#isNeeded(repoId)) return;
+        }
         delete use.ready;
-        await remove(folder);
+        // First out of the way, because half a copy would be worse than none.
+        await rename(folder, join(this.#folder, `gone-${randomUUID()}`));
       })()
         .catch((error: unknown) => {
           console.error("Could not tidy up a copy of a repo:", error);
@@ -272,6 +304,12 @@ export class RepoCopies {
           delete use.removal;
         });
       await use.removal;
+    }
+    for (const name of await readdir(this.#folder).catch(() => [])) {
+      if (!name.startsWith("gone-")) continue;
+      await remove(join(this.#folder, name)).catch((error: unknown) => {
+        console.error("Could not delete a copy of a repo:", error);
+      });
     }
   }
 
