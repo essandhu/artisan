@@ -132,6 +132,40 @@ it("stops an agent whose request did not fit in the limit, though it reports not
   expect(spent.map(({ payload }) => payload)).toEqual([{ totalMicroUsd: 61_000, tokens }]);
 });
 
+it("says so when both the run and the month are too low for a refused request", async () => {
+  world.script("both", { attempts: [silent()], speed: "normal" });
+  const limits = { ...DEFAULT_LIMITS, microUsd: 500_000 };
+  await runs.draft("both", limits);
+  await runs.limitMonth((await committed()) + 300_000);
+  try {
+    await runs.approve("both", limits);
+    await runs.untilEvent("both", "agent.action_started");
+    const chargedTo = { runId: "both", attemptId: "attempt-1" };
+    await modelLedger(database.pool).refuse({ chargedTo, maxMicroUsd: 600_000 });
+    const why = await runs.whyPaused("both");
+    expect(why).toMatchObject({ reason: "month_limit", neededMicroUsd: 600_000 });
+    expect(why.explanation).toBe(
+      "The agent's next request could cost up to $0.60. The run's limit has $0.50 left and this month's has $0.30. Raise both limits to continue.",
+    );
+  } finally {
+    await runs.limitMonth(20 * DOLLAR);
+  }
+});
+
+it("asks for enough for a refused request, even when the run has almost nothing left", async () => {
+  world.script("almost", { attempts: [silent()], speed: "normal" });
+  await runs.begin("almost", { ...DEFAULT_LIMITS, microUsd: 60_000 });
+  await runs.untilEvent("almost", "agent.action_started");
+  const chargedTo = { runId: "almost", attemptId: "attempt-1" };
+  const ledger = modelLedger(database.pool);
+  await ledger.start({ id: "almost-1", chargedTo, model: "fake", maxMicroUsd: 50_000 });
+  await ledger.end("almost-1", { microUsd: 50_000 });
+  await ledger.refuse({ chargedTo, maxMicroUsd: 400_000 });
+  expect(await runs.whyPaused("almost")).toMatchObject({
+    ...{ reason: "run_limit", neededMicroUsd: 400_000 },
+  });
+});
+
 it("records what was measured, and not what the agent says it spent", async () => {
   world.script("modest", {
     attempts: [agent([500, usage(5)], [600, finished()])],

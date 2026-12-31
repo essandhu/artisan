@@ -8,7 +8,7 @@ import {
   readRunBudget,
   setMonthLimit,
 } from "@artisan/db";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
 import { useDatabase } from "./test-database.ts";
 
@@ -165,6 +165,51 @@ it("allows a request only if the most it could cost fits in its attempt's limit"
   );
   expect(await ask("late", 1)).toEqual(refused("ended", 100));
 });
+
+it("can start a request while the control plane records something about the same run", async () => {
+  await addRun("shared");
+  await addAttempt("shared", "one", { reserved: 1000, spent: 0, start: "clock_timestamp()" });
+  const chargedTo = { runId: "shared", attemptId: "one" };
+  const starting = await inTransaction(pool, async (tx) => {
+    // The order of every change to a run: the run first, and then its attempt.
+    await tx.query("select 1 from run where id = 'shared' for update");
+    const started = modelLedger(pool).start({ id: "s", chargedTo, model: "fake", maxMicroUsd: 1 });
+    await untilOneWaits();
+    await tx.query("update attempt set spent_micro_usd = 5 where run_id = 'shared'");
+    return { started };
+  });
+  expect(await starting.started).toEqual({ isAllowed: true });
+});
+
+it("lets a request wait for one whose cost is just being saved", async () => {
+  await addRun("ending");
+  await addAttempt("ending", "one", { reserved: 1000, spent: 0, start: "clock_timestamp()" });
+  const chargedTo = { runId: "ending", attemptId: "one" };
+  const ledger = modelLedger(pool);
+  const ask = (id: string, maxMicroUsd: number) =>
+    ledger.start({ id, chargedTo, model: "fake", maxMicroUsd });
+  await ask("ending-1", 600);
+  const { ended } = await inTransaction(pool, async (tx) => {
+    await tx.query("select 1 from model_request where id = 'ending-1' for update");
+    const ended = ledger.end("ending-1", { microUsd: 50 });
+    await untilOneWaits();
+    expect(await ask("ending-2", 500)).toMatchObject({ reason: "wait", leftMicroUsd: 1000 });
+    return { ended };
+  });
+  await ended;
+  expect(await ask("ending-2", 500)).toEqual({ isAllowed: true });
+  await ledger.end("ending-2", { microUsd: 0 });
+});
+
+/** Waits until a query in this database is held up by a lock. */
+const untilOneWaits = () =>
+  vi.waitFor(async () => {
+    const { rowCount } = await pool.query(
+      `select 1 from pg_stat_activity
+       where datname = current_database() and wait_event_type = 'Lock'`,
+    );
+    expect(rowCount).toBe(1);
+  });
 
 it("uses the newest monthly limit and keeps the old ones", async () => {
   await inTransaction(pool, (tx) => setMonthLimit(tx, 5_000_000, "erick"));

@@ -94,18 +94,23 @@ function whyLimited(run: RunBudget, month?: Money): Pause | undefined {
   return undefined;
 }
 
-/** Says why an agent was stopped with money left. Returns nothing if there is enough by now. */
+/** Says which limits had no room for a request. Returns nothing if there is enough by now. */
 function whyRefused(run: RunBudget, month: Money, neededMicroUsd: number): Pause | undefined {
-  const isMonth = moneyLeft(month) < moneyLeft(run);
-  const left = moneyLeft(isMonth ? month : run);
-  if (left >= neededMicroUsd) return undefined;
-  // Rounded so that the two amounts never look the same.
+  const isRunShort = moneyLeft(run) < neededMicroUsd;
+  const isMonthShort = moneyLeft(month) < neededMicroUsd;
+  if (!isRunShort && !isMonthShort) return undefined;
+  // Rounded so that the amounts never look the same.
   const most = dollars(Math.ceil(neededMicroUsd / 10_000) * 10_000);
-  const rest = dollars(Math.floor(left / 10_000) * 10_000);
-  const why = `The agent's next request could cost up to ${most}, and ${isMonth ? "this month's" : "the run's"} limit has ${rest} left.`;
-  return isMonth
-    ? { reason: "month_limit", explanation: `${why} Raise the monthly limit to continue.` }
-    : { reason: "run_limit", explanation: `${why} Raise the limit to continue.`, neededMicroUsd };
+  const left = (money: Money) =>
+    dollars(Math.floor(Math.max(0, moneyLeft(money)) / 10_000) * 10_000);
+  const why = `The agent's next request could cost up to ${most}`;
+  const explanation =
+    isRunShort && isMonthShort
+      ? `${why}. The run's limit has ${left(run)} left and this month's has ${left(month)}. Raise both limits to continue.`
+      : isMonthShort
+        ? `${why}, and this month's limit has ${left(month)} left. Raise the monthly limit to continue.`
+        : `${why}, and the run's limit has ${left(run)} left. Raise the limit to continue.`;
+  return { reason: isMonthShort ? "month_limit" : "run_limit", explanation, neededMicroUsd };
 }
 
 /**
@@ -485,8 +490,9 @@ async function whyPauseAfter(
       const [run, month] = [await readRunBudget(tx, runId), await readMonthBudget(tx)];
       const { refusedMicroUsd } = await readAttemptSpending(tx, runId, attemptId);
       return (
-        whyLimited(run, month) ??
-        (refusedMicroUsd === null ? undefined : whyRefused(run, month, refusedMicroUsd)) ?? {
+        // First, because it says how much is needed.
+        (refusedMicroUsd === null ? undefined : whyRefused(run, month, refusedMicroUsd)) ??
+        whyLimited(run, month) ?? {
           reason: "run_limit",
           explanation:
             "The agent reached its limit before the work was finished. Resume to continue.",

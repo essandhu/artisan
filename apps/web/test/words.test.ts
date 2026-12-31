@@ -107,6 +107,17 @@ describe("a paused run", () => {
       limits: { microUsd: 2_000_000 },
       shortfall: { money: true },
     });
+    const tooLow = { ...usage.limits, microUsd: 1_009_999 };
+    const needs = needsOf("agent");
+    expect(problemWith(tooLow, usage, needs)).toBeNull();
+    expect(problemWith(tooLow, usage, needs, pauseAskOf(refused)?.neededMicroUsd)).toBe(
+      "Enter a budget of at least $1.01.",
+    );
+    const month = { ...refused, pause: { ...refused.pause, reason: "month_limit" as const } };
+    expect(pauseAskOf(month)).toMatchObject({
+      title: "Raise both limits to continue",
+      limits: { microUsd: 2_000_000 },
+    });
     const enough = { ...usage, limits: { ...usage.limits, microUsd: 1_100_000 } };
     expect(pauseAskOf({ ...refused, usage: enough })).toMatchObject({ limits: null });
   });
