@@ -101,7 +101,10 @@ export class RunWorkflow {
     const kept: KeptWork[] = [];
     for (const { id: attemptId, sandbox, branch } of work.attempts) {
       if (!sandbox || branch === null) continue;
-      const transcript = await this.#endAgent(runId, attemptId, sandbox);
+      const ended = await this.#endAgent(runId, attemptId, sandbox);
+      // Without an agent there is no work, and the code may have been only partly loaded.
+      if (!ended) continue;
+      const { transcript } = ended;
       const saved = await this.#retry("save-code", () =>
         this.#outside.saveCode(runId, { attemptId, branch }, sandbox),
       );
@@ -142,22 +145,28 @@ export class RunWorkflow {
     );
   }
 
-  /** Stops an agent that nothing is following, records what it spent and returns its transcript. */
+  /**
+   * Stops an agent that nothing is following, records what it spent and returns its transcript.
+   * Returns nothing if no agent was found.
+   */
   async #endAgent(
     runId: string,
     attemptId: string,
     sandbox: SandboxRef,
-  ): Promise<TranscriptRef | undefined> {
-    const left = await this.#retry("end-agent", () =>
-      this.#outside.endAgent(runId, attemptId, sandbox),
+  ): Promise<{ transcript?: TranscriptRef } | undefined> {
+    const found = await this.#retry("find-agent", () =>
+      this.#outside.findAgent(runId, attemptId, sandbox),
     );
+    const agent = found.ok ? found.value : null;
+    if (!agent) return undefined;
+    const left = await this.#retry("end-agent", () => this.#outside.endAgent(agent));
     const { usage, transcript } = left.ok ? left.value : {};
     if (usage) {
       await this.#transact("record-left-spend", (tx) =>
         recordLeftSpend(tx, runId, attemptId, usage),
       );
     }
-    return transcript;
+    return { ...(transcript && { transcript }) };
   }
 
   async #build(runId: string): Promise<Next> {
@@ -232,8 +241,8 @@ export class RunWorkflow {
   ): Promise<AttemptEnd> {
     // An agent that cannot be reached may still be working and spending.
     const giveUp = async (problem: Problem): Promise<AttemptEnd> => {
-      const transcript = await this.#endAgent(runId, attempt.attemptId, sandbox);
-      return { ...failed(problem), ...(transcript && { transcript }) };
+      const ended = await this.#endAgent(runId, attempt.attemptId, sandbox);
+      return { ...failed(problem), ...ended };
     };
     const started = await this.#retry("start-agent", () =>
       this.#outside.startAgent(runId, attempt, sandbox),
@@ -333,7 +342,17 @@ export class RunWorkflow {
         const message = "The check was cut off before it finished.";
         return { ...couldNotRun({ reason: "internal_error", message }), durationMs };
       }
-      // A check that ran out of time has no exit code, and counts as failed.
+      if (kind === "timed_out") {
+        // It had all the time that the run had left, so this says nothing about the code.
+        const explanation =
+          "The check was still running when the run reached its time limit. Raise the limit to run it again.";
+        return {
+          result: "could_not_run",
+          durationMs,
+          hasLog: true,
+          pause: { reason: "run_limit", explanation },
+        };
+      }
       const exitCode = followed.value.code;
       return { result: exitCode === 0 ? "passed" : "failed", exitCode, durationMs, hasLog: true };
     };

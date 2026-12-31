@@ -70,6 +70,7 @@ export interface AlreadyKnown {
 
 export type CheckExit =
   | { kind: "exited"; code: number | null; durationMs: number }
+  | { kind: "timed_out"; durationMs: number }
   | { kind: "ended_early"; durationMs: number }
   | { kind: "requested"; durationMs: number };
 
@@ -178,9 +179,11 @@ export class Outside {
    * Ends an agent that no workflow is following any more, and returns what it has spent and where
    * its transcript is. Both may be missing if it does not finish in time, or never started.
    */
-  async endAgent(runId: string, attemptId: string, sandbox: SandboxRef): Promise<LeftByAgent> {
-    const agent = await this.#options.runner.find(agentKey(runId, attemptId), sandbox);
-    if (!agent) return {};
+  findAgent(runId: string, attemptId: string, sandbox: SandboxRef): Promise<AgentRef | null> {
+    return this.#options.runner.find(agentKey(runId, attemptId), sandbox);
+  }
+
+  async endAgent(agent: AgentRef): Promise<LeftByAgent> {
     await this.stopAgent(agent, "stop");
     const until = Date.now() + this.#options.timing.stopGraceMs;
     const stream = new AgentStream(this.#options.runner.events(agent, 0), 0);
@@ -311,6 +314,12 @@ export class Outside {
     const until = begunAt + check.maxSeconds * 1000 + stopGraceMs;
     const log = new Tail(MAX_LOG_BYTES);
     const reader = new Reader<OutputChunk>(this.#options.sandboxes.output(command, 0));
+    const saveLog = () =>
+      saveArtifact(this.#database, runId, {
+        id: logId(check.checkId),
+        mediaType: "text/plain",
+        content: log.bytes(),
+      });
     let checkedAt = begunAt;
     try {
       for (;;) {
@@ -322,14 +331,14 @@ export class Outside {
         if (item?.value.kind === "exit") {
           const { code, reason } = item.value;
           if (reason === "killed") return { kind: "ended_early", durationMs };
-          await saveArtifact(this.#database, runId, {
-            id: logId(check.checkId),
-            mediaType: "text/plain",
-            content: log.bytes(),
-          });
-          return { kind: "exited", code: reason === "exited" ? code : null, durationMs };
+          await saveLog();
+          if (reason === "timed_out") return { kind: "timed_out", durationMs };
+          return { kind: "exited", code, durationMs };
         }
-        if (now >= until) return { kind: "ended_early", durationMs };
+        if (now >= until) {
+          await saveLog();
+          return { kind: "timed_out", durationMs };
+        }
         // Also while output is arriving, because a check can print without a break.
         if (now - checkedAt >= pollMs) {
           checkedAt = now;

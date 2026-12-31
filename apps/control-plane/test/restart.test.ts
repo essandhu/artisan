@@ -347,3 +347,21 @@ it("saves the work once when a person pauses a run that is being recovered", asy
   expect(ended).toHaveLength(1);
   expect(ended[0]?.payload.commit).toBeDefined();
 }, 60_000);
+
+it("does not save code from a sandbox in which no agent had started", async () => {
+  const world = new World();
+  world.script("half-loaded", { attempts: [agent(finished())] });
+  await draft("half-loaded");
+  const dying = start(world, {
+    approve: "half-loaded",
+    beforeReply: (call) => {
+      if (call === "load") dying.kill("SIGKILL");
+    },
+  });
+  await once(dying, "exit");
+
+  start(world, { version: "v2" });
+  await runs.whyPaused("half-loaded");
+  const [ended] = await runs.find("half-loaded", "attempt.finished");
+  expect(ended?.payload.commit).toBeUndefined();
+}, 60_000);

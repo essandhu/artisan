@@ -121,6 +121,35 @@ it("pauses when the run has worked for its limit of minutes", async () => {
   expect(why.explanation).toContain("60 minutes");
 });
 
+it("runs a check again after more time is allowed, if it ran out of time", async () => {
+  let checks = 0;
+  world.script("slow-check", {
+    attempts: [works()],
+    check: (process) => {
+      process.stdout("still going");
+      return ++checks === 1 ? new Promise(() => undefined) : 0;
+    },
+  });
+  const { sandboxes } = world;
+  const exec = sandboxes.exec.bind(sandboxes);
+  sandboxes.exec = (ref, command) => exec(ref, { ...command, maxSeconds: 0.2 });
+  try {
+    await runs.begin("slow-check");
+    expect(await runs.whyPaused("slow-check")).toMatchObject({
+      reason: "run_limit",
+      resumeTo: "checking",
+    });
+  } finally {
+    sandboxes.exec = exec;
+  }
+  const [ended] = await runs.find("slow-check", "check.finished");
+  expect(ended?.payload).toMatchObject({ result: "could_not_run", log: { id: "check-1-log" } });
+
+  await runs.resume("slow-check");
+  await runs.untilPassed("slow-check");
+  expect(await runs.find("slow-check", "attempt.started")).toHaveLength(1);
+});
+
 it("refuses a new run while the month is used up, and pauses the ones there are", async () => {
   world.script("existing", { attempts: [works()] });
   await runs.draft("existing");

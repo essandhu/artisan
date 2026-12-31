@@ -86,7 +86,8 @@ export function serveWorld(
       )
       .then((reply) => {
         beforeReply(call.name);
-        if (server.connected) server.send(reply);
+        // The tests kill servers, so one may be gone before its answer reaches it.
+        if (server.connected) server.send(reply, () => undefined);
       });
   });
 }

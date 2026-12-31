@@ -454,7 +454,7 @@ export async function startCheck(tx: Transaction, runId: string): Promise<Starte
 export type CheckEnd =
   | { result: "passed" | "failed"; exitCode: number | null; durationMs: number; hasLog: true }
   /** With no problem, a person asked the run to pause or stop. */
-  | { result: "could_not_run"; durationMs: number; pause?: Pause };
+  | { result: "could_not_run"; durationMs: number; pause?: Pause; hasLog?: true };
 
 /** Records a check's result with whatever follows from it, and whether to carry on. */
 export async function finishCheck(

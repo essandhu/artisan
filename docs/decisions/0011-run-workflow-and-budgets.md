@@ -14,7 +14,9 @@
 - A transcript is kept only if the code it describes was saved. Otherwise the next agent would believe that lost edits are done.
 - The next agent gets every message that is not in the transcript it continues, because an agent that crashed may have left no trace of one.
 - Approving, pausing, resuming and stopping are small workflows, because each may have to start another one. Creating and steering a run are plain transactions, so that text a person typed never enters DBOS's tables. A command's key is saved in the same transaction as its effect, so a repeat is recognised even after its workflow was cancelled.
-- The workflow version is a hash of the source files in `apps/control-plane/src`. At startup, a run whose workflow began with other code has its work ended and is paused.
+- A check may use all the time the run has left. If that runs out, the check could not run and the run pauses at its limit, because this says nothing about the code.
+- Recovery saves code only if it finds an agent. Without one, the repo may have been only partly loaded.
+- The workflow version is a hash of the source files of `apps/control-plane`, `packages/core` and `packages/db`, and of the installed DBOS version, because workflows save results that all of these shape. At startup, a run whose workflow began with other code has its work ended and is paused.
 - `CodeTransfer` in `packages/core` moves commits in and out of a sandbox. Tests use a fake one until task 13.
 
 **Why:** In a trial, DBOS did not continue a workflow after its version changed, and the run stayed marked as running. Short workflows make that rare, and pausing makes it safe. In the tests, a server is killed right after each kind of outside call, and its log comes out the same as that of a server that was never killed.

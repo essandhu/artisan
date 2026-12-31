@@ -31,7 +31,7 @@ const runCheck = async (checkId: string, maxSeconds: number) => {
   return { exit, log: await readArtifact(pool, "run-1", `${checkId}-log`) };
 };
 
-it("counts a check that ran out of time as finished without an exit code", async () => {
+it("says when a check ran out of time, and keeps its output", async () => {
   world.script("run-1", {
     attempts: [],
     check: (process) => {
@@ -40,7 +40,7 @@ it("counts a check that ran out of time as finished without an exit code", async
     },
   });
   const { exit, log } = await runCheck("slow", 0.2);
-  expect(exit).toMatchObject({ kind: "exited", code: null });
+  expect(exit).toMatchObject({ kind: "timed_out" });
   expect(new TextDecoder().decode(log)).toBe("still going");
 });
 
