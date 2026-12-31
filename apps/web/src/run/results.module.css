@@ -1,0 +1,61 @@
+.empty {
+  max-width: 60ch;
+  padding: 16px 0;
+  color: var(--muted);
+}
+
+.file {
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.file code,
+.check code {
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.file strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.file[data-change="added"] span {
+  color: var(--pass);
+}
+
+.file[data-change="deleted"] span {
+  color: var(--fail);
+}
+
+.check {
+  display: flex;
+  gap: 12px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 17px;
+}
+
+.check svg {
+  flex: none;
+}
+
+.check p {
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.check[data-result="passed"] :is(svg, strong) {
+  color: var(--pass);
+}
+
+.check[data-result="failed"] :is(svg, strong) {
+  color: var(--fail);
+}

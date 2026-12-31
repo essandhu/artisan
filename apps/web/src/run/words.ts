@@ -1,0 +1,265 @@
+import { LEAST_ATTEMPT, type ActionKind, type Limits, type PauseReason } from "@artisan/core";
+
+import {
+  actionsOf,
+  checksOf,
+  type Attempt,
+  type RunView,
+  type Segment,
+  type Usage,
+} from "./view.ts";
+
+const MINUTE_MS = 60_000;
+
+export const formatMoney = (microUsd: number): string => `$${(microUsd / 1_000_000).toFixed(2)}`;
+
+/** Reads an amount such as "$1.50" or "2". Null when it is not one. */
+export function parseMoney(typed: string): number | null {
+  const match = /^\s*\$?\s*(\d{1,6}(?:\.\d{1,2})?)\s*$/.exec(typed);
+  return match ? Math.round(Number(match[1]) * 1_000_000) : null;
+}
+
+export function formatDuration(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${String(seconds)}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${String(minutes)}m ${String(seconds % 60).padStart(2, "0")}s`;
+  return `${String(Math.floor(minutes / 60))}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/** The time of day where the viewer is. */
+export const formatClock = (at: number): string =>
+  new Date(at).toLocaleTimeString("en-GB", { hourCycle: "h23" });
+
+export const plural = (count: number, thing: string): string =>
+  `${String(count)} ${thing}${count === 1 ? "" : "s"}`;
+
+/** The kinds of work that each get a row in the chart. */
+export type Work = "read" | "edit" | "run";
+export const workOf = (kind: ActionKind): Work =>
+  kind === "edit" ? "edit" : kind === "read" || kind === "search" ? "read" : "run";
+
+const PAUSED_AS: Record<PauseReason, string> = {
+  requested: "Paused",
+  question: "The agent has a question",
+  run_limit: "Paused at its limit",
+  month_limit: "Paused at the monthly limit",
+  check_keeps_failing: "The check keeps failing",
+  no_progress: "The agent changed nothing",
+  sandbox_lost: "The sandbox was lost",
+  service_unavailable: "A service is unavailable",
+  internal_error: "The agent stopped early",
+};
+
+/** What a run is short of before more work can start. */
+export interface Shortfall {
+  money: boolean;
+  time: boolean;
+  sandboxes: boolean;
+}
+
+export const shortfallOf = ({ spentMicroUsd, workedMs, sandboxes, limits }: Usage): Shortfall => ({
+  money: limits.microUsd - spentMicroUsd < LEAST_ATTEMPT.microUsd,
+  time: limits.minutes * MINUTE_MS - workedMs < LEAST_ATTEMPT.ms,
+  sandboxes: sandboxes >= limits.sandboxes,
+});
+
+export function headlineOf(view: RunView): string {
+  if (view.requested) return view.requested === "stop" ? "Stopping" : "Pausing";
+  switch (view.status) {
+    case "drafting":
+      return "Writing the brief";
+    case "awaiting_approval":
+      return "Waiting for approval";
+    case "running":
+      return checksOf(view).findLast((check) => check.result !== null)?.result === "failed"
+        ? "Fixing a failed check"
+        : "Building";
+    case "checking":
+      return view.segments.at(-1)?.kind === "check" && checksOf(view).at(-1)?.result === "passed"
+        ? "Opening the pull request"
+        : "Checking the work";
+    case "paused": {
+      if (!view.pause) return "Paused";
+      const { money, time, sandboxes } = shortfallOf(view.usage);
+      const isOnlyMoney = money && !time && !sandboxes;
+      return view.pause.reason === "run_limit" && isOnlyMoney
+        ? "Paused at its budget"
+        : PAUSED_AS[view.pause.reason];
+    }
+    case "stopped":
+      return "Stopped";
+    case "pull_request_open":
+      return view.pullRequest
+        ? `Pull request #${String(view.pullRequest.number)} is open`
+        : "The pull request is open";
+  }
+}
+
+/** The line under the headline. `isCode` marks a command or action, shown as written. */
+export function detailOf(view: RunView): { text: string; isCode: boolean; isLive: boolean } {
+  const say = (text: string, isLive = false) => ({ text, isCode: false, isLive });
+  if (view.requested)
+    return say("The agent is being ended first, so nothing is left running.", true);
+
+  switch (view.status) {
+    case "awaiting_approval":
+      return say("The brief is ready. Work starts once it’s approved.");
+    case "paused":
+      return say("Nothing is running until you decide.");
+    case "stopped":
+      return say("Nothing is running, and this run can’t be resumed.");
+    case "pull_request_open":
+      return say("All checks passed. It’s ready for your review.");
+    case "drafting":
+    case "running":
+    case "checking": {
+      const current = view.segments.at(-1);
+      if (current?.kind === "check" && current.isOpen) {
+        return { text: current.command, isCode: true, isLive: true };
+      }
+      if (current?.kind !== "attempt" || !current.isOpen) return say("Getting ready", true);
+      const action = current.items.findLast((item) => item.kind === "action");
+      return action?.isRunning
+        ? { text: action.summary, isCode: true, isLive: true }
+        : say("The agent is thinking", true);
+    }
+  }
+}
+
+const times = (count: number): string =>
+  count === 1 ? "once" : count === 2 ? "twice" : `${String(count)} times`;
+
+/** One sentence that says what the chart shows. */
+export function captionOf(view: RunView): string {
+  const actions = actionsOf(view);
+  const count = (work: Work) => actions.filter((action) => workOf(action.does) === work).length;
+  const [reads, edits, runs] = [count("read"), count("edit"), count("run")];
+  const parts = [
+    ...(reads ? [`looked things up ${times(reads)}`] : []),
+    ...(edits ? [`made ${plural(edits, "edit")}`] : []),
+    ...(runs ? [`ran ${plural(runs, "command")}`] : []),
+  ];
+  const last = parts.pop();
+  if (last === undefined) return "The agent hasn’t done anything yet.";
+  const isOver = view.status === "pull_request_open" || view.status === "stopped";
+  const did = parts.length > 0 ? `${parts.join(", ")} and ${last}` : last;
+  return `${isOver ? "In all" : "So far"}, the agent ${did}.`;
+}
+
+export const phaseName = (segment: Segment): string => {
+  if (segment.kind === "wait") return segment.for === "approval" ? "Waited for you" : "Paused";
+  if (segment.kind === "check") return "Checks";
+  return { brief: "Brief", build: "Build", fix: "Fix" }[segment.phase];
+};
+
+export const agentName = ({ role }: Attempt): string => {
+  const words = role.replace("-", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+
+export const attemptStatus = ({ outcome }: Attempt): string => {
+  switch (outcome) {
+    case null:
+      return "working";
+    case "completed":
+      return "finished";
+    case "needs_input":
+      return "asked a question";
+    case "limit_reached":
+      return "reached its limit";
+    case "interrupted":
+      return "ended early";
+    case "failed":
+      return "stopped early";
+  }
+};
+
+/** What is still to come, for the end of the chart. */
+export function phasesAhead(view: RunView): string[] {
+  if (view.status === "stopped" || view.status === "pull_request_open") return [];
+  const last = view.segments.findLast((segment) => segment.kind !== "wait");
+  if (!last || (last.kind === "attempt" && last.phase === "brief")) {
+    return ["Build", "Checks", "Pull request"];
+  }
+  const isChecking = last.kind === "check" && !last.isSentBack;
+  return isChecking && last.result !== "could_not_run"
+    ? ["Pull request"]
+    : ["Checks", "Pull request"];
+}
+
+export interface PauseAsk {
+  title: string;
+  explanation: string;
+  /** Limits that would let the run go on. Null when the ones it has are enough. */
+  limits: Limits | null;
+  shortfall: Shortfall;
+  action: string;
+}
+
+/** Doubles a limit, or more if that is still not enough. */
+const raise = (limit: number, needed: number) => limit * Math.max(2, Math.ceil(needed / limit));
+
+/** What a paused run needs from a person. */
+export function pauseAskOf(view: RunView): PauseAsk | null {
+  if (!view.pause) return null;
+  const { reason } = view.pause;
+  const { limits, spentMicroUsd, workedMs, sandboxes } = view.usage;
+  const shortfall = shortfallOf(view.usage);
+  const { money, time, sandboxes: sandbox } = shortfall;
+  const isShort = money || time || sandbox;
+
+  const title = (() => {
+    if (reason === "question") return "Answer below, then continue";
+    if (reason === "month_limit") return "Raise the monthly limit to continue";
+    if (money) return "Keep going with a bigger budget?";
+    if (time) return "Keep going for longer?";
+    if (reason === "requested") return "Continue when you’re ready";
+    if (reason === "check_keeps_failing") return "Tell the agent what to try";
+    if (reason === "no_progress") return "Tell the agent what you expected";
+    if (reason === "run_limit" && !sandbox) return "Keep going?";
+    return "Try again with a new agent?";
+  })();
+  const needsSandbox = "Continuing needs one more sandbox than this run allows.";
+  const isNew = sandbox && reason !== "run_limit";
+
+  return {
+    title,
+    explanation: isNew ? `${view.pause.explanation} ${needsSandbox}` : view.pause.explanation,
+    limits: isShort
+      ? {
+          microUsd: money
+            ? raise(limits.microUsd, spentMicroUsd + LEAST_ATTEMPT.microUsd)
+            : limits.microUsd,
+          minutes: time
+            ? raise(limits.minutes, (workedMs + LEAST_ATTEMPT.ms) / MINUTE_MS)
+            : limits.minutes,
+          // One for an agent, and one for the check after it.
+          sandboxes: sandbox ? sandboxes + 2 : limits.sandboxes,
+        }
+      : null,
+    shortfall,
+    action: sandbox && !money && !time ? "Allow it and continue" : "Continue",
+  };
+}
+
+/** Why new limits would not let the run go on, or null when they would. */
+export function problemWith(
+  { microUsd, minutes, sandboxes }: { [K in keyof Limits]: Limits[K] | null },
+  usage: Usage,
+): string | null {
+  if (microUsd === null) return "Enter the budget as an amount, such as $2.";
+  if (minutes === null) return "Enter the minutes as a whole number.";
+  if (sandboxes === null) return "Enter the sandboxes as a whole number.";
+  const short = shortfallOf({ ...usage, limits: { microUsd, minutes, sandboxes } });
+  if (short.money) {
+    const least = Math.ceil((usage.spentMicroUsd + LEAST_ATTEMPT.microUsd) / 10_000) * 10_000;
+    return `Enter a budget of at least ${formatMoney(least)}.`;
+  }
+  if (short.time) {
+    const least = Math.ceil((usage.workedMs + LEAST_ATTEMPT.ms) / MINUTE_MS);
+    return `Enter at least ${plural(least, "minute")}.`;
+  }
+  if (short.sandboxes) return `Enter at least ${String(usage.sandboxes + 1)} sandboxes.`;
+  return null;
+}

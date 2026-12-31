@@ -6,6 +6,7 @@ export * from "./run-state.ts";
 export * from "./sandbox.ts";
 export {
   artifactRefSchema,
+  LEAST_ATTEMPT,
   limitsSchema,
   tokenCountsSchema,
   type ArtifactRef,

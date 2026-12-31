@@ -1,0 +1,114 @@
+:root {
+  color-scheme: dark;
+  --bg: #0d1113;
+  --surface: #151a1d;
+  --ink: #e9edef;
+  --muted: #a6b2b8;
+  --line: #2c353a;
+  --edge: #74828a;
+  --accent: #9dadff;
+  --on-accent: #10131f;
+  --accent-tint: #1a2140;
+  --fail: #ff9384;
+  --on-fail: #2a0c08;
+  --pass: #67d3ac;
+  --on-pass: #0d1113;
+  --ask: #ffc94d;
+  --on-ask: #241a00;
+  --read: #8a98a1;
+  --edit: #a5b2ff;
+  --run: #63c2d6;
+  --sans: "Schibsted Grotesk Variable", system-ui, sans-serif;
+  --mono: "Spline Sans Mono Variable", ui-monospace, Menlo, monospace;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #edf0f1;
+  --surface: #fafbfb;
+  --ink: #14191c;
+  --muted: #48545b;
+  --line: #c6ced2;
+  --edge: #7c8a92;
+  --accent: #2a3fb0;
+  --on-accent: #ffffff;
+  --accent-tint: #e0e5f9;
+  --fail: #a8261b;
+  --on-fail: #ffffff;
+  --pass: #0a664a;
+  --on-pass: #ffffff;
+  --ask: #8a5a00;
+  --on-ask: #ffffff;
+  --read: #5f6d76;
+  --edit: #3a4cc0;
+  --run: #0e7490;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 24px;
+}
+
+h1,
+h2,
+p,
+ol,
+ul {
+  margin: 0;
+  padding: 0;
+}
+
+ol,
+ul {
+  list-style: none;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* For words beside an icon that is clear enough alone. Screen readers still get them. */
+@media (max-width: 640px) {
+  .hidden-on-phone {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

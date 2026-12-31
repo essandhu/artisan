@@ -1,0 +1,116 @@
+import { pauseReasonSchema, type PauseReason } from "@artisan/core";
+import { recordings, type Recording } from "@artisan/runner";
+import { describe, expect, it } from "vitest";
+
+import { buildRunView, type RunView } from "../src/run/view.ts";
+import {
+  captionOf,
+  detailOf,
+  formatDuration,
+  headlineOf,
+  parseMoney,
+  pauseAskOf,
+  phasesAhead,
+  problemWith,
+} from "../src/run/words.ts";
+
+const at = (recording: Recording, time: string): RunView => {
+  const now = Date.parse(`2026-12-30T${time}Z`);
+  return buildRunView(
+    recording.run.filter((event) => Date.parse(event.at) <= now),
+    [],
+    now,
+  );
+};
+const { succeeds, fails, overBudget } = recordings;
+
+it.each([
+  [succeeds, "10:00:01", "Writing the brief", "Getting ready"],
+  [succeeds, "10:00:04", "Writing the brief", "The agent is thinking"],
+  [succeeds, "10:00:30", "Waiting for approval", "The brief is ready."],
+  [succeeds, "10:01:43", "Building", "pnpm test src/orders"],
+  [succeeds, "10:01:58", "Checking the work", "pnpm check"],
+  [succeeds, "10:02:14", "Opening the pull request", "Getting ready"],
+  [succeeds, "10:02:17", "Pull request #12 is open", "ready for your review"],
+  [fails, "11:02:05", "Fixing a failed check", ""],
+  [fails, "11:02:10", "The agent stopped early", "Nothing is running"],
+  [overBudget, "12:01:45", "Paused at its budget", "Nothing is running"],
+])("says what is happening (%#)", (recording, time, headline, detail) => {
+  const view = at(recording, time);
+  expect(headlineOf(view)).toBe(headline);
+  expect(detailOf(view).text).toContain(detail);
+});
+
+it("sums up the work in a sentence", () => {
+  expect(captionOf(at(succeeds, "10:00:01"))).toBe("The agent hasn’t done anything yet.");
+  expect(captionOf(at(succeeds, "10:00:07"))).toBe("So far, the agent looked things up once.");
+  expect(captionOf(at(succeeds, "10:01:43"))).toBe(
+    "So far, the agent looked things up 4 times, made 4 edits and ran 2 commands.",
+  );
+  expect(captionOf(at(succeeds, "10:02:17"))).toMatch(/^In all, /);
+});
+
+it("says what is still to come", () => {
+  expect(phasesAhead(at(succeeds, "10:00:30"))).toEqual(["Build", "Checks", "Pull request"]);
+  expect(phasesAhead(at(succeeds, "10:01:43"))).toEqual(["Checks", "Pull request"]);
+  expect(phasesAhead(at(succeeds, "10:01:58"))).toEqual(["Pull request"]);
+  expect(phasesAhead(at(succeeds, "10:02:17"))).toEqual([]);
+  expect(phasesAhead(at(fails, "11:02:05"))).toEqual(["Checks", "Pull request"]);
+});
+
+describe("a paused run", () => {
+  it("asks for a bigger budget when the money ran out", () => {
+    const view = at(overBudget, "12:01:45");
+    const ask = pauseAskOf(view);
+    expect(ask).toMatchObject({
+      title: "Keep going with a bigger budget?",
+      limits: { ...view.usage.limits, microUsd: 400_000 },
+      action: "Continue",
+    });
+    expect(ask?.limits && problemWith(ask.limits, view.usage)).toBeNull();
+    expect(problemWith(view.usage.limits, view.usage)).toMatch(/^Enter a budget of at least \$0\./);
+  });
+
+  it("asks for a sandbox when that is all it is short of", () => {
+    const view = at(fails, "11:02:10");
+    const ask = pauseAskOf(view);
+    expect(ask?.title).toBe("Try again with a new agent?");
+    expect(ask?.explanation).toContain("one more sandbox than this run allows");
+    expect(ask?.limits && problemWith(ask.limits, view.usage)).toBeNull();
+  });
+
+  it("has words for every reason, and asks for no limit it does not need", () => {
+    const paused = at(overBudget, "12:01:45");
+    const usage = {
+      ...paused.usage,
+      limits: { microUsd: 5_000_000, minutes: 60, sandboxes: 20 },
+    };
+    for (const reason of pauseReasonSchema.options satisfies PauseReason[]) {
+      const view: RunView = { ...paused, usage, pause: { reason, explanation: "Why." } };
+      expect(headlineOf(view)).toBeTruthy();
+      expect(pauseAskOf(view)).toMatchObject({ explanation: "Why.", limits: null });
+    }
+  });
+});
+
+it.each([
+  ["$0.40", 400_000],
+  ["2", 2_000_000],
+  [" $ 1.5 ", 1_500_000],
+  ["", null],
+  ["-1", null],
+  ["1.234", null],
+  ["lots", null],
+])("reads %j as money", (typed, expected) => {
+  expect(parseMoney(typed)).toBe(expected);
+});
+
+it.each([
+  [400, "0s"],
+  [59_400, "59s"],
+  [59_600, "1m 00s"],
+  [125_000, "2m 05s"],
+  [3_720_000, "1h 02m"],
+])("writes %i ms as %s", (ms, expected) => {
+  expect(formatDuration(ms)).toBe(expected);
+});

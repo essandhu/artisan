@@ -1,0 +1,176 @@
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  padding: 0 48px;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+}
+
+.where {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  color: var(--muted);
+}
+
+.where > * {
+  white-space: nowrap;
+}
+
+.where span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.where a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.note {
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 32px 48px 36px;
+}
+
+.hero {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 32px;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+.hero > :first-child {
+  flex: 1 1 300px;
+  min-width: 0;
+}
+
+.title {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.hero h1 {
+  margin-top: 6px;
+  font-size: clamp(34px, 4.2vw, 56px);
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.hero h1:focus {
+  outline: none;
+}
+
+.detail {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-top: 12px;
+  color: var(--muted);
+}
+
+.detail code {
+  min-width: 0;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.detail[data-live="true"]::before {
+  content: "";
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-tint);
+}
+
+.controls,
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.quiet {
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.problem {
+  color: var(--fail);
+  font-weight: 600;
+}
+
+.problem:empty {
+  position: absolute;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: minmax(0, 495fr) minmax(0, 800fr);
+  gap: 28px 48px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .header {
+    padding: 0 8px 0 18px;
+  }
+
+  .note {
+    display: none;
+  }
+
+  .tools button {
+    padding: 0 8px;
+  }
+
+  .main {
+    gap: 24px;
+    padding: 22px 18px 36px;
+  }
+
+  /* The panel opens over the page, not past its edge. */
+  .controls > div {
+    position: static;
+  }
+
+  .controls {
+    position: relative;
+    flex-basis: 100%;
+  }
+}
