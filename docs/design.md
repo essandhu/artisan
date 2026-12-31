@@ -495,9 +495,9 @@ The app is a reading list, in [artisan-sample-app](https://github.com/essandhu/a
 | Issue | Expected to change | Overlaps |
 | --- | --- | --- |
 | [1. The planted bug](https://github.com/essandhu/artisan-sample-app/issues/1): a finished book stays finished after its pages read are corrected | Book rules | Slightly, with 2 to 4 |
-| [2. Search](https://github.com/essandhu/artisan-sample-app/issues/2), [3. Sort order](https://github.com/essandhu/artisan-sample-app/issues/3), [4. Tags](https://github.com/essandhu/artisan-sample-app/issues/4) | Book rules, filter bar and app | Each other |
+| [2. Search](https://github.com/essandhu/artisan-sample-app/issues/2), [3. Sort order](https://github.com/essandhu/artisan-sample-app/issues/3), [4. Tags](https://github.com/essandhu/artisan-sample-app/issues/4) | Book rules, filter bar, app and styles. Sort order and tags also change storage, and tags change the add form and book row | Each other |
 | [5. CSV export](https://github.com/essandhu/artisan-sample-app/issues/5) | A new file and one button | Slightly, in the app component |
-| [6. Dark mode](https://github.com/essandhu/artisan-sample-app/issues/6) | Styles only | None |
+| [6. Dark mode](https://github.com/essandhu/artisan-sample-app/issues/6) | Styles only | Slightly, in the styles |
 
 The app's own repo does not say that the bug was planted or which issues overlap, because agents read that repo and would be given the answer.
 
