@@ -1,4 +1,10 @@
-/** Where code runs. Everything that comes back from a sandbox is untrusted. */
+/**
+ * Where code runs. Everything that comes back from a sandbox is untrusted.
+ *
+ * Once a sandbox is gone, every call that uses it fails with `lost`, except `destroy`. Relative
+ * paths start from the folder where commands start by default. The rules every provider must keep
+ * are tested in `packages/sandbox/test/provider.test.ts`.
+ */
 export interface SandboxProvider {
   /** A retry with the same key returns the same sandbox. */
   create(spec: SandboxSpec): Promise<SandboxRef>;
@@ -13,6 +19,7 @@ export interface SandboxProvider {
   kill(ref: ExecRef): Promise<void>;
   /** Fails with `file_too_large` rather than returning part of a file. */
   readFile(ref: SandboxRef, path: string, maxBytes: number): Promise<Uint8Array>;
+  /** Creates missing folders and replaces existing files. */
   writeFiles(ref: SandboxRef, files: FileInput[]): Promise<void>;
   snapshot(ref: SandboxRef): Promise<SnapshotRef>;
   preview(ref: SandboxRef, port: number): Promise<PreviewUrl>;
@@ -71,6 +78,7 @@ export type OutputChunk =
       offset: number;
       data: Uint8Array;
     }
+  /** `code` is null when the command was killed or timed out. */
   | { kind: "exit"; code: number | null; reason: "exited" | "killed" | "timed_out" };
 
 export interface FileInput {

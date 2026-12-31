@@ -1,0 +1,1043 @@
+{
+  "version": 1,
+  "title": "Replace the date library",
+  "run": [
+    {
+      "seq": 1,
+      "at": "2026-12-30T12:00:00.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "user",
+        "id": "sam"
+      },
+      "type": "run.created",
+      "version": 1,
+      "payload": {
+        "repoId": "sample-app",
+        "inputs": [
+          {
+            "kind": "text",
+            "text": "Replace our date library with a smaller one."
+          }
+        ],
+        "limits": {
+          "microUsd": 200000,
+          "minutes": 60,
+          "sandboxes": 3
+        }
+      }
+    },
+    {
+      "seq": 2,
+      "at": "2026-12-30T12:00:02.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "type": "sandbox.created",
+      "version": 1,
+      "payload": {
+        "sandboxId": "sandbox-1",
+        "provider": "fake",
+        "purpose": "agent"
+      }
+    },
+    {
+      "seq": 3,
+      "at": "2026-12-30T12:00:03.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "attemptId": "attempt-1",
+      "type": "attempt.started",
+      "version": 1,
+      "payload": {
+        "role": "brief-writer",
+        "model": "claude-haiku-5-5",
+        "reservedMicroUsd": 50000,
+        "minutes": 10
+      }
+    },
+    {
+      "seq": 4,
+      "at": "2026-12-30T12:00:05.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-1"
+      },
+      "attemptId": "attempt-1",
+      "type": "agent.action_started",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-1-action-1",
+        "kind": "search",
+        "summary": "Search for uses of the date library"
+      }
+    },
+    {
+      "seq": 5,
+      "at": "2026-12-30T12:00:07.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-1"
+      },
+      "attemptId": "attempt-1",
+      "type": "agent.action_finished",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-1-action-1",
+        "outcome": "ok",
+        "durationMs": 2000
+      }
+    },
+    {
+      "seq": 6,
+      "at": "2026-12-30T12:00:07.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "attemptId": "attempt-1",
+      "type": "spend.recorded",
+      "version": 1,
+      "payload": {
+        "totalMicroUsd": 16400,
+        "tokens": {
+          "input": 2200,
+          "output": 610,
+          "cacheRead": 17000,
+          "cacheWrite": 10900
+        }
+      }
+    },
+    {
+      "seq": 7,
+      "at": "2026-12-30T12:00:10.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "attemptId": "attempt-1",
+      "type": "spend.recorded",
+      "version": 1,
+      "payload": {
+        "totalMicroUsd": 24000,
+        "tokens": {
+          "input": 2700,
+          "output": 1500,
+          "cacheRead": 45000,
+          "cacheWrite": 12800
+        }
+      }
+    },
+    {
+      "seq": 8,
+      "at": "2026-12-30T12:00:11.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "attemptId": "attempt-1",
+      "type": "attempt.finished",
+      "version": 1,
+      "payload": {
+        "outcome": "completed",
+        "transcript": {
+          "id": "transcript-1",
+          "mediaType": "application/jsonl"
+        }
+      }
+    },
+    {
+      "seq": 9,
+      "at": "2026-12-30T12:00:12.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "type": "sandbox.ended",
+      "version": 1,
+      "payload": {
+        "sandboxId": "sandbox-1",
+        "reason": "finished"
+      }
+    },
+    {
+      "seq": 10,
+      "at": "2026-12-30T12:00:12.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "type": "run.brief_ready",
+      "version": 1,
+      "payload": {
+        "briefVersion": 1
+      }
+    },
+    {
+      "seq": 11,
+      "at": "2026-12-30T12:00:42.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "user",
+        "id": "sam"
+      },
+      "type": "run.approved",
+      "version": 1,
+      "payload": {
+        "briefVersion": 1,
+        "limits": {
+          "microUsd": 200000,
+          "minutes": 60,
+          "sandboxes": 3
+        }
+      }
+    },
+    {
+      "seq": 12,
+      "at": "2026-12-30T12:00:42.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "type": "task.created",
+      "version": 1,
+      "payload": {
+        "title": "Replace the date library",
+        "branch": "artisan/date-library"
+      }
+    },
+    {
+      "seq": 13,
+      "at": "2026-12-30T12:00:44.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "type": "sandbox.created",
+      "version": 1,
+      "payload": {
+        "sandboxId": "sandbox-2",
+        "provider": "fake",
+        "purpose": "agent"
+      }
+    },
+    {
+      "seq": 14,
+      "at": "2026-12-30T12:00:45.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "attempt.started",
+      "version": 1,
+      "payload": {
+        "role": "implementer",
+        "model": "claude-haiku-5-5",
+        "reservedMicroUsd": 176000,
+        "minutes": 30
+      }
+    },
+    {
+      "seq": 15,
+      "at": "2026-12-30T12:00:47.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_started",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-1",
+        "kind": "edit",
+        "summary": "Replace the library in package.json"
+      }
+    },
+    {
+      "seq": 16,
+      "at": "2026-12-30T12:00:48.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_finished",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-1",
+        "outcome": "ok",
+        "durationMs": 1000
+      }
+    },
+    {
+      "seq": 17,
+      "at": "2026-12-30T12:00:48.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "file.changed",
+      "version": 1,
+      "payload": {
+        "path": "package.json",
+        "change": "modified"
+      }
+    },
+    {
+      "seq": 18,
+      "at": "2026-12-30T12:00:49.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_started",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-2",
+        "kind": "command",
+        "summary": "pnpm install"
+      }
+    },
+    {
+      "seq": 19,
+      "at": "2026-12-30T12:00:58.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_finished",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-2",
+        "outcome": "ok",
+        "durationMs": 9000
+      }
+    },
+    {
+      "seq": 20,
+      "at": "2026-12-30T12:00:58.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "file.changed",
+      "version": 1,
+      "payload": {
+        "path": "pnpm-lock.yaml",
+        "change": "modified"
+      }
+    },
+    {
+      "seq": 21,
+      "at": "2026-12-30T12:00:58.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "spend.recorded",
+      "version": 1,
+      "payload": {
+        "totalMicroUsd": 52300,
+        "tokens": {
+          "input": 3600,
+          "output": 1800,
+          "cacheRead": 52000,
+          "cacheWrite": 31000
+        }
+      }
+    },
+    {
+      "seq": 22,
+      "at": "2026-12-30T12:01:01.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_started",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-3",
+        "kind": "edit",
+        "summary": "Rewrite src/orders/formatDate.ts"
+      }
+    },
+    {
+      "seq": 23,
+      "at": "2026-12-30T12:01:04.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_finished",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-3",
+        "outcome": "ok",
+        "durationMs": 3000
+      }
+    },
+    {
+      "seq": 24,
+      "at": "2026-12-30T12:01:04.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "file.changed",
+      "version": 1,
+      "payload": {
+        "path": "src/orders/formatDate.ts",
+        "change": "modified"
+      }
+    },
+    {
+      "seq": 25,
+      "at": "2026-12-30T12:01:05.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_started",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-4",
+        "kind": "command",
+        "summary": "pnpm test"
+      }
+    },
+    {
+      "seq": 26,
+      "at": "2026-12-30T12:01:17.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_finished",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-4",
+        "outcome": "error",
+        "durationMs": 12000
+      }
+    },
+    {
+      "seq": 27,
+      "at": "2026-12-30T12:01:17.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "spend.recorded",
+      "version": 1,
+      "payload": {
+        "totalMicroUsd": 97500,
+        "tokens": {
+          "input": 4700,
+          "output": 5200,
+          "cacheRead": 139000,
+          "cacheWrite": 47000
+        }
+      }
+    },
+    {
+      "seq": 28,
+      "at": "2026-12-30T12:01:22.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_started",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-5",
+        "kind": "edit",
+        "summary": "Edit src/orders/OrdersPage.tsx"
+      }
+    },
+    {
+      "seq": 29,
+      "at": "2026-12-30T12:01:25.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_finished",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-5",
+        "outcome": "ok",
+        "durationMs": 3000
+      }
+    },
+    {
+      "seq": 30,
+      "at": "2026-12-30T12:01:25.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "file.changed",
+      "version": 1,
+      "payload": {
+        "path": "src/orders/OrdersPage.tsx",
+        "change": "modified"
+      }
+    },
+    {
+      "seq": 31,
+      "at": "2026-12-30T12:01:27.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_started",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-6",
+        "kind": "edit",
+        "summary": "Edit src/reports/monthly.ts"
+      }
+    },
+    {
+      "seq": 32,
+      "at": "2026-12-30T12:01:30.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_finished",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-6",
+        "outcome": "ok",
+        "durationMs": 3000
+      }
+    },
+    {
+      "seq": 33,
+      "at": "2026-12-30T12:01:30.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "file.changed",
+      "version": 1,
+      "payload": {
+        "path": "src/reports/monthly.ts",
+        "change": "modified"
+      }
+    },
+    {
+      "seq": 34,
+      "at": "2026-12-30T12:01:30.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "spend.recorded",
+      "version": 1,
+      "payload": {
+        "totalMicroUsd": 148200,
+        "tokens": {
+          "input": 5900,
+          "output": 9400,
+          "cacheRead": 262000,
+          "cacheWrite": 61000
+        }
+      }
+    },
+    {
+      "seq": 35,
+      "at": "2026-12-30T12:01:30.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "type": "budget.warned",
+      "version": 1,
+      "payload": {
+        "scope": "run",
+        "spentMicroUsd": 172200,
+        "limitMicroUsd": 200000
+      }
+    },
+    {
+      "seq": 36,
+      "at": "2026-12-30T12:01:31.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_started",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-7",
+        "kind": "command",
+        "summary": "pnpm test"
+      }
+    },
+    {
+      "seq": 37,
+      "at": "2026-12-30T12:01:43.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "agent",
+        "id": "attempt-2"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "agent.action_finished",
+      "version": 1,
+      "payload": {
+        "actionId": "attempt-2-action-7",
+        "outcome": "error",
+        "durationMs": 12000
+      }
+    },
+    {
+      "seq": 38,
+      "at": "2026-12-30T12:01:43.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "spend.recorded",
+      "version": 1,
+      "payload": {
+        "totalMicroUsd": 179600,
+        "tokens": {
+          "input": 6500,
+          "output": 11700,
+          "cacheRead": 341000,
+          "cacheWrite": 68000
+        }
+      }
+    },
+    {
+      "seq": 39,
+      "at": "2026-12-30T12:01:44.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "attemptId": "attempt-2",
+      "type": "attempt.finished",
+      "version": 1,
+      "payload": {
+        "outcome": "limit_reached",
+        "transcript": {
+          "id": "transcript-2",
+          "mediaType": "application/jsonl"
+        }
+      }
+    },
+    {
+      "seq": 40,
+      "at": "2026-12-30T12:01:45.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "taskId": "task-1",
+      "type": "sandbox.ended",
+      "version": 1,
+      "payload": {
+        "sandboxId": "sandbox-2",
+        "reason": "finished"
+      }
+    },
+    {
+      "seq": 41,
+      "at": "2026-12-30T12:01:45.000Z",
+      "runId": "recorded-over-budget",
+      "actor": {
+        "kind": "system",
+        "id": "workflow"
+      },
+      "type": "run.paused",
+      "version": 1,
+      "payload": {
+        "reason": "run_limit",
+        "explanation": "The run has spent its $0.20 limit before the work was finished. Raise the limit to continue.",
+        "resumeTo": "running"
+      }
+    }
+  ],
+  "attempts": [
+    {
+      "attemptId": "attempt-1",
+      "role": "brief-writer",
+      "timeline": [
+        {
+          "atMs": 2000,
+          "event": {
+            "seq": 1,
+            "type": "action_started",
+            "actionId": "attempt-1-action-1",
+            "kind": "search",
+            "summary": "Search for uses of the date library"
+          }
+        },
+        {
+          "atMs": 4000,
+          "event": {
+            "seq": 2,
+            "type": "action_finished",
+            "actionId": "attempt-1-action-1",
+            "outcome": "ok"
+          }
+        },
+        {
+          "atMs": 4000,
+          "event": {
+            "seq": 3,
+            "type": "usage",
+            "totalMicroUsd": 16400,
+            "tokens": {
+              "input": 2200,
+              "output": 610,
+              "cacheRead": 17000,
+              "cacheWrite": 10900
+            }
+          }
+        },
+        {
+          "atMs": 7000,
+          "event": {
+            "seq": 4,
+            "type": "text",
+            "text": "The library is used in 14 files. The brief will keep every date looking the same."
+          }
+        },
+        {
+          "atMs": 7000,
+          "event": {
+            "seq": 5,
+            "type": "usage",
+            "totalMicroUsd": 24000,
+            "tokens": {
+              "input": 2700,
+              "output": 1500,
+              "cacheRead": 45000,
+              "cacheWrite": 12800
+            }
+          }
+        },
+        {
+          "atMs": 8000,
+          "event": {
+            "seq": 6,
+            "type": "finished",
+            "outcome": "completed",
+            "transcript": {
+              "id": "transcript-1",
+              "mediaType": "application/jsonl"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "attemptId": "attempt-2",
+      "role": "implementer",
+      "timeline": [
+        {
+          "atMs": 2000,
+          "event": {
+            "seq": 1,
+            "type": "action_started",
+            "actionId": "attempt-2-action-1",
+            "kind": "edit",
+            "summary": "Replace the library in package.json"
+          }
+        },
+        {
+          "atMs": 3000,
+          "event": {
+            "seq": 2,
+            "type": "action_finished",
+            "actionId": "attempt-2-action-1",
+            "outcome": "ok"
+          }
+        },
+        {
+          "atMs": 4000,
+          "event": {
+            "seq": 3,
+            "type": "action_started",
+            "actionId": "attempt-2-action-2",
+            "kind": "command",
+            "summary": "pnpm install"
+          }
+        },
+        {
+          "atMs": 13000,
+          "event": {
+            "seq": 4,
+            "type": "action_finished",
+            "actionId": "attempt-2-action-2",
+            "outcome": "ok"
+          }
+        },
+        {
+          "atMs": 13000,
+          "event": {
+            "seq": 5,
+            "type": "usage",
+            "totalMicroUsd": 52300,
+            "tokens": {
+              "input": 3600,
+              "output": 1800,
+              "cacheRead": 52000,
+              "cacheWrite": 31000
+            }
+          }
+        },
+        {
+          "atMs": 16000,
+          "event": {
+            "seq": 6,
+            "type": "action_started",
+            "actionId": "attempt-2-action-3",
+            "kind": "edit",
+            "summary": "Rewrite src/orders/formatDate.ts"
+          }
+        },
+        {
+          "atMs": 19000,
+          "event": {
+            "seq": 7,
+            "type": "action_finished",
+            "actionId": "attempt-2-action-3",
+            "outcome": "ok"
+          }
+        },
+        {
+          "atMs": 20000,
+          "event": {
+            "seq": 8,
+            "type": "action_started",
+            "actionId": "attempt-2-action-4",
+            "kind": "command",
+            "summary": "pnpm test"
+          }
+        },
+        {
+          "atMs": 32000,
+          "event": {
+            "seq": 9,
+            "type": "action_finished",
+            "actionId": "attempt-2-action-4",
+            "outcome": "error"
+          }
+        },
+        {
+          "atMs": 32000,
+          "event": {
+            "seq": 10,
+            "type": "usage",
+            "totalMicroUsd": 97500,
+            "tokens": {
+              "input": 4700,
+              "output": 5200,
+              "cacheRead": 139000,
+              "cacheWrite": 47000
+            }
+          }
+        },
+        {
+          "atMs": 34000,
+          "event": {
+            "seq": 11,
+            "type": "text",
+            "text": "23 tests fail because the new library names its formats differently. I'll fix them file by file."
+          }
+        },
+        {
+          "atMs": 37000,
+          "event": {
+            "seq": 12,
+            "type": "action_started",
+            "actionId": "attempt-2-action-5",
+            "kind": "edit",
+            "summary": "Edit src/orders/OrdersPage.tsx"
+          }
+        },
+        {
+          "atMs": 40000,
+          "event": {
+            "seq": 13,
+            "type": "action_finished",
+            "actionId": "attempt-2-action-5",
+            "outcome": "ok"
+          }
+        },
+        {
+          "atMs": 42000,
+          "event": {
+            "seq": 14,
+            "type": "action_started",
+            "actionId": "attempt-2-action-6",
+            "kind": "edit",
+            "summary": "Edit src/reports/monthly.ts"
+          }
+        },
+        {
+          "atMs": 45000,
+          "event": {
+            "seq": 15,
+            "type": "action_finished",
+            "actionId": "attempt-2-action-6",
+            "outcome": "ok"
+          }
+        },
+        {
+          "atMs": 45000,
+          "event": {
+            "seq": 16,
+            "type": "usage",
+            "totalMicroUsd": 148200,
+            "tokens": {
+              "input": 5900,
+              "output": 9400,
+              "cacheRead": 262000,
+              "cacheWrite": 61000
+            }
+          }
+        },
+        {
+          "atMs": 46000,
+          "event": {
+            "seq": 17,
+            "type": "action_started",
+            "actionId": "attempt-2-action-7",
+            "kind": "command",
+            "summary": "pnpm test"
+          }
+        },
+        {
+          "atMs": 58000,
+          "event": {
+            "seq": 18,
+            "type": "action_finished",
+            "actionId": "attempt-2-action-7",
+            "outcome": "error"
+          }
+        },
+        {
+          "atMs": 58000,
+          "event": {
+            "seq": 19,
+            "type": "usage",
+            "totalMicroUsd": 179600,
+            "tokens": {
+              "input": 6500,
+              "output": 11700,
+              "cacheRead": 341000,
+              "cacheWrite": 68000
+            }
+          }
+        },
+        {
+          "atMs": 59000,
+          "event": {
+            "seq": 20,
+            "type": "finished",
+            "outcome": "limit_reached",
+            "transcript": {
+              "id": "transcript-2",
+              "mediaType": "application/jsonl"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

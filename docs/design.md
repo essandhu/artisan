@@ -122,7 +122,9 @@ interface Command {
 }
 ```
 
-Errors are typed, because a lost sandbox and an unavailable provider need different responses.
+Errors are typed, because a lost sandbox and an unavailable provider need different responses. Once a sandbox is gone, every call that uses it fails as lost, except `destroy`.
+
+One shared test suite sets the rules for every provider, including the in-memory fake ([decision 10](decisions/0010-fakes-and-recordings.md)).
 
 The first provider runs Docker containers on the developer's own machine, with a small local proxy standing in for hosted egress control. Hosted providers follow for the stage 1 trial, demos and team use.
 
@@ -151,7 +153,7 @@ interface AgentWork {
 
 The agent's own events come from inside the sandbox, so the control plane checks each one and then writes the matching run event itself. Each steering message has an id, so a retry cannot deliver it twice. An agent that fails says why, with a code that [recovery](#recovery) depends on and a message for people.
 
-The Claude Agent SDK is the first real runner. A fake runner replays recorded runs, so tests use no tokens. A custom agent loop could later sit behind the same interface and be compared with it.
+The Claude Agent SDK is the first real runner. A fake runner replays recorded runs at normal or full speed, so tests use no tokens. A recording holds the run's event log and each agent's own events. A custom agent loop could later sit behind the same interface and be compared with it.
 
 ### Input source
 

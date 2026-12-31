@@ -1,0 +1,124 @@
+import type { ExecRef, SandboxRef, SandboxSpec } from "@artisan/core";
+import { FakeSandboxProvider, type FakeProgram } from "@artisan/sandbox";
+import { afterEach, expect, it, vi } from "vitest";
+
+// What only the fake does. The rules for every provider are tested in provider.test.ts.
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const spec: SandboxSpec = {
+  idempotencyKey: "sandbox-1",
+  source: { kind: "image", name: "any" },
+  resources: { cpus: 1, memoryGb: 1 },
+  network: { allowedHosts: [], injectedCredentials: [] },
+  maxMinutes: 5,
+};
+const exec = (provider: FakeSandboxProvider, ref: SandboxRef, ...argv: string[]) =>
+  provider.exec(ref, { idempotencyKey: argv.join(" "), argv, maxSeconds: 60 });
+
+async function follow(provider: FakeSandboxProvider, ref: ExecRef) {
+  let output = "";
+  for await (const chunk of provider.output(ref, 0)) {
+    if (chunk.kind === "exit") return { output, exit: chunk };
+    output += new TextDecoder().decode(chunk.data);
+  }
+  throw new Error("The output had no exit");
+}
+const run = async (provider: FakeSandboxProvider, ref: SandboxRef, ...argv: string[]) =>
+  follow(provider, await exec(provider, ref, ...argv));
+
+it("runs programs that a test supplies, directly or through the shell", async () => {
+  const pnpm: FakeProgram = (process) => {
+    process.stdout(`pnpm ${process.args.join(" ")}\n`);
+    process.write("report.txt", "1 failed");
+    return 1;
+  };
+  const provider = new FakeSandboxProvider({ programs: { pnpm } });
+  const ref = await provider.create(spec);
+  const expected = { output: "pnpm check\n", exit: { code: 1, reason: "exited" } };
+  expect(await run(provider, ref, "pnpm", "check")).toMatchObject(expected);
+  expect(await run(provider, ref, "sh", "-c", "pnpm check")).toMatchObject(expected);
+  expect(Buffer.from(await provider.readFile(ref, "report.txt", 100)).toString()).toBe("1 failed");
+});
+
+it("refuses shell syntax it does not know, instead of running it wrongly", async () => {
+  const provider = new FakeSandboxProvider();
+  const ref = await provider.create(spec);
+  for (const script of ["echo a && echo b", "echo a > b", "echo $HOME", 'echo "a b"']) {
+    const { output, exit } = await run(provider, ref, "sh", "-c", script);
+    expect(output, script).toContain("fake shell");
+    expect(exit.code, script).toBe(1);
+  }
+});
+
+it("shows a program's own error in the output", async () => {
+  const broken: FakeProgram = () => {
+    throw new Error("a mistake in the test");
+  };
+  const provider = new FakeSandboxProvider({ programs: { broken } });
+  const { output, exit } = await run(provider, await provider.create(spec), "broken");
+  expect(output).toContain("a mistake in the test");
+  expect(exit.code).toBe(1);
+});
+
+it("lets a killed program change nothing", async () => {
+  const resume = Promise.withResolvers<undefined>();
+  const ended = Promise.withResolvers<unknown>();
+  const stubborn: FakeProgram = async (process) => {
+    await resume.promise;
+    try {
+      process.write("late.txt", "late");
+    } catch (error) {
+      ended.resolve(error);
+    }
+    return 0;
+  };
+  const provider = new FakeSandboxProvider({ programs: { stubborn } });
+  const ref = await provider.create(spec);
+  const running = await exec(provider, ref, "stubborn");
+  await provider.kill(running);
+  resume.resolve(undefined);
+  expect(await ended.promise).toBeInstanceOf(Error);
+  expect((await follow(provider, running)).exit.reason).toBe("killed");
+  await expect(provider.readFile(ref, "late.txt", 10)).rejects.toMatchObject({
+    code: "file_not_found",
+  });
+});
+
+it("can lose a sandbox while a command runs", async () => {
+  const provider = new FakeSandboxProvider();
+  const ref = await provider.create(spec);
+  const reading = expect(run(provider, ref, "sleep", "60")).rejects.toMatchObject({ code: "lost" });
+  await exec(provider, ref, "echo");
+  provider.lose(ref);
+  await reading;
+});
+
+it("loses a sandbox that reaches its time limit", async () => {
+  vi.useFakeTimers();
+  const provider = new FakeSandboxProvider();
+  const ref = await provider.create(spec);
+  await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+  await provider.writeFiles(ref, []);
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(provider.writeFiles(ref, [])).rejects.toMatchObject({ code: "lost" });
+});
+
+it("can be unavailable for a while without losing anything", async () => {
+  const provider = new FakeSandboxProvider();
+  const ref = await provider.create(spec);
+  const done = await exec(provider, ref, "echo", "hello");
+  const unavailable = { name: "SandboxError", code: "unavailable" };
+
+  provider.available = false;
+  await expect(provider.create({ ...spec, idempotencyKey: "b" })).rejects.toMatchObject(
+    unavailable,
+  );
+  await expect(follow(provider, done)).rejects.toMatchObject(unavailable);
+  await expect(provider.destroy(ref)).rejects.toMatchObject(unavailable);
+
+  provider.available = true;
+  expect((await follow(provider, done)).output).toBe("hello\n");
+});

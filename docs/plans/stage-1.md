@@ -53,7 +53,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 2
   - Done when: tests against real Postgres show that a failed write leaves neither behind, and that parallel writers produce `seq` values with no gaps or repeats.
 
-- [ ] **4. Fake agent and fake sandbox.** Build in-memory versions of both interfaces. The fake agent plays a recorded run at normal or full speed. Write the first recording by hand, along with one failing and one over-budget recording.
+- [x] **4. Fake agent and fake sandbox.** Build in-memory versions of both interfaces. The fake agent plays a recorded run at normal or full speed. Write the first recording by hand, along with one failing and one over-budget recording.
   - Needs: 2
   - Done when: the same shared test suite that later providers must pass runs against the fake sandbox.
 
@@ -67,13 +67,13 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 5
   - Done when: a client that disconnects mid-run receives every event exactly once after reconnecting, and tests against real Postgres find no known secret pattern in a stored event, brief or table row.
 
-- [ ] **7. Live run view. Plan first.** Show the run's phase, agent activity, changed files, check results and spend against the limit, with steer, pause and stop. Build it on the recordings, then connect it to the API.
+- [ ] **7. Live run view. Plan first.** Show the run's phase, agent activity, changed files, check results and spend against the limit, with steer, pause and stop. Build it on the `recordings` in `packages/runner`, then connect it to the API.
   - Needs: 4 for the view, 6 to connect it
   - Done when: a fake run can be followed and stopped in the browser, by mouse or keyboard, and the user has approved the look.
 
 ### Real sandboxes and a real agent
 
-- [ ] **8. Docker sandbox.** Implement the sandbox interface on local Docker, with CPU, memory and time limits.
+- [ ] **8. Docker sandbox.** Implement the sandbox interface on local Docker, with CPU, memory and time limits. Add it to the list at the top of `packages/sandbox/test/provider.test.ts` ([decision 10](../decisions/0010-fakes-and-recordings.md)).
   - Needs: 4
   - Done when: it passes the shared suite from task 4, including reattaching to a running command and returning the same sandbox for a repeated create.
 

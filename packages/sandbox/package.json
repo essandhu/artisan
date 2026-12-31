@@ -1,0 +1,9 @@
+{
+  "name": "@artisan/sandbox",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@artisan/core": "workspace:*"
+  }
+}
