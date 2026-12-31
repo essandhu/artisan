@@ -118,6 +118,7 @@ export class RunWorkflow {
       if (saved.value !== null) keep.commit = saved.value;
     }
     for (const sandbox of work.sandboxes) await this.#destroy(sandbox);
+    for (const { id } of work.attempts) await this.#settleModelUse(runId, id);
 
     // The server may have died while creating these. Asking again with the same key finds one that
     // exists. If the provider cannot say, its own time limit ends it, and no agent ever ran in it.
@@ -213,6 +214,7 @@ export class RunWorkflow {
       : await this.#runAgent(runId, attempt, sandbox, worked);
     const lost = end.outcome === "failed" && end.pause.reason === "sandbox_lost";
     await this.#destroy(sandbox);
+    await this.#settleModelUse(runId, attempt.attemptId);
     return this.#finishBuild(runId, attempt, end, worked.ms, {
       id: sandbox.id,
       reason: lost ? "lost" : "finished",
@@ -286,7 +288,7 @@ export class RunWorkflow {
       await this.#transact("record-messages", (tx) => recordMessagesGiven(tx, runId, attempt));
     }
 
-    const known: AlreadyKnown = { requested: null, messages: [] };
+    const known: AlreadyKnown = { requested: null, messages: [], isStopping: false };
     let seq = 0;
     let failures = 0;
     let stop: { reason: "pause" | "stop" | "limit_reached"; deadline: number } | undefined;
@@ -337,6 +339,7 @@ export class RunWorkflow {
       known.requested = progress.requested;
       if (reason && !stop) {
         stop = { reason, deadline: batch.now + this.#options.stopGraceMs };
+        known.isStopping = true;
         // If this fails, the deadline still ends the agent.
         await this.#step("stop-agent", () => this.#outside.stopAgent(agent, reason), Infinity);
       }
@@ -448,6 +451,15 @@ export class RunWorkflow {
     await this.#retry("destroy-sandbox", () => this.#outside.destroySandbox(sandbox), {
       tries: Infinity,
     });
+  }
+
+  /** If this fails, requests with an unknown cost count at the most they could cost. */
+  async #settleModelUse(runId: string, attemptId: string): Promise<void> {
+    await this.#step(
+      "settle-model-use",
+      () => this.#outside.settleModelUse(runId, attemptId),
+      Infinity,
+    );
   }
 
   /** Also measures the call. Only one that limits its own time may go without a limit here. */

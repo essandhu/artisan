@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 import { DEFAULT_LIMITS, startControlPlane, type ControlPlane } from "@artisan/control-plane";
 import { modelLedger, readMonthBudget } from "@artisan/db";
 import { recordings } from "@artisan/runner";
@@ -62,16 +64,16 @@ it("pauses a run that is over budget without starting anything new", async () =>
 });
 
 /** Uses the model as a program in the sandbox can, without the agent's knowledge. */
-const useModel = async (runId: string) => {
+const useModel = async (runId: string, lostMicroUsd = 39_000) => {
   await runs.untilEvent(runId, "attempt.started");
   const [attempt] = await runs.find(runId, "attempt.started");
   const chargedTo = { runId, attemptId: attempt?.attemptId ?? "" };
   const ledger = modelLedger(database.pool);
-  const request = { chargedTo, model: "claude-haiku-5-5" };
-  await ledger.start({ ...request, id: `${runId}-ended`, maxMicroUsd: 90_000 });
+  const request = { chargedTo, model: "fake" };
+  await ledger.start({ ...request, id: `${runId}-ended`, maxMicroUsd: 60_000 });
   await ledger.end(`${runId}-ended`, { microUsd: 60_000 });
   // Its harness was killed, so it may have cost this much.
-  await ledger.start({ ...request, id: `${runId}-lost`, maxMicroUsd: 39_000 });
+  await ledger.start({ ...request, id: `${runId}-lost`, maxMicroUsd: lostMicroUsd });
   // Otherwise it would go on using up the month in the tests after this one.
   onTestFinished(() => ledger.end(`${runId}-lost`, { microUsd: 0 }));
 };
@@ -92,12 +94,102 @@ it("says how much is used when the agent reported less than was measured", async
 it("warns at 80% of what was measured, even if the agent reports nothing", async () => {
   world.script("unwarned", { attempts: [agent([300, finished()])], speed: "normal" });
   await runs.begin("unwarned", { ...DEFAULT_LIMITS, microUsd: 70_000 });
-  await useModel("unwarned");
+  await useModel("unwarned", 9000);
   await runs.untilPassed("unwarned");
   const warnings = await runs.find("unwarned", "budget.warned");
   expect(warnings.map(({ payload }) => payload)).toEqual([
     { scope: "run", spentMicroUsd: 60_000, limitMicroUsd: 70_000 },
   ]);
+});
+
+/** An agent that only starts, and says nothing about what it spends. */
+const silent = () =>
+  agent({ type: "action_started", actionId: "a", kind: "command", summary: "Work" }, [
+    3_600_000,
+    finished(),
+  ]);
+
+it("stops an agent whose request did not fit in the limit, though it reports nothing", async () => {
+  world.script("refused", { attempts: [silent(), works()], speed: "normal" });
+  await runs.begin("refused", { ...DEFAULT_LIMITS, microUsd: 200_000 });
+  await runs.untilEvent("refused", "agent.action_started");
+  const chargedTo = { runId: "refused", attemptId: "attempt-1" };
+  const ledger = modelLedger(database.pool);
+  const ask = (id: string, maxMicroUsd: number) =>
+    ledger.start({ id, chargedTo, model: "fake", maxMicroUsd });
+  await ask("refused-1", 180_000);
+  const tokens = { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 };
+  await ledger.end("refused-1", { microUsd: 61_000, tokens });
+  expect(await ask("refused-2", 144_000)).toMatchObject({ reason: "over_limit" });
+  await ledger.refuse({ chargedTo, maxMicroUsd: 144_000 });
+
+  const why = await runs.whyPaused("refused");
+  expect(why).toMatchObject({
+    ...{ reason: "run_limit", usedMicroUsd: 61_000, neededMicroUsd: 144_000 },
+  });
+  expect(why.explanation).toContain("could cost up to $0.15, and the run's limit has $0.13 left");
+  const [ended] = await runs.find("refused", "attempt.finished");
+  expect(ended?.payload.outcome).toBe("limit_reached");
+  const spent = await runs.find("refused", "spend.recorded");
+  expect(spent.map(({ payload }) => payload)).toEqual([{ totalMicroUsd: 61_000, tokens }]);
+
+  // Another agent would soon be refused too, so none starts until there is enough.
+  await runs.resume("refused");
+  await runs.until("the run has paused again", async () => {
+    return (await runs.find("refused", "run.paused")).length === 2;
+  });
+  const [first, again] = await runs.find("refused", "run.paused");
+  expect(again?.payload).toEqual(first?.payload);
+  expect(await runs.find("refused", "sandbox.created")).toHaveLength(1);
+  await runs.limit("refused", DEFAULT_LIMITS);
+  await runs.resume("refused");
+  await runs.untilPassed("refused");
+});
+
+it("says so when both the run and the month are too low for a refused request", async () => {
+  world.script("both", { attempts: [silent()], speed: "normal" });
+  const limits = { ...DEFAULT_LIMITS, microUsd: 500_000 };
+  await runs.draft("both", limits);
+  await runs.limitMonth((await committed()) + 300_000);
+  try {
+    await runs.approve("both", limits);
+    await runs.untilEvent("both", "agent.action_started");
+    const chargedTo = { runId: "both", attemptId: "attempt-1" };
+    await modelLedger(database.pool).refuse({ chargedTo, maxMicroUsd: 600_000 });
+    const why = await runs.whyPaused("both");
+    expect(why).toMatchObject({ reason: "month_limit", neededMicroUsd: 600_000 });
+    expect(why.explanation).toBe(
+      "The agent's next request could cost up to $0.60. The run's limit has $0.50 left and this month's has $0.30. Raise both limits to continue.",
+    );
+  } finally {
+    await runs.limitMonth(20 * DOLLAR);
+  }
+});
+
+it("asks for enough for a refused request, even when the run has almost nothing left", async () => {
+  world.script("almost", { attempts: [silent()], speed: "normal" });
+  await runs.begin("almost", { ...DEFAULT_LIMITS, microUsd: 60_000 });
+  await runs.untilEvent("almost", "agent.action_started");
+  const chargedTo = { runId: "almost", attemptId: "attempt-1" };
+  const ledger = modelLedger(database.pool);
+  await ledger.start({ id: "almost-1", chargedTo, model: "fake", maxMicroUsd: 50_000 });
+  await ledger.end("almost-1", { microUsd: 50_000 });
+  await ledger.refuse({ chargedTo, maxMicroUsd: 400_000 });
+  expect(await runs.whyPaused("almost")).toMatchObject({
+    ...{ reason: "run_limit", neededMicroUsd: 400_000 },
+  });
+});
+
+it("records what was measured, and not what the agent says it spent", async () => {
+  world.script("modest", {
+    attempts: [agent([500, usage(5)], [600, finished()])],
+    speed: "normal",
+  });
+  await runs.begin("modest");
+  await useModel("modest");
+  await runs.untilPassed("modest");
+  const spent = await runs.find("modest", "spend.recorded");
+  expect(spent.map(({ payload }) => payload.totalMicroUsd)).toEqual([60_000]);
 });
 
 it("says how much is used when a person pauses the run", async () => {
@@ -108,6 +200,33 @@ it("says how much is used when a person pauses the run", async () => {
   expect(await runs.whyPaused("paused")).toMatchObject({
     ...{ reason: "requested", usedMicroUsd: 99_000 },
   });
+});
+
+it("waits for the cost of a request that ends just after its sandbox", async () => {
+  world.script("settles", { attempts: [endless()] });
+  await runs.begin("settles");
+  await runs.untilEvent("settles", "attempt.started");
+  const ledger = modelLedger(database.pool);
+  const chargedTo = { runId: "settles", attemptId: "attempt-1" };
+  await ledger.start({ id: "settles-1", chargedTo, model: "fake", maxMicroUsd: 970_000 });
+
+  // The egress proxy learns what was read only after the program in the sandbox is gone.
+  const { sandboxes } = world;
+  const destroy = sandboxes.destroy.bind(sandboxes);
+  const ended: Promise<void>[] = [];
+  sandboxes.destroy = async (ref) => {
+    await destroy(ref);
+    ended.push(delay(100).then(() => ledger.end("settles-1", { microUsd: 20_000 })));
+  };
+  try {
+    await runs.pause("settles");
+    expect(await runs.whyPaused("settles")).toMatchObject({ usedMicroUsd: 20_000 });
+  } finally {
+    sandboxes.destroy = destroy;
+    await Promise.all(ended);
+  }
+  const spent = await runs.find("settles", "spend.recorded");
+  expect(spent.at(-1)?.payload.totalMicroUsd).toBe(20_000);
 });
 
 it("stops an agent that goes past its limit, even if it does not stop itself", async () => {

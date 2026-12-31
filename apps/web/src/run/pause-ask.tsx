@@ -40,6 +40,7 @@ export function PauseAskPanel(props: {
           // The button already says that it allows more sandboxes.
           fields={{ ...ask.shortfall, sandboxes: false }}
           check={needsOf(workAhead(view))}
+          neededMicroUsd={ask.neededMicroUsd}
           onSubmit={resume}
         >
           {button}

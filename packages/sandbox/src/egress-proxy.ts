@@ -20,10 +20,20 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { duplexPair, pipeline, type Duplex } from "node:stream";
+import { text } from "node:stream/consumers";
 
 import { holdSecrets, type ChargedTo, type ModelLedger, type SandboxSpec } from "@artisan/core";
 
-import { checkRequest, CostReader, RefusedRequest, type Cost } from "./model-requests.ts";
+import type { Credential } from "./credentials.ts";
+import {
+  checkRequest,
+  CostReader,
+  RefusedRequest,
+  toCount,
+  withCount,
+  type CheckedRequest,
+  type Cost,
+} from "./model-requests.ts";
 
 /** Where the proxy listens inside a sandbox. Keep this the same as in docker-helper.ts. */
 export const PROXY_PORT = 3128;
@@ -45,28 +55,12 @@ const ARRIVAL_MS = 60_000;
 const DISCARD_MS = 5000;
 /** The API's own status for having too much to do. */
 const OVERLOADED = 529;
+/** How long the API may take to count a prompt. */
+const COUNT_MS = 30_000;
+/** How long an answer that nobody waits for may take to begin. */
+const BEGIN_MS = 60_000;
 
 type Network = SandboxSpec["network"];
-
-/** A key for a model that the proxy adds to requests, and all that it may be used for. */
-export interface Credential {
-  value: string;
-  /** The only host that ever receives it. */
-  host: string;
-  header: string;
-  /** The only requests it is added to, such as `POST /v1/messages`. */
-  requests: string[];
-  /** Which variables tell a program in the sandbox the address to use, and what to use as a key. */
-  variables: { url: string; key: string };
-}
-
-export const anthropicKey = (value: string): Credential => ({
-  value,
-  host: "api.anthropic.com",
-  header: "x-api-key",
-  requests: ["POST /v1/messages", "POST /v1/messages/count_tokens"],
-  variables: { url: "ANTHROPIC_BASE_URL", key: "ANTHROPIC_API_KEY" },
-});
 
 export interface EgressProxyOptions {
   /** By the name that a `CredentialRef` uses. */
@@ -77,6 +71,8 @@ export interface EgressProxyOptions {
   outside?: { lookup?: LookupFunction; port?: number; ca?: string };
   /** How long a request to a model may take to arrive. */
   arrivalMs?: number;
+  /** How long an answer that nobody waits for may take to begin. */
+  beginMs?: number;
 }
 
 /**
@@ -96,14 +92,17 @@ export class EgressProxy {
   /** From all sandboxes together. */
   readonly #waiting = { bytes: 0 };
   readonly #arrivalMs: number;
+  readonly #beginMs: number;
 
   constructor({
     credentials = {},
     ledger,
     outside = {},
     arrivalMs = ARRIVAL_MS,
+    beginMs = BEGIN_MS,
   }: EgressProxyOptions = {}) {
     this.#arrivalMs = arrivalMs;
+    this.#beginMs = beginMs;
     if (!ledger && Object.keys(credentials).length > 0) {
       throw new Error("The egress proxy needs a ledger to use a credential");
     }
@@ -114,7 +113,9 @@ export class EgressProxy {
       requireHost(host);
     }
     // Here, so that no key can be in use before it is removed from everything that is stored.
-    holdSecrets([...this.#credentials.values()].map(({ value }) => value));
+    for (const { value } of this.#credentials.values()) {
+      if (typeof value === "string") holdSecrets([value]);
+    }
     this.#lookup = outside.lookup ?? onlyPublic(systemLookup);
     this.#port = outside.port ?? 443;
     // Each request gets a new connection. An old one may break as a request is sent, and then nobody
@@ -341,10 +342,17 @@ export class EgressProxy {
     response: ServerResponse,
     { credential, path, isCount, chargedTo }: Omit<ModelCall, "waiting">,
   ): Promise<ClientRequest | undefined> {
-    const { body, ...priced } = checkRequest(content, { isCount });
+    const headers = forModel(request.headers);
+    const checked = checkRequest(content, { isCount });
+    // Before the cost is saved, because a sign-in that ended would leave it there.
+    const secret = await secretOf(credential);
     const id = randomUUID();
     const ledger = isCount ? undefined : this.#ledger;
-    await ledger?.start({ id, chargedTo, model: priced.model, maxMicroUsd: priced.maxMicroUsd });
+    const { body, isStream, ...priced } = ledger
+      ? await this.#admit(ledger, id, checked, chargedTo, (body) =>
+          this.#count(credential, secret, headers, body),
+        )
+      : checked;
     const end = (cost: Cost) => {
       // If this fails, the highest cost stays.
       ledger?.end(id, cost).catch((error: unknown) => {
@@ -356,17 +364,8 @@ export class EgressProxy {
       return undefined;
     }
 
-    const { host, header, value } = credential;
-    const outgoing = https.request({
-      ...{ host, port: this.#port, method: request.method, path },
-      headers: {
-        ...forModel(request.headers),
-        ...{ host, [header]: value, "content-type": "application/json" },
-        "content-length": Buffer.byteLength(body),
-      },
-      agent: this.#agent,
-      lookup: this.#lookup,
-    });
+    const { host } = credential;
+    const outgoing = this.#ask(credential, secret, path, headers, body);
     let wasReached = false;
     outgoing.on("socket", (socket) => {
       socket.once("secureConnect", () => (wasReached = true));
@@ -379,6 +378,8 @@ export class EgressProxy {
       if (response.headersSent || response.destroyed) response.destroy();
       else sendError(response, 502, `The egress proxy could not reach ${host}`);
     });
+    // Set if the answer will say what the prompt cost, and has not yet.
+    let isInputUnknown = isStream && !isCount;
     outgoing.on("response", (answer) => {
       hasAnswer = true;
       const status = answer.statusCode ?? 502;
@@ -391,19 +392,148 @@ export class EgressProxy {
         const reader = new CostReader(priced, answer.headers["content-type"]);
         answer.on("data", (piece: Buffer) => {
           reader.add(piece);
+          if (!reader.hasStarted) return;
+          isInputUnknown = false;
+          if (response.destroyed) outgoing.destroy();
         });
         readCost = () => reader.cost(answer.readableEnded);
       } else if ((status >= 400 && status < 500) || status === OVERLOADED) {
         // Turned away before the model saw it. After other errors, it may have been at work.
         readCost = () => ({ microUsd: 0 });
       }
+      if (status !== 200) isInputUnknown = false;
+      if (response.destroyed) {
+        if (isInputUnknown) answer.resume();
+        else outgoing.destroy();
+        return;
+      }
       response.writeHead(status, forwarded(answer.headers));
-      pipeline(answer, response, () => undefined);
+      // Not with `pipeline`, which would end the answer together with the response.
+      answer.pipe(response);
+      answer.on("close", () => {
+        if (!answer.readableEnded) response.destroy();
+      });
+      response.on("close", () => {
+        if (isInputUnknown) answer.resume();
+      });
     });
-    // Nobody is waiting for the answer any more, so it must not go on costing money.
-    response.on("close", () => outgoing.destroy());
+    response.on("close", () => {
+      // Nobody is waiting for the answer any more, so it must not go on costing money. Its first
+      // event is worth waiting for, because until then the whole prompt counts at its highest price.
+      if (!isInputUnknown || !outgoing.writableFinished || outgoing.closed) {
+        outgoing.destroy();
+        return;
+      }
+      const timer = setTimeout(() => outgoing.destroy(), this.#beginMs);
+      outgoing.on("close", () => {
+        clearTimeout(timer);
+      });
+    });
     outgoing.end(body);
     return outgoing;
+  }
+
+  /** Every request to the API is made here, so that the key goes only to the credential's host. */
+  #ask(
+    { host, header, scheme }: Credential,
+    secret: string,
+    path: string,
+    headers: IncomingHttpHeaders,
+    body: string,
+  ): ClientRequest {
+    return https.request({
+      ...{ host, port: this.#port, method: "POST", path },
+      headers: {
+        ...headers,
+        ...{ host, [header]: scheme ? `${scheme} ${secret}` : secret },
+        ...{ "content-type": "application/json", "content-length": Buffer.byteLength(body) },
+      },
+      agent: this.#agent,
+      lookup: this.#lookup,
+    });
+  }
+
+  /**
+   * Saves a request that fits in what its attempt has left, and fails for any other. The size of a
+   * prompt says little about its tokens, so one that seems not to fit is counted first.
+   */
+  async #admit(
+    ledger: ModelLedger,
+    id: string,
+    checked: CheckedRequest,
+    chargedTo: ChargedTo,
+    count: (body: string) => Promise<number>,
+  ): Promise<CheckedRequest> {
+    const start = ({ model, maxMicroUsd }: CheckedRequest) =>
+      ledger.start({ id, chargedTo, model, maxMicroUsd });
+    let request = checked;
+    let admission = await start(request);
+    if (!admission.isAllowed && ["over_limit", "wait"].includes(admission.reason)) {
+      request = withCount(request, await count(toCount(request)));
+      admission = await start(request);
+    }
+    if (admission.isAllowed) return request;
+    const { maxMicroUsd } = request;
+    switch (admission.reason) {
+      case "other_model":
+        throw new RefusedRequest(`This attempt may not use the model ${request.model}`);
+      case "ended":
+        throw new RefusedRequest("This attempt has ended");
+      case "wait":
+        throw new NotNow(
+          OVERLOADED,
+          "Other requests of this attempt hold what is left of its limit",
+        );
+      case "over_limit":
+        await ledger.refuse({ chargedTo, maxMicroUsd });
+        throw new RefusedRequest(
+          `This request could cost up to ${dollars(maxMicroUsd)}, and the attempt has ${dollars(admission.leftMicroUsd)} left`,
+        );
+    }
+  }
+
+  /** Has the API count a prompt, which costs nothing. */
+  #count(
+    credential: Credential,
+    secret: string,
+    headers: IncomingHttpHeaders,
+    body: string,
+  ): Promise<number> {
+    const failed = () => new NotNow(OVERLOADED, "The egress proxy could not have this counted");
+    return new Promise((resolve, reject) => {
+      const path = "/v1/messages/count_tokens?beta=true";
+      const outgoing = this.#ask(credential, secret, path, headers, body);
+      const timer = setTimeout(() => outgoing.destroy(), COUNT_MS);
+      let hasAnswer = false;
+      outgoing.on("error", () => {
+        reject(failed());
+      });
+      outgoing.on("close", () => {
+        clearTimeout(timer);
+        // The end of an answer may still wait to be read.
+        if (!hasAnswer) reject(failed());
+      });
+      outgoing.on("response", (answer) => {
+        hasAnswer = true;
+        text(answer).then(
+          (content) => {
+            // Something is wrong with the request, such as a prompt that is too long for the model.
+            // Its sender has to know, and nothing says that the limit is used up.
+            if (answer.statusCode === 400 || answer.statusCode === 413) {
+              reject(new RefusedRequest(readMessage(content)));
+              return;
+            }
+            const tokens = answer.statusCode === 200 ? readCount(content) : undefined;
+            if (tokens === undefined) reject(failed());
+            else resolve(tokens);
+          },
+          () => {
+            reject(failed());
+          },
+        );
+      });
+      outgoing.end(body);
+    });
   }
 
   /** The whole request has to be here before it can be checked. */
@@ -441,6 +571,40 @@ export class EgressProxy {
     }
   }
 }
+
+/** Also makes sure that the secret is removed from whatever is stored, before it is first used. */
+async function secretOf({ value }: Credential): Promise<string> {
+  if (typeof value === "string") return value;
+  try {
+    const secret = await value();
+    holdSecrets([secret]);
+    return secret;
+  } catch (error) {
+    console.error("Could not sign in to the model's API:", error);
+    throw new NotNow(503, "The egress proxy could not sign in to the model's API");
+  }
+}
+
+function readCount(content: string): number | undefined {
+  try {
+    const { input_tokens: tokens } = JSON.parse(content) as { input_tokens?: unknown };
+    return Number.isSafeInteger(tokens) && Number(tokens) >= 0 ? Number(tokens) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readMessage(content: string): string {
+  try {
+    const { error } = JSON.parse(content) as { error?: { message?: unknown } };
+    if (typeof error?.message === "string") return error.message;
+  } catch {
+    // Said below.
+  }
+  return "The API could not count the tokens of this request";
+}
+
+const dollars = (microUsd: number) => `$${(microUsd / 1_000_000).toFixed(4)}`;
 
 /** How much of requests to the model is in memory, because it was not sent on yet. */
 interface Waiting {

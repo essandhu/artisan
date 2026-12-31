@@ -57,11 +57,20 @@ export interface PricedRequest {
   /** The most it could cost, before anything is known about it. Counting tokens is free. */
   maxMicroUsd: number;
   maxOutputTokens: number;
+  /** Whether it asks to keep text for longer than five minutes, which costs more. */
+  isKeptLong: boolean;
 }
+
+/**
+ * The API says that its count of a prompt's tokens is an estimate, which can be off by a small
+ * amount. So this much more is assumed.
+ */
+const COUNT_MARGIN = 1.05;
 
 export interface CheckedRequest extends PricedRequest {
   /** What to send. Written anew, so that the API reads exactly what was checked here. */
   body: string;
+  isStream: boolean;
 }
 
 type Fields = Record<string, unknown>;
@@ -180,11 +189,48 @@ function check(request: Fields, isCount: boolean): CheckedRequest {
   const largest = Math.max(0, ...found.tools.values());
   for (const name of found.references) size += found.tools.get(name) ?? largest;
   const input = found.hasPdf ? MAX_INPUT_TOKENS : Math.min(size, MAX_INPUT_TOKENS);
-  const tokens = { ...NO_TOKENS, write1h: input, output: maxOutputTokens };
+  // In text, the quotes would have a backslash before them.
+  const isKeptLong = /"ttl":(?!"5m"|null)/.test(body);
+  const priced = { model, maxOutputTokens, isKeptLong };
   return {
-    ...{ body, model, maxOutputTokens },
-    maxMicroUsd: isCount ? 0 : costOf(model, tokens, REGION_FACTOR),
+    ...{ ...priced, body, isStream: request["stream"] === true },
+    maxMicroUsd: isCount ? 0 : mostFor(priced, input),
   };
+}
+
+/** The most that a request can cost with a prompt of this many tokens. */
+function mostFor(request: Omit<PricedRequest, "maxMicroUsd">, input: number): number {
+  const { model, maxOutputTokens, isKeptLong } = request;
+  const prompt = isKeptLong ? { write1h: input } : { write5m: input };
+  return costOf(model, { ...NO_TOKENS, ...prompt, output: maxOutputTokens }, REGION_FACTOR);
+}
+
+/** The same request, with the most it can cost now that the API has counted its prompt. */
+export const withCount = <R extends PricedRequest>(request: R, inputTokens: number): R => ({
+  ...request,
+  maxMicroUsd: Math.min(
+    request.maxMicroUsd,
+    mostFor(request, Math.ceil(inputTokens * COUNT_MARGIN)),
+  ),
+});
+
+/**
+ * What decides how long a prompt is. With `context_management`, the API counts what is left after it
+ * has cleared old content. The API refuses the other options when it only counts.
+ */
+const COUNTED_FIELDS = [
+  ...["model", "messages", "system", "tools", "tool_choice", "thinking", "cache_control"],
+  ...["output_config", "output_format", "context_management"],
+];
+
+/** What to send to have the prompt of a checked request counted, which is free. */
+export function toCount({ body }: Pick<CheckedRequest, "body">): string {
+  const request = JSON.parse(body) as Fields;
+  return JSON.stringify(
+    Object.fromEntries(
+      COUNTED_FIELDS.flatMap((name) => (name in request ? [[name, request[name]]] : [])),
+    ),
+  );
 }
 
 function refuse(what: string): never {
@@ -384,6 +430,11 @@ export class CostReader {
     for (const [name, value] of Object.entries(usage)) {
       if (value !== null) this.#usage[name] = value;
     }
+  }
+
+  /** Whether the answer has said how much was read, so that only the output is not known. */
+  get hasStarted(): boolean {
+    return this.#hasStarted;
   }
 
   /** Call it once the answer has ended. `isWhole` says whether it ended as it should. */

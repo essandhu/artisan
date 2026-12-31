@@ -20,7 +20,7 @@ it("counts too much rather than too little when a harness is killed during a req
   await pool.query(
     `insert into attempt (run_id, id, role, model, reserved_micro_usd, limit_minutes, started_at,
        finished_at, outcome)
-     values ('run-1', 'attempt-1', 'implementer', 'claude-haiku-5-5', 0, 60, now(), now(), 'completed')`,
+     values ('run-1', 'attempt-1', 'implementer', 'claude-haiku-5-5', 1000000, 60, now(), null, null)`,
   );
   const model = createServer();
   await once(model.listen(0, "127.0.0.1"), "listening");
@@ -38,6 +38,11 @@ it("counts too much rather than too little when a harness is killed during a req
     model.close();
   }
 
+  // Recovery ends the attempt, and so frees what it had reserved.
+  await pool.query(
+    `update attempt set finished_at = now(), outcome = 'failed',
+       failure = '{"code": "other", "message": "It was lost"}'`,
+  );
   const use = await readModelUse(pool, "run-1", "attempt-1");
   expect(use.spentMicroUsd).toBe(0);
   // The most that 1,000 tokens of output can cost, and some input.

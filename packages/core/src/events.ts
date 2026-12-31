@@ -107,6 +107,8 @@ export const newRunEventSchema = z.discriminatedUnion("type", [
        * counts what was measured outside their sandboxes, and requests with an unknown cost.
        */
       usedMicroUsd: z.exactOptional(microUsd),
+      /** The most that the agent's next request could cost, if it did not fit in what was left. */
+      neededMicroUsd: z.exactOptional(microUsd),
     }),
   ),
   event("run.resumed", ["user"], z.strictObject({ to: activeStatusSchema })),

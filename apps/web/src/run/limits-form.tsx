@@ -18,6 +18,8 @@ export function LimitsForm(props: {
   fields: PerLimit;
   /** The limits that must leave room for more work. */
   check: PerLimit | "changed";
+  /** What the budget must have left, if more than any new work needs. */
+  neededMicroUsd?: number;
   /** For a form that replaces the button that opened it. */
   takesFocus?: boolean;
   children: ReactNode;
@@ -40,7 +42,7 @@ export function LimitsForm(props: {
       minutes: fields.time ? parseCount(minutes) : suggested.minutes,
       sandboxes: fields.sandboxes ? parseCount(sandboxes) : suggested.sandboxes,
     };
-    const found = problemWith(limits, props.usage, props.check);
+    const found = problemWith(limits, props.usage, props.check, props.neededMicroUsd);
     setProblem(found);
     if (found === null) props.onSubmit(limits as Limits);
   };

@@ -9,7 +9,7 @@ import { text } from "node:stream/consumers";
 import { connect as connectTls } from "node:tls";
 
 import { removeSecrets, type SandboxSpec } from "@artisan/core";
-import { anthropicKey, EgressProxy } from "@artisan/sandbox";
+import { anthropicKey, anthropicSignIn, EgressProxy, type Credential } from "@artisan/sandbox";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import { asBytes, isPublic, onlyPublic } from "../src/egress-proxy.ts";
@@ -83,6 +83,8 @@ afterEach(() => {
   asked.length = 0;
   lookedUp.length = 0;
   ledger.requests.clear();
+  ledger.refused.length = 0;
+  ledger.leftMicroUsd = Infinity;
   vi.restoreAllMocks();
   answer = usualAnswer;
 });
@@ -404,8 +406,8 @@ it("saves the most a request can cost before it goes out, and then what it did c
   expect(before).toMatchObject([{ chargedTo, model: "claude-sonnet-5-6" }]);
   expect(before).not.toHaveProperty("0.end");
   const { max, ...ended } = await cost();
-  expect(max).toBeGreaterThan(1000 * 10 + 5000 * 4);
-  expect(max).toBeLessThan(2 * (1000 * 10 + 5000 * 4));
+  expect(max).toBeGreaterThan(1000 * 10 + 5000 * 2.5);
+  expect(max).toBeLessThan(2 * (1000 * 10 + 5000 * 2.5));
   // 10 x $2, 60 x $2.50, 40 x $4, 1,000 x $0.10 and 50 x $10 for each million.
   expect(ended).toEqual({
     chargedTo,
@@ -475,6 +477,171 @@ it.each([400, 429, 529])("counts nothing for a request that was turned away with
   };
   expect((await send(sandbox(), messages)).status).toBe(n);
   expect((await cost()).microUsd).toBe(0);
+});
+
+const LONG = JSON.stringify({
+  ...{ model: "claude-sonnet-5-6", max_tokens: 1000, stream: true },
+  messages: [{ role: "user", content: "a".repeat(100_000) }],
+});
+/** Counts a prompt as this many tokens, and answers everything else. */
+const counts = (tokens: number, status = 200) => {
+  answer = (request, response) => {
+    if (request.url?.includes("count_tokens")) {
+      response.writeHead(status).end(JSON.stringify({ input_tokens: tokens }));
+    } else {
+      stream(response).end(START + DELTA + event("message_stop", {}));
+    }
+  };
+};
+const askedFor = () => asked.map(({ request }) => request.url?.replace(/\?.*/, ""));
+
+it("does not have a request counted that fits in the limit anyway", async () => {
+  counts(1);
+  expect((await send(sandbox(), messages, LONG)).status).toBe(200);
+  expect(askedFor()).toEqual(["/v1/messages"]);
+});
+
+it("sends a request that fits once the API has counted its prompt", async () => {
+  counts(20_000);
+  ledger.leftMicroUsd = 100_000;
+  expect((await send(sandbox(), messages, LONG)).status).toBe(200);
+  expect(askedFor()).toEqual(["/v1/messages/count_tokens", "/v1/messages"]);
+  expect(asked[0]?.request.headers["x-api-key"]).toBe(KEY);
+  expect(asked[0]?.body).not.toContain("max_tokens");
+  expect((await cost()).max).toBe(Math.ceil((21_000 * 2.5 + 1000 * 10) * 1.1));
+  expect(ledger.refused).toEqual([]);
+});
+
+it("does not send a request that still does not fit once it is counted, and notes it", async () => {
+  counts(90_000);
+  ledger.leftMicroUsd = 100_000;
+  const refused = await send(sandbox(), messages, LONG);
+  expect(refused.status).toBe(400);
+  expect(refused.body).toContain("the attempt has $0.1000 left");
+  expect(askedFor()).toEqual(["/v1/messages/count_tokens"]);
+  expect(ledger.requests.size).toBe(0);
+  expect(ledger.refused).toEqual([expect.any(Number)]);
+});
+
+it("says why the API could not count a prompt, which does not mean that the limit is used", async () => {
+  answer = (_, response) => {
+    response.writeHead(400).end('{"error":{"message":"prompt is too long"}}');
+  };
+  ledger.leftMicroUsd = 100_000;
+  const refused = await send(sandbox(), messages, LONG);
+  expect(refused.status).toBe(400);
+  expect(refused.body).toContain("too long");
+  expect(askedFor()).toEqual(["/v1/messages/count_tokens"]);
+  expect(ledger.refused).toEqual([]);
+});
+
+it("lets a program try again when the prompt could not be counted just now", async () => {
+  counts(0, 429);
+  ledger.leftMicroUsd = 100_000;
+  expect((await send(sandbox(), messages, LONG)).status).toBe(529);
+  expect(askedFor()).toEqual(["/v1/messages/count_tokens"]);
+  expect(ledger.refused).toEqual([]);
+});
+
+it.each([
+  ["other_model", 400, "may not use the model claude-sonnet-5-6"],
+  ["ended", 400, "has ended"],
+  ["wait", 529, "Other requests"],
+] as const)("sends nothing when the ledger says %s", async (reason, status, words) => {
+  counts(1);
+  vi.spyOn(ledger, "start").mockResolvedValue({ isAllowed: false, reason, leftMicroUsd: 5 });
+  const refused = await send(sandbox(), messages);
+  expect(refused.status).toBe(status);
+  expect(refused.body).toContain(words);
+  expect(askedFor()).not.toContain("/v1/messages");
+  expect(ledger.refused).toEqual([]);
+});
+
+/** Breaks off a request once the API has it. Returns what the API can still answer. */
+async function abandon(by = proxy) {
+  const arrived = new Promise<http.ServerResponse>((resolve) => {
+    answer = (_, response) => {
+      resolve(response);
+    };
+  });
+  const request = http.request({ createConnection: sandbox(network(), by), ...messages });
+  request.on("error", () => undefined).end(LONG);
+  const response = await arrived;
+  request.destroy();
+  // Time for the proxy to notice.
+  await new Promise((done) => setTimeout(done, 50));
+  return response;
+}
+
+it("waits to hear how much was read when a request is abandoned, and then ends it", async () => {
+  const response = await abandon();
+  const closed = once(response, "close");
+  expect(ledger.requests.values().next().value).not.toHaveProperty("end");
+  stream(response).write(START);
+  await closed;
+  const { microUsd, max } = await cost();
+  expect(microUsd).toBe(20 + 150 + 160 + 100 + 1000 * 10);
+  expect(max).toBeGreaterThan(10 * microUsd);
+});
+
+it("counts the most for an abandoned request whose answer never begins", async () => {
+  const impatient = new EgressProxy({
+    credentials: { model: anthropicKey(KEY) },
+    ...{ ledger, beginMs: 100 },
+    outside: { lookup: toOutside, port: (outside.address() as AddressInfo).port, ca: cert },
+  });
+  await abandon(impatient);
+  const { microUsd, max } = await cost();
+  expect(microUsd).toBe(max);
+});
+
+/** A proxy with a sign-in, and a program in place of the `ant` CLI that runs this code. */
+const signedIn = (code: string) => {
+  const credential: Credential = anthropicSignIn("artisan-test", [
+    process.execPath,
+    "--eval",
+    code,
+    "--",
+  ]);
+  return new EgressProxy({
+    credentials: { model: credential },
+    ledger,
+    outside: { lookup: toOutside, port: (outside.address() as AddressInfo).port, ca: cert },
+  });
+};
+
+it("asks the ant CLI for the token of each request, and keeps it out of stored text", async () => {
+  const open = sandbox(
+    network(),
+    signedIn(`
+      const { ANTHROPIC_PROFILE: profile, ANTHROPIC_API_KEY: key } = process.env;
+      const isRight = process.argv.slice(1).join(" ") === "auth print-credentials --access-token";
+      if (isRight && !key) console.log("token-for-" + profile + "-" + process.pid);`),
+  );
+  vi.stubEnv("ANTHROPIC_API_KEY", "not-to-be-used");
+  await send(open, messages);
+  await send(open, messages);
+  vi.unstubAllEnvs();
+  const tokens = asked.map(({ request }) => request.headers.authorization ?? "");
+  expect(new Set(tokens).size).toBe(2);
+  for (const [i, token] of tokens.entries()) {
+    expect(token).toMatch(/^Bearer token-for-artisan-test-\d+$/);
+    expect(asked[i]?.request.headers).not.toHaveProperty("x-api-key");
+    expect(removeSecrets(token)).toBe("Bearer [removed]");
+  }
+});
+
+it.each([
+  ["fails", 'console.log("half-a-token-1234"); process.exit(1)'],
+  ["prints something else", 'console.log(JSON.stringify({ token: "half a-token-1234" }))'],
+])("sends nothing and tells no token when the ant CLI %s", async (_, code) => {
+  const logged = vi.spyOn(console, "error").mockReturnValue();
+  const refused = await send(sandbox(network(), signedIn(code)), messages);
+  expect(refused.status).toBe(503);
+  expect(asked).toEqual([]);
+  expect(ledger.requests.size).toBe(0);
+  expect(logged).toHaveBeenCalledOnce();
+  expect(String(logged.mock.calls[0]?.[1]) + refused.body).not.toContain("a-token");
 });
 
 it("does not send a request that it could not save first", async () => {

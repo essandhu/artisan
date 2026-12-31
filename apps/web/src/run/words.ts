@@ -69,8 +69,9 @@ export const needsOf = (work: "agent" | "check" | "nothing"): PerLimit => ({
 export const shortfallOf = (
   { spentMicroUsd, workedMs, sandboxes, limits }: Usage,
   needs: PerLimit,
+  neededMicroUsd: number = LEAST_ATTEMPT.microUsd,
 ): PerLimit => ({
-  money: needs.money && limits.microUsd - spentMicroUsd < LEAST_ATTEMPT.microUsd,
+  money: needs.money && limits.microUsd - spentMicroUsd < neededMicroUsd,
   time: needs.time && limits.minutes * MINUTE_MS - workedMs < LEAST_ATTEMPT.ms,
   sandboxes: needs.sandboxes && sandboxes >= limits.sandboxes,
 });
@@ -223,6 +224,8 @@ export interface PauseAsk {
   /** Limits that would let the run go on. Null when the ones it has are enough. */
   limits: Limits | null;
   shortfall: PerLimit;
+  /** What the budget must have left. */
+  neededMicroUsd: number;
   action: string;
 }
 
@@ -234,12 +237,15 @@ export function pauseAskOf(view: RunView): PauseAsk | null {
   if (!view.pause) return null;
   const { reason } = view.pause;
   const { limits, spentMicroUsd, workedMs, sandboxes } = view.usage;
-  const shortfall = pauseShortfall(view);
+  const needed = Math.max(LEAST_ATTEMPT.microUsd, view.pause.neededMicroUsd ?? 0);
+  // With less, a new agent could start, but would soon be stopped again.
+  const shortfall = shortfallOf(view.usage, needsOf(workAhead(view)), needed);
   const { money, time, sandboxes: sandbox } = shortfall;
   const isShort = money || time || sandbox;
 
   const title = (() => {
     if (reason === "question") return "Answer below, then continue";
+    if (reason === "month_limit" && money) return "Raise both limits to continue";
     if (reason === "month_limit") return "Raise the monthly limit to continue";
     if (money) return "Keep going with a bigger budget?";
     if (time) return "Keep going for longer?";
@@ -257,9 +263,7 @@ export function pauseAskOf(view: RunView): PauseAsk | null {
     explanation: isNew ? `${view.pause.explanation} ${needsSandbox}` : view.pause.explanation,
     limits: isShort
       ? {
-          microUsd: money
-            ? raise(limits.microUsd, spentMicroUsd + LEAST_ATTEMPT.microUsd)
-            : limits.microUsd,
+          microUsd: money ? raise(limits.microUsd, spentMicroUsd + needed) : limits.microUsd,
           minutes: time
             ? raise(limits.minutes, (workedMs + LEAST_ATTEMPT.ms) / MINUTE_MS)
             : limits.minutes,
@@ -268,6 +272,7 @@ export function pauseAskOf(view: RunView): PauseAsk | null {
         }
       : null,
     shortfall,
+    neededMicroUsd: needed,
     action: sandbox && !money && !time ? "Allow it and continue" : "Continue",
   };
 }
@@ -280,6 +285,7 @@ export function problemWith(
   { microUsd, minutes, sandboxes }: { [K in keyof Limits]: Limits[K] | null },
   usage: Usage,
   needs: PerLimit | "changed",
+  neededMicroUsd: number = LEAST_ATTEMPT.microUsd,
 ): string | null {
   if (microUsd === null) return "Enter the budget as an amount, such as $2.";
   if (minutes === null) return "Enter the minutes as a whole number.";
@@ -293,9 +299,10 @@ export function problemWith(
           sandboxes: sandboxes !== usage.limits.sandboxes,
         }
       : needs,
+    neededMicroUsd,
   );
   if (short.money) {
-    const least = Math.ceil((usage.spentMicroUsd + LEAST_ATTEMPT.microUsd) / 10_000) * 10_000;
+    const least = Math.ceil((usage.spentMicroUsd + neededMicroUsd) / 10_000) * 10_000;
     return `Enter a budget of at least ${formatMoney(least)}.`;
   }
   if (short.time) {
