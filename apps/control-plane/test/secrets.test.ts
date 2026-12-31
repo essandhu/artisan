@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { startApi, startControlPlane, type Api, type ControlPlane } from "@artisan/control-plane";
-import { readArtifact } from "@artisan/db";
+import { readArtifact, readRunFeed } from "@artisan/db";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { everySecret, MARK, secrets } from "../../../packages/core/test/secrets.ts";
@@ -130,7 +130,10 @@ it("stores no known secret in any table, whoever wrote it", async () => {
   // This only proves something if the text was there to be cleaned.
   const all = [...tables].filter(([, text]) => text.includes("[removed]")).map(([name]) => name);
   expect(all).toEqual(
-    expect.arrayContaining(["public.event", "public.brief", "public.attempt", "public.artifact"]),
+    expect.arrayContaining([
+      ...["public.event", "public.brief", "public.attempt", "public.artifact"],
+      "public.agent_text",
+    ]),
   );
   expect(all.some((name) => name.includes("dbos"))).toBe(true);
   // What the agents are told comes from what was stored.
@@ -213,4 +216,37 @@ it("keeps no part of a secret that a long check printed where its output is cut"
   await runs.whyPaused("long-output");
   const log = Buffer.from((await readArtifact(database.pool, "long-output", "check-1-log")) ?? []);
   expect(log.toString()).toBe(" ".padEnd(rest, "."));
+});
+
+it("stores no part of a secret that an agent wrote in pieces", async () => {
+  // Any part of a secret in the examples.
+  const PART = /LEAK|EAK7|aB3|3dE|dE5/;
+  const pieces = everySecret.match(/[^]{1,9}/g) ?? [];
+  world.script("in-pieces", {
+    attempts: [
+      agent(
+        ...pieces.flatMap((text, i) => [
+          { type: "text" as const, text },
+          // What does not end a text must not split a secret either.
+          ...(i % 5 === 0 ? [usage(i)] : []),
+        ]),
+        { type: "text", text: "\nNow the checks." },
+        { type: "action_started", actionId: "a", kind: "command", summary: "Check" },
+        // An agent that is stopped can be cut off in the middle of one.
+        { type: "text", text: `The token is ${token.slice(0, 20)}` },
+        { type: "finished", outcome: "interrupted" },
+      ),
+    ],
+  });
+  await runs.begin("in-pieces");
+  await runs.whyPaused("in-pieces");
+
+  const feed = await readRunFeed(database.pool, "in-pieces", { seq: 0, part: 0 });
+  const texts = feed.flatMap((item) => ("text" in item ? [item.text.text] : []));
+  expect(texts.join("")).not.toMatch(PART);
+  expect(texts.join("").match(/\[removed\]/g)?.length).toBeGreaterThan(50);
+  expect(texts.at(-2)).toMatch(/\nNow the checks\.$/);
+  expect(texts.at(-1)).toBe("The token is ");
+  for (const [name, text] of await everything())
+    expect([name, PART.test(text)]).toEqual([name, false]);
 });

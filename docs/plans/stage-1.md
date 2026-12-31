@@ -72,7 +72,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 4
   - Done when: a recorded run can be followed and stopped in the browser, by mouse or keyboard, and the user has approved the look.
 
-- [ ] **7b. Store and stream what the agent writes.** Save the agent's own words apart from the event log, in short chunks, and stream them to the browser with the events, so that a live run can show them as a recording does.
+- [x] **7b. Store and stream what the agent writes.** Save the agent's own words apart from the event log, in short chunks, and stream them to the browser with the events, so that a live run can show them as a recording does.
   - Needs: 6
   - Remove secrets from the text before it is stored, with the shared function in `packages/core`. Remove them before the text is cut into chunks, because a secret split between two chunks would not be recognised.
   - Done when: a client that reconnects gets each chunk exactly once, in order with the events, and a test against real Postgres finds no known secret pattern in the stored text, even when the agent wrote the secret in pieces.
@@ -82,6 +82,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Stream events from `eventsUrl` and send commands to `url`, so that open pages cannot hold up a stop. Decide how more than six runs are followed at once ([decision 12](../decisions/0012-api-and-secret-removal.md)).
   - Connecting it also needs a small program that starts the control plane and `startApi` with the fake agent and sandbox, and offers a brief to approve. Only tests start them today ([decision 12](../decisions/0012-api-and-secret-removal.md)).
   - Done when: a fake run on the control plane can be followed and stopped in the browser, with the agent's words, and the page catches up after a dropped connection.
+  - The stream sends the agent's words with the event name `text`. Order them by `afterSeq` and `part`, not by time, because two things can happen in one millisecond ([decision 15](../decisions/0015-agent-text.md)).
 
 ### Real sandboxes and a real agent
 
@@ -93,7 +94,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 - [ ] **9. Egress proxy. Plan first.** Give sandboxes no direct network access. A proxy outside them allows only listed hosts and adds the model key to matching requests. It also measures each attempt's model use, because a cost reported from inside the sandbox can be false.
   - Needs: 8
   - Until then the Docker sandbox has no network at all, and refuses a spec that lists hosts or credentials ([decision 14](../decisions/0014-docker-sandbox.md)).
-  - Also remove the exact keys that the harness holds from everything that is stored, whatever they look like. Patterns alone cannot find a key with no known shape ([decision 12](../decisions/0012-api-and-secret-removal.md)). Do this before task 11, when a real agent first runs.
+  - Also remove the exact keys that the harness holds from everything that is stored, whatever they look like. Patterns alone cannot find a key with no known shape ([decision 12](../decisions/0012-api-and-secret-removal.md)). `SecretStream` must do it too, for a key that an agent writes in pieces. Do this before task 11, when a real agent first runs.
   - Done when: a test finds no key in the sandbox's environment, files or processes, an unlisted host is refused, a direct IP address is refused, and an attempt's model use is counted even when the sandbox reports none.
   - Give agents and checks separate network settings. A check runs code that an agent wrote and has no attempt to count spend against, so its sandbox gets no model key.
 
@@ -105,8 +106,8 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 9, 10
   - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, an attempt that reaches its limit stops even if it reports no spend, and a transcript from another run is refused.
   - Also record `file.changed`, which nothing does yet.
+  - End each of the agent's messages with a new line, and report an action only after all of the text before it ([decision 15](../decisions/0015-agent-text.md)).
   - Fix these in the control plane before a real agent runs, each with a failing test first. The last review of task 5 found them, and fake agents do not trigger them:
-    - One dropped connection while reading what an agent left records too little spending ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661564)).
     - An agent that is out of reach for about 30 seconds has its spending ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661454)).
     - An agent that finishes while out of reach has its result or question ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670823)).
     - Slow setup uses up the agent's own time, so a run can keep pausing without getting anywhere ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670744)).

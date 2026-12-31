@@ -970,7 +970,7 @@
           "event": {
             "seq": 1,
             "type": "text",
-            "text": "I'll look at how the orders page builds its table."
+            "text": "I'll look at how the orders page builds its table.\n"
           }
         },
         {
@@ -1030,7 +1030,7 @@
           "event": {
             "seq": 7,
             "type": "text",
-            "text": "The table has four columns and a date filter. The brief will ask for the filtered rows, in the same column order."
+            "text": "The table has four columns and a date filter. The brief will ask for the filtered rows, in the same column order.\n"
           }
         },
         {
@@ -1070,7 +1070,7 @@
           "event": {
             "seq": 1,
             "type": "text",
-            "text": "I'll write a test for the CSV text first, then the function and the button."
+            "text": "I'll write a test for the CSV text first, then the function and the button.\n"
           }
         },
         {
@@ -1182,7 +1182,7 @@
           "event": {
             "seq": 12,
             "type": "text",
-            "text": "The new test fails because toCsv does not exist yet, as expected."
+            "text": "The new test fails because toCsv does not exist yet, as expected.\n"
           }
         },
         {
@@ -1198,7 +1198,7 @@
           "event": {
             "seq": 14,
             "type": "text",
-            "text": "I'll add a test for values with commas and quotes, and handle both."
+            "text": "I'll add a test for values with commas and quotes, and handle both.\n"
           }
         },
         {
@@ -1329,7 +1329,7 @@
           "event": {
             "seq": 27,
             "type": "text",
-            "text": "The orders page can now download the filtered rows as a CSV file. Values with commas or quotes are quoted."
+            "text": "The orders page can now download the filtered rows as a CSV file. Values with commas or quotes are quoted.\n"
           }
         },
         {

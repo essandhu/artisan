@@ -55,8 +55,12 @@ const NOT_A_GROUP = String.raw`(?!\d{1,6}(?:\W|$))`;
 /** As in `host:3000,` and `ssh://git:22@host`. A tag such as `image:22@sha256:…` is no secret either. */
 const NOT_A_PORT = String.raw`(?!\d{1,5}[,;)@])`;
 const COOKIE_CHAR = `(?!;)${VALUE_CHAR}`;
-/** One cookie, up to the next, so that a sentence after the last one stays. */
-const COOKIE = String.raw`[\w.-]{1,60}=(?:${COOKIE_CHAR})*(?:;[${SPACE}]{0,3}(?=[\w.-]{1,60}=))?`;
+const COOKIE = String.raw`[\w.-]{1,60}=`;
+/**
+ * A cookie with others after it. The sentence after the last one stays. Each has to end in `;`,
+ * because a value can hold `=` too, and there must be only one way to divide a text into cookies.
+ */
+const COOKIE_BEFORE = String.raw`${COOKIE}(?:${COOKIE_CHAR})*;[${SPACE}]{0,3}(?=${COOKIE})`;
 /** A user and password in base64, as registries keep them. Not every one has a digit. */
 const BASE64 = String.raw`(?=[a-z+/]{0,200}[A-Z\d=])(?:[A-Za-z0-9+/]{4}){2,}(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?`;
 
@@ -113,8 +117,10 @@ const PREFIXED = [
 ];
 
 const PATTERNS = [
-  // Private keys. One that was cut off has no end, so whatever looks like key data goes too.
-  String.raw`-----BEGIN ${KEY_WORDS}(?:(?:[^-]|-(?!----(?:BEGIN|END) ))*-----END ${KEY_WORDS}|(?:(?:\s|\\[nr])*[A-Za-z0-9+/=]{16,})*)`,
+  // Private keys. One that was cut off has no end, so whatever looks like key data goes too, with
+  // the lines such as `Version: …` before it. Each of those starts after a line break and cannot
+  // contain one, so that there is only one way to divide a text into them.
+  String.raw`-----BEGIN ${KEY_WORDS}(?:(?:[^-]|-(?!----(?:BEGIN|END) ))*-----END ${KEY_WORDS}|(?:(?:(?:[\r\n]|\\[nr]){1,4}[A-Za-z-]{1,30}: [^\r\n\\]{0,200}){1,5}(?=(?:\s|\\[nr])*[A-Za-z0-9+/=]{16}))?(?:(?:\s|\\[nr])*[A-Za-z0-9+/=]{16,})*)`,
   // GitHub.
   String.raw`${WORD}ghs_${WITH_DIGIT}[\w.-]{36,}`,
   String.raw`gh[oprsu]_[A-Za-z0-9]{36,}`,
@@ -166,7 +172,7 @@ const PATTERNS = [
   `(?<=curl(?=[${SPACE}])[^\\n]{0,500}[${SPACE}](?:-u|--user)[${SPACE}=]{1,3}${QUOTE}?[^${SPACE}"':/]{1,100}:)${NOT_A_PLACEHOLDER}${VALUE_CHAR}{4,}`,
   String.raw`(?<=machine[${SPACE}\n]{1,9}(?:localhost|[\w-]{1,60}\.[\w.-]{1,100})[${SPACE}\n]{1,9}login[${SPACE}\n]{1,9}${VALUE_CHAR}{1,100}[${SPACE}\n]{1,9}password[${SPACE}\n]{1,9})${NOT_A_PLACEHOLDER}${VALUE_CHAR}{4,}`,
   `(?<=login[${SPACE}]{1,3}${VALUE_CHAR}{1,100}[${SPACE}]{1,3}password[${SPACE}]{1,3})${NOT_CODE}${LOOKS_SECRET}${VALUE_CHAR}{4,}`,
-  String.raw`(?<=${anyCase("cookie")}${IS}${QUOTE}?)(?=(?:${COOKIE}){0,50}[\w.-]{1,60}=(?:${COOKIE_CHAR}){8})(?:${COOKIE}){1,200}`,
+  String.raw`(?<=${anyCase("cookie")}${IS}${QUOTE}?)(?=(?:${COOKIE_BEFORE}){0,50}${COOKIE}(?:${COOKIE_CHAR}){8})(?:${COOKIE_BEFORE}){0,199}${COOKIE}(?:${COOKIE_CHAR})*`,
 ];
 const SECRET = new RegExp(PATTERNS.join("|"), "g");
 
@@ -181,21 +187,126 @@ const REMOVED = "[removed]";
  *
  * It cannot recognise a secret with no known shape, such as a password in a sentence. Decision 12
  * lists what it misses, and what it removes by mistake. Text must be
- * whole when it gets here, because half of a secret no longer looks like one.
+ * whole when it gets here, because half of a secret no longer looks like one. For text that arrives
+ * in pieces there is `SecretStream`.
  *
  * `keepLast` keeps only that many characters from the end, without leaving part of a secret there.
  */
 export function removeSecrets(text: string, keepLast = Infinity): string {
-  let from = Math.max(0, text.length - keepLast);
-  let kept = "";
+  return cleanPart(text, Math.max(0, text.length - keepLast), text.length).cleaned;
+}
+
+/**
+ * Cleans the part of a text from `from` up to `to`, by what is in all of it. If a secret crosses
+ * `to`, it goes as a whole: the part then ends where the secret does, and `crossing` is its start.
+ */
+function cleanPart(
+  text: string,
+  from: number,
+  to: number,
+): { cleaned: string; end: number; crossing?: number } {
+  let cleaned = "";
+  let end = from;
   for (const { 0: secret, index } of text.matchAll(SECRET)) {
-    const end = index + secret.length;
-    if (end <= from) continue;
+    if (index >= to) break;
+    const secretEnd = index + secret.length;
+    if (secretEnd <= end) continue;
     // What was cut in half goes completely.
-    if (index >= from) kept += text.slice(from, index) + inPlaceOf(secret);
-    from = end;
+    if (index >= end) cleaned += text.slice(end, index) + inPlaceOf(secret);
+    end = secretEnd;
+    if (end > to) return { cleaned, end, crossing: index };
   }
-  return kept + text.slice(from);
+  return { cleaned: cleaned + text.slice(end, to), end: Math.max(end, to) };
+}
+
+/** How much of the newest text goes on waiting when a line or key gets too long. */
+const MAX_HELD = 16_000;
+/** How far before a secret its name can start. No pattern above looks back further than this. */
+const MAX_BEFORE = 1500;
+/** A secret that is still going on after this is no real one. */
+const MAX_SECRET = 100_000;
+/** A private key that has begun and not ended. It is the only kind of secret with many lines. */
+const OPEN_KEY = new RegExp(`-----BEGIN ${KEY_WORDS}(?![^]*-----(?:BEGIN|END) ${KEY_WORDS})`);
+
+/**
+ * Where a run of cookies that goes on after this place may have begun: `;` and up to three spaces
+ * join one to the next, also over the end of a line.
+ */
+function startOfCookies(text: string, to: number): number {
+  let at = to;
+  for (;;) {
+    const joint = /;\s{1,3}$/.exec(text.slice(Math.max(0, at - 4), at));
+    if (joint) at -= joint[0].length;
+    else if (at === to) return to;
+    const begunAt = at;
+    while (at > 0 && /\S/.test(text.charAt(at - 1))) at--;
+    if (at === begunAt) return at;
+  }
+}
+
+/**
+ * Removes secrets from a text that arrives in pieces, which may split a secret anywhere. What it
+ * returns, put together, has the same secrets removed as if `removeSecrets` had the whole text.
+ *
+ * It returns whole lines, and holds a private key until its end. Cookies can go on after the end of
+ * a line too, but each is recognised by what came before it. It returns part of a line or key that gets very long, but never the newest
+ * 16,000 characters.
+ */
+export class SecretStream {
+  /** What was returned last, which can give away what follows it, and then what is held. */
+  #text = "";
+  #returned = 0;
+
+  /** Returns what became safe to store with this piece, which is often nothing. */
+  add(piece: string): string {
+    this.#text += piece;
+    const held = this.#text.length - this.#returned;
+    // Looking through it for each small piece of a long line would be slow.
+    if (!piece.includes("\n") && held <= 2 * MAX_HELD) return "";
+
+    let to = this.#text.lastIndexOf("\n") + 1;
+    const key = OPEN_KEY.exec(this.#text)?.index ?? -1;
+    if (key >= 0) to = Math.min(to, key);
+    if (held > 2 * MAX_HELD) to = Math.max(to, this.#text.length - MAX_HELD);
+    // Not between the two halves of one character.
+    if (/^[\uDC00-\uDFFF]/.test(this.#text.slice(to, to + 1))) to -= 1;
+    return this.#take(to);
+  }
+
+  /**
+   * Returns the rest, and starts again with a new text. If the text was cut off, the word it ends in
+   * is left out, because it could be the first half of a secret. So is all of a key without an end.
+   */
+  end({ isCutOff = false } = {}): string {
+    let to = this.#text.length;
+    const key = isCutOff ? (OPEN_KEY.exec(this.#text)?.index ?? -1) : -1;
+    if (key >= 0) {
+      to = key;
+    } else if (isCutOff) {
+      while (to > this.#returned && /\S/.test(this.#text.charAt(to - 1))) to--;
+    }
+    // A quoted value can have spaces, and the start of one can be too short to recognise. With more
+    // text after it, which is not returned, it is found if it could have gone on.
+    if (isCutOff) this.#text += "0".repeat(8);
+    const isKeyNew = key >= this.#returned;
+    const rest = this.#take(to) + (isKeyNew ? REMOVED : "");
+    this.#text = "";
+    this.#returned = 0;
+    return rest;
+  }
+
+  #take(to: number): string {
+    if (to <= this.#returned) return "";
+    const { cleaned, end, crossing = end } = cleanPart(this.#text, this.#returned, to);
+    // The rest of a secret can only be recognised by its start, and a cookie by those before it.
+    const before = Math.max(0, end - MAX_HELD, startOfCookies(this.#text, end) - MAX_BEFORE);
+    // Lines of code can look like a run of cookies, and keeping those would be slow.
+    const cookies = /cookie/i.test(this.#text.slice(before, end)) ? before : end;
+    const forget = Math.max(0, end - MAX_SECRET, Math.min(end - MAX_BEFORE, crossing, cookies));
+    this.#text = this.#text.slice(forget);
+    this.#returned = end - forget;
+    return cleaned;
+  }
 }
 
 /** `API_TOKEN` can be the name of the text after it, but a sentence or a path that ends so is not. */

@@ -313,6 +313,20 @@ export async function readActionStart(
   return rows[0]?.at;
 }
 
+/** How many chunks of what an agent wrote are stored. */
+export async function countAgentText(
+  database: Queryable,
+  runId: string,
+  attemptId: string,
+): Promise<number> {
+  const { rows } = await database.query<{ count: number }>(
+    `select coalesce(max(number), 0) as count from agent_text
+     where run_id = $1 and attempt_id = $2`,
+    [runId, attemptId],
+  );
+  return rows[0]?.count ?? 0;
+}
+
 /** Work that has started and not ended, according to the log. */
 export interface UnfinishedWork {
   attempts: {

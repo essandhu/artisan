@@ -12,6 +12,8 @@ import {
   inTransaction,
   readArtifact,
   readRunEvents,
+  readRunFeed,
+  recordAgentText,
   recordRunEvent,
   saveArtifact,
   saveBrief,
@@ -517,5 +519,72 @@ describe("secrets", () => {
     const bytes = Uint8Array.from({ length: 256 }, (_, i) => i);
     await save("bytes", bytes);
     expect(new Uint8Array((await readArtifact(pool, "artifacts", "bytes")) ?? [])).toEqual(bytes);
+  });
+});
+
+describe("what an agent writes", () => {
+  const write = (runId: string, number: number, text: string) =>
+    inTransaction(pool, (tx) =>
+      recordAgentText(tx, runId, {
+        attemptId: examples["attempt.started"].attemptId,
+        number,
+        text,
+      }),
+    );
+  const startAttempt = async (runId: string) => {
+    await startRunning(runId);
+    await record(example(runId, "attempt.started"));
+  };
+  const feed = async (runId: string, seq = 0, part = 0) =>
+    (await readRunFeed(pool, runId, { seq, part })).map((item) =>
+      "event" in item ? item.event.seq : `${String(item.text.afterSeq)}-${String(item.text.part)}`,
+    );
+
+  it("keeps its place among the events, and can be read on from any point", async () => {
+    await startAttempt("words");
+    await write("words", 1, "One");
+    await write("words", 2, "Two");
+    await record(example("words", "agent.action_started"));
+    await write("words", 3, "Three");
+
+    const all = [1, 2, 3, 4, 5, "5-1", "5-2", 6, "6-1"];
+    expect(await feed("words")).toEqual(all);
+    expect(await feed("words", 5)).toEqual(all.slice(5));
+    expect(await feed("words", 5, 1)).toEqual(all.slice(6));
+    expect(await feed("words", 6, 1)).toEqual([]);
+    // It is not in the log, so nothing that is worked out from the log can depend on it.
+    expect(await seqs("words")).toEqual(upTo(6));
+  });
+
+  it("is stored once, however often it is sent", async () => {
+    await startAttempt("words-again");
+    await write("words-again", 1, "One");
+    await write("words-again", 1, "One");
+    await write("words-again", 2, "Two");
+    expect(await feed("words-again", 5)).toEqual(["5-1", "5-2"]);
+  });
+
+  it("takes turns with the events, so that nothing turns up behind a reader", async () => {
+    await startAttempt("words-turns");
+    let numbers = 0;
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        i % 2 === 0
+          ? write("words-turns", ++numbers, "Words")
+          : record(example("words-turns", "spend.recorded")),
+      ),
+    );
+    const seen = await feed("words-turns", 5);
+    expect(new Set(seen).size).toBe(20);
+    expect(await seqs("words-turns")).toEqual(upTo(15));
+  });
+
+  it("has no known secret in it, and cannot be changed", async () => {
+    await startAttempt("words-secret");
+    const [, token = ""] = secrets["a GitHub token"] ?? [];
+    await write("words-secret", 1, `Use ${token}`);
+    const [item] = await readRunFeed(pool, "words-secret", { seq: 5, part: 0 });
+    expect(item).toMatchObject({ text: { text: "Use [removed]" } });
+    await expect(pool.query("update agent_text set text = 'x'")).rejects.toThrow("append-only");
   });
 });
