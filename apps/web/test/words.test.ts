@@ -93,6 +93,35 @@ describe("a paused run", () => {
     expect(problemWith(limits, usage, needsOf("agent"))).toBe("Enter a budget of at least $1.04.");
   });
 
+  it("asks for enough to pay for the request that was refused", () => {
+    const view = at(overBudget, "12:01:45");
+    const { pause } = view;
+    if (!pause) throw new Error("The run is not paused");
+    const usage = {
+      ...{ ...view.usage, spentMicroUsd: 650_000 },
+      limits: { ...view.usage.limits, microUsd: 1_000_000 },
+    };
+    const refused = { ...view, usage, pause: { ...pause, neededMicroUsd: 360_000 } };
+    expect(pauseAskOf(refused)).toMatchObject({
+      title: "Keep going with a bigger budget?",
+      limits: { microUsd: 2_000_000 },
+      shortfall: { money: true },
+    });
+    const tooLow = { ...usage.limits, microUsd: 1_009_999 };
+    const needs = needsOf("agent");
+    expect(problemWith(tooLow, usage, needs)).toBeNull();
+    expect(problemWith(tooLow, usage, needs, pauseAskOf(refused)?.neededMicroUsd)).toBe(
+      "Enter a budget of at least $1.01.",
+    );
+    const month = { ...refused, pause: { ...refused.pause, reason: "month_limit" as const } };
+    expect(pauseAskOf(month)).toMatchObject({
+      title: "Raise both limits to continue",
+      limits: { microUsd: 2_000_000 },
+    });
+    const enough = { ...usage, limits: { ...usage.limits, microUsd: 1_100_000 } };
+    expect(pauseAskOf({ ...refused, usage: enough })).toMatchObject({ limits: null });
+  });
+
   it("can check only the limits that someone changed", () => {
     const { usage } = at(succeeds, "10:01:58");
     const more = { ...usage.limits, microUsd: 2_000_000 };

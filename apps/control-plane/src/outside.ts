@@ -20,8 +20,10 @@ import {
 } from "@artisan/core";
 import {
   countAgentText,
+  hasOpenRequests,
   readApprovedBrief,
   readArtifact,
+  readAttemptSpending,
   readHandoff,
   readMessage,
   readRun,
@@ -68,6 +70,11 @@ export interface Timing {
   callMs: number;
   /** How long one step may follow an agent or a check, so that a restart repeats little. */
   followMs: number;
+  /**
+   * How long an agent's last requests to its model may take to end once its sandbox is gone. The
+   * egress proxy waits up to a minute for the start of an answer, which says what was read.
+   */
+  settleMs: number;
 }
 
 export type SeenEvent =
@@ -91,6 +98,8 @@ export interface AgentBatch {
 export interface AlreadyKnown {
   requested: "pause" | "stop" | null;
   messages: string[];
+  /** Whether the agent was told to stop, so that reaching its limit is no news any more. */
+  isStopping: boolean;
 }
 
 export type CheckProgress =
@@ -135,6 +144,8 @@ const agentKey = (runId: string, attemptId: string) => `${runId}/${attemptId}`;
 export class Outside {
   readonly #options: OutsideOptions;
   readonly #database: Queryable;
+  /** Requests to a model from before this belong to a harness that is gone, and never end. */
+  readonly #begunAt = new Date();
   /** Open streams of agents' events, by attempt, so that each batch need not start a new one. */
   readonly #agents = new Map<string, AgentStream>();
   /** The most that was read of each agent before the connection to it failed. */
@@ -175,6 +186,19 @@ export class Outside {
 
   destroySandbox(sandbox: SandboxRef): Promise<void> {
     return this.#options.sandboxes.destroy(sandbox);
+  }
+
+  /**
+   * Waits until it is known what an attempt's requests to its model cost. Until then they count at
+   * the most they could cost. Its sandbox must be gone, so that no new ones begin.
+   */
+  async settleModelUse(runId: string, attemptId: string): Promise<void> {
+    const { pollMs, settleMs } = this.#options.timing;
+    const until = Date.now() + settleMs;
+    while (await hasOpenRequests(this.#database, runId, attemptId, this.#begunAt)) {
+      if (Date.now() >= until) return;
+      await delay(pollMs);
+    }
   }
 
   /** `workId` is the attempt or check that the code is for. */
@@ -372,7 +396,7 @@ export class Outside {
     const stream = this.#agentStream(key, agent, afterSeq);
     try {
       if (stream.failure) throw stream.failure.error;
-      const batch = await this.#gather(runId, stream, known, until);
+      const batch = await this.#gather(runId, attemptId, stream, known, until);
       if (batch.finished) {
         this.#closeAgent(key);
         this.#heard.delete(key);
@@ -384,7 +408,13 @@ export class Outside {
     }
   }
 
-  async #gather(runId: string, stream: AgentStream, known: AlreadyKnown, until: number) {
+  async #gather(
+    runId: string,
+    attemptId: string,
+    stream: AgentStream,
+    known: AlreadyKnown,
+    until: number,
+  ) {
     const { pollMs, followMs } = this.#options.timing;
     const begunAt = Date.now();
     const events: SeenEvent[] = [];
@@ -421,13 +451,17 @@ export class Outside {
         continue;
       }
       if (firstAt !== undefined || now >= until || now - begunAt >= followMs) return end();
-      if (await this.#hasNews(runId, known)) return end();
+      if (await this.#hasNews(runId, attemptId, known)) return end();
     }
   }
 
-  async #hasNews(runId: string, known: AlreadyKnown): Promise<boolean> {
+  async #hasNews(runId: string, attemptId: string, known: AlreadyKnown): Promise<boolean> {
     const { requested } = await readRun(this.#database, runId);
     if (requested !== known.requested) return true;
+    if (!known.isStopping) {
+      const { isAtLimit } = await readAttemptSpending(this.#database, runId, attemptId);
+      if (isAtLimit) return true;
+    }
     const messages = await readWaitingMessages(this.#database, runId);
     return messages.some((id) => !known.messages.includes(id));
   }

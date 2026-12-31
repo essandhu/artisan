@@ -7,6 +7,8 @@ import { text } from "node:stream/consumers";
 
 import { afterAll, beforeAll, expect, it } from "vitest";
 
+import { anthropicKey } from "@artisan/sandbox";
+
 import { tryRequests } from "../dev/try-requests.ts";
 import { makeCertificate } from "./certificate.ts";
 
@@ -33,7 +35,11 @@ const lookup: LookupFunction = (_host, { all }, callback) => {
 async function run() {
   const lines: string[] = [];
   const { port } = api.address() as AddressInfo;
-  const failures = await tryRequests(KEY, (line) => lines.push(line), { lookup, port, ca: cert });
+  const failures = await tryRequests(anthropicKey(KEY), (line) => lines.push(line), {
+    lookup,
+    port,
+    ca: cert,
+  });
   return { failures, lines, results: lines.filter((line) => /^(ok|FAILED):/.test(line)) };
 }
 
@@ -64,9 +70,9 @@ it("compares every request with what the API counted", async () => {
   answer = works;
   const { failures, results, lines } = await run();
   expect(results.filter((line) => !line.startsWith("ok"))).toEqual([]);
-  expect(results).toHaveLength(9);
+  expect(results).toHaveLength(10);
   expect(failures).toBe(0);
-  expect(lines.at(-1)).toMatch(/^0 of 9 failed/);
+  expect(lines.at(-1)).toMatch(/^0 of 10 failed/);
 });
 
 it("says why a request failed and goes on with the next, without ever printing the key", async () => {
@@ -83,7 +89,7 @@ it("says why a request failed and goes on with the next, without ever printing t
   };
   const { failures, results, lines } = await run();
   expect(failures).toBe(2);
-  expect(results).toHaveLength(9);
+  expect(results).toHaveLength(10);
   expect(results[0]).toContain("status 401: invalid key");
   expect(results[1]).toMatch(/^FAILED: an answer in parts .*502/);
   expect(lines.join("\n")).not.toContain(KEY);

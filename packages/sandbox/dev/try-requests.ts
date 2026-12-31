@@ -5,7 +5,7 @@ import { duplexPair } from "node:stream";
 import { removeSecrets } from "@artisan/core";
 
 import { asBytes, type EgressProxyOptions } from "../src/egress-proxy.ts";
-import { anthropicKey, EgressProxy } from "../src/index.ts";
+import { EgressProxy, type Credential } from "../src/index.ts";
 import { MemoryLedger } from "../test/ledger.ts";
 
 /**
@@ -14,7 +14,7 @@ import { MemoryLedger } from "../test/ledger.ts";
  * spends real tokens, less than a cent in all, unless `outside` leads to a pretend API.
  */
 export async function tryRequests(
-  key: string,
+  credential: Credential,
   write: (line: string) => void,
   outside: EgressProxyOptions["outside"] = {},
 ): Promise<number> {
@@ -23,7 +23,7 @@ export async function tryRequests(
     write(removeSecrets(line));
   };
   const ledger = new MemoryLedger();
-  const proxy = new EgressProxy({ credentials: { model: anthropicKey(key) }, ledger, outside });
+  const proxy = new EgressProxy({ credentials: { model: credential }, ledger, outside });
   const [inside, wire] = duplexPair();
   proxy.serve(wire, {
     allowedHosts: [],
@@ -61,7 +61,15 @@ export async function tryRequests(
   };
 
   /** `counted` is false for what must cost nothing. */
-  const tries: { name: string; body: object; path?: string; status?: number; counted?: false }[] = [
+  const tries: {
+    name: string;
+    body: object;
+    path?: string;
+    status?: number;
+    counted?: false;
+    /** What the attempt has left, if that is too little for the size of the prompt. */
+    leftMicroUsd?: number;
+  }[] = [
     { name: "a whole answer", body: ask },
     { name: "an answer in parts", body: { ...ask, stream: true } },
     {
@@ -75,6 +83,7 @@ export async function tryRequests(
     { name: "text kept for 5 minutes", body: kept("5m") },
     { name: "the same text again", body: kept("5m") },
     { name: "text kept for an hour", body: kept("1h") },
+    { name: "text that is counted first", body: kept("5m"), leftMicroUsd: 3000 },
     {
       name: "counting tokens",
       path: "/v1/messages/count_tokens",
@@ -91,7 +100,9 @@ export async function tryRequests(
 
   let failures = 0;
   let total = 0;
-  for (const { name, body, path = "/v1/messages", status = 200, counted = true } of tries) {
+  for (const one of tries) {
+    const { name, body, path = "/v1/messages", status = 200, counted = true } = one;
+    ledger.leftMicroUsd = one.leftMicroUsd ?? Infinity;
     const before = ledger.requests.size;
     let answer: Answer;
     try {

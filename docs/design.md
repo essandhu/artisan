@@ -211,7 +211,7 @@ interface RunEvent {
 
 Stage 1 has 28 event types, defined with their schemas in `packages/core/src/events.ts`. An event with a missing, unknown or invalid field is rejected.
 
-Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, artifact, applied command, agent text and model request, in `packages/db/migrations`. The other records arrive with the features that need them.
+Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, artifact, applied command, agent text, model request and model refusal, in `packages/db/migrations`. The other records arrive with the features that need them.
 
 - **One way to write:** `recordRunEvent` in `packages/db` locks the run, applies the event, updates the tables and adds the event to the log. The caller's transaction commits all of it or none.
 - **Order:** the lock makes writers to one run take turns, so `seq` has no gaps or repeats and times follow the same order.
@@ -320,13 +320,13 @@ The times and limits above are starting values to tune during stage 2.
 
 Every run has limits on money, time and number of sandboxes. The defaults are $1, 60 minutes and 8 sandboxes per run, and $20 per calendar month (UTC) across all runs, including tests of the harness itself. Reaching the monthly limit blocks new runs until someone raises it. The orchestrator reserves an attempt's budget before starting it, so parallel tasks cannot overspend together. Drafting the brief is an attempt too, so its cost is reserved and counted the same way. It warns at 80% and starts nothing new once the remaining budget is reserved. Any attempt that reaches its own limit saves and stops.
 
-In stage 1 a run has one task, so an attempt reserves all that is left of the run's limit, or of the month's if that is less. What it does not spend is released when it ends. Minutes count agents and checks at work, not time spent waiting for a person. A cost is known only after it is spent, so an attempt can end slightly over its limit. Budgets count what the egress proxy measured, even if an agent reports nothing. A request that never ended counts as the most it could have cost.
+In stage 1 a run has one task, so an attempt reserves all that is left of the run's limit, or of the month's if that is less. What it does not spend is released when it ends. Minutes count agents and checks at work, not time spent waiting for a person. The egress proxy refuses a request whose highest possible cost does not fit in what the attempt has left, and the agent is then stopped. So an attempt never passes its limit, and ends with a little of it unused ([decision 22](decisions/0022-attempt-limits.md)). Budgets count what the proxy measured, even if an agent reports nothing. A request that never ended counts as the most it could have cost.
 
 ### Models and cost
 
 Tests of the harness's own mechanics use Claude Haiku 5.5, and real planning and coding start with Claude Sonnet 5.6. A 40-step task is estimated at about $0.05 on Haiku and $0.80 on Sonnet. That assumes 60,000 cached tokens read per step, plus 100,000 tokens written to the cache and 30,000 tokens of output in total.
 
-Stage 1 replaces these estimates with measurements. The $1 default suits development, so a run with several Sonnet tasks will need a higher limit, set when its plan is approved.
+Stage 1 replaces these estimates with measurements. The $1 default suits development, so a run with several Sonnet tasks will need a higher limit, set when its plan is approved. Even one Sonnet task can need $1.50, because its last request has to fit in full.
 
 ## Quality steps
 
@@ -486,7 +486,7 @@ The harness treats everything inside a sandbox as untrusted, including the repo'
 | --- | --- | --- |
 | Code in the sandbox steals a key | Real keys stay in the harness; the egress proxy adds them to matching requests. Sandboxes for checks get none | Code can still spend through the proxy, up to the attempt's limit |
 | Instructions hidden in an issue or file mislead the agent | Outside content is marked as data, people approve the brief, and the agent has little authority | An agent can still be misled into writing bad code, so review matters |
-| Repo content is sent elsewhere | Only listed hosts are reachable, by name and never by IP range | An allowed host, such as a package registry, could still receive data |
+| Repo content is sent elsewhere | Only listed hosts are reachable, by name and never by IP range. The agent has no web search, and a separate reader that cannot see the repo will look things up ([decision 21](decisions/0021-web-lookup.md)) | An allowed host, such as a package registry, could still receive data |
 | The agent weakens its own checks | Workflow comes from main; checks run in a clean sandbox against locked tests | Weak tests still pass weak code |
 | Bad code reaches main | Only the integrator can push, and only to its own branches; main is protected on GitHub | A person can approve a bad change |
 | Files from a sandbox attack the harness | They are only read as data and put in a commit, never written out as files or run. Paths and links that leave the repo, and too much at once, are refused ([decision 23](decisions/0023-code-transfer.md)) | A security bug in git itself, so keep git up to date |
@@ -494,7 +494,7 @@ The harness treats everything inside a sandbox as untrusted, including the repo'
 
 - **GitHub access:** a GitHub App installed only on chosen repos. Sandboxes get no access, because the harness brings them the code. Downloads use a token that can only read; the integrator gets write access.
 - **Sign-in:** GitHub login with an allowlist of accounts.
-- **Claude API:** short-lived tokens where possible, from a CLI sign-in on a person's own computer and from Workload Identity Federation once hosted ([decision 20](decisions/0020-claude-api-sign-in.md)). For now it is an API key.
+- **Claude API:** short-lived tokens where possible, from a CLI sign-in on a person's own computer and from Workload Identity Federation once hosted ([decision 20](decisions/0020-claude-api-sign-in.md)). The harness uses the CLI sign-in, or an API key if one is set.
 - **Test secrets:** a repo's tests may need values inside the sandbox. Only low-value test credentials belong there.
 - **Snapshots:** taken only after credentials are confirmed absent, so a restored sandbox cannot bring one back.
 

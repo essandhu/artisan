@@ -1,5 +1,7 @@
 # 19. Count model use in the egress proxy, and allow only requests whose cost is known
 
+**Partly replaced by [decision 22](0022-attempt-limits.md):** the proxy now refuses requests that do not fit in an attempt's limit, has the API count the tokens of some of them, and waits for the start of an abandoned answer. The first three limits below no longer apply.
+
 **Choice:**
 - The proxy reads each request to the model before it sends it, and writes it anew. So the API gets exactly what was checked.
 - Only listed options, tools that run in the sandbox, and content that is in the request itself are allowed. The options inside those, and inside messages, content and tools, are listed too. Nothing looks into a tool's schema or `cache_control`. Anything new in the API is refused until someone adds it to `packages/sandbox/src/model-requests.ts`.

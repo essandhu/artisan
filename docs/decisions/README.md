@@ -22,8 +22,10 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [16](0016-egress-proxy.md) | Run the egress proxy in the harness, and pass connections to it out of a sandbox without a network |
 | [17](0017-live-run-from-the-api.md) | Read a live run with `fetch`, and let hidden pages go |
 | [18](0018-app-preview.md) | Show the app through a gate of its own, and run it only while someone looks |
-| [19](0019-model-use.md) | Count model use in the egress proxy, and allow only requests whose cost is known |
+| [19](0019-model-use.md) | Count model use in the egress proxy, and allow only requests whose cost is known (partly replaced by 22) |
 | [20](0020-claude-api-sign-in.md) | Reach the Claude API with short-lived tokens where possible |
+| [21](0021-web-lookup.md) | Keep the web away from the agent, and let a separate reader look things up |
+| [22](0022-attempt-limits.md) | Refuse a request to the model unless the most it could cost fits in the attempt's limit |
 | [23](0023-code-transfer.md) | Keep a bare copy of each repo in the harness, and make commits from plain files |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.

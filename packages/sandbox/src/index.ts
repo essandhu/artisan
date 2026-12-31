@@ -1,9 +1,11 @@
 export { DockerSandboxProvider } from "./docker-provider.ts";
 export {
+  anthropicFrom,
   anthropicKey,
-  EgressProxy,
+  anthropicSignIn,
+  DEFAULT_PROFILE,
   type Credential,
-  type EgressProxyOptions,
-} from "./egress-proxy.ts";
+} from "./credentials.ts";
+export { EgressProxy, type EgressProxyOptions } from "./egress-proxy.ts";
 export { FakeSandboxProvider } from "./fake-provider.ts";
 export type { FakeProcess, FakeProgram } from "./fake-programs.ts";

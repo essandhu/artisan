@@ -1,6 +1,12 @@
 import { expect, it, vi } from "vitest";
 
-import { checkRequest, CostReader, RefusedRequest } from "../src/model-requests.ts";
+import {
+  checkRequest,
+  CostReader,
+  RefusedRequest,
+  toCount,
+  withCount,
+} from "../src/model-requests.ts";
 
 // Which requests to a model may be sent, and what they cost. How they are sent is tested in
 // egress-proxy.test.ts.
@@ -161,8 +167,8 @@ it("counts a tool again each time that a request refers to it", () => {
   const large = { name: "large", description: "a".repeat(10_000), input_schema: {} };
   const most = (...content: object[]) => check({ tools: [large], ...says(...content) }).maxMicroUsd;
   const none = most();
-  // Sonnet's price for keeping each byte for an hour, in a region that costs more.
-  const once = 10_000 * 4 * 1.1;
+  // Sonnet's price for keeping each byte, in a region that costs more.
+  const once = 10_000 * 2.5 * 1.1;
   const reference = { type: "tool_reference", tool_name: "large" };
   expect(most(reference, reference) - none).toBeGreaterThan(2 * once);
   const result = { type: "tool_result", tool_use_id: "t", content: [reference] };
@@ -201,19 +207,52 @@ it("knows the most a request can cost", () => {
   const most = (change: object) => check(change).maxMicroUsd;
   const text = "a".repeat(100_000);
   const small = most({});
-  // Each byte may be a token, at the price of keeping it for an hour, in a region that costs more.
-  expect(most(says({ type: "text", text })) - small).toBeGreaterThanOrEqual(100_000 * 4 * 1.1);
+  // Each byte may be a token, at the price of keeping it, in a region that costs more.
+  const short = most(says({ type: "text", text }));
+  expect(short - small).toBeGreaterThanOrEqual(100_000 * 2.5 * 1.1);
+  expect(short - small).toBeLessThan(100_000 * 2.6 * 1.1);
+  // Keeping it for an hour costs more, and so might a time that nobody knows yet.
+  for (const ttl of ["1h", "1d"]) {
+    const kept = most(says({ type: "text", text, cache_control: { ...ephemeral, ttl } }));
+    expect(kept - small).toBeGreaterThanOrEqual(100_000 * 4 * 1.1);
+  }
+  expect(
+    most(says({ type: "text", text, cache_control: { ...ephemeral, ttl: "5m" } })) - short,
+  ).toBeLessThan(1000);
   expect(most({ max_tokens: 2000 }) - small).toBe(1000 * 10 * 1.1);
   // An image costs the same however small its file is.
   const image = { type: "image", source: PIXEL };
-  expect(most(inResult(image, image)) - most(inResult(image))).toBeGreaterThan(4784 * 4 * 1.1);
+  expect(most(inResult(image, image)) - most(inResult(image))).toBeGreaterThan(4784 * 2.5 * 1.1);
   // A few bytes of a PDF can hold any amount of text.
   const source = { type: "base64", media_type: "application/pdf", data: "aGk=" };
-  expect(most(says({ type: "document", source }))).toBe((1_000_000 * 4 + 1000 * 10) * 1.1);
+  expect(most(says({ type: "document", source }))).toBe((1_000_000 * 2.5 + 1000 * 10) * 1.1);
   // Haiku costs five times as much after 100,000 tokens.
   const haiku = { model: "claude-haiku-5-5", max_tokens: 0 };
-  expect(most({ ...haiku, ...says({ type: "text", text }) })).toBeGreaterThan(100_000 * 1 * 1.1);
+  expect(most({ ...haiku, ...says({ type: "text", text }) })).toBeGreaterThan(
+    100_000 * 0.625 * 1.1,
+  );
   expect(check({}, { isCount: true }).maxMicroUsd).toBe(0);
+});
+
+it("goes by the API's count of a prompt, and a little more, when that is less", () => {
+  const long = check(says({ type: "text", text: "a".repeat(100_000) }));
+  expect(withCount(long, 20_000).maxMicroUsd).toBe(Math.ceil((21_000 * 2.5 + 1000 * 10) * 1.1));
+  expect(withCount(long, 900_000)).toEqual(long);
+});
+
+it("has the API count all that makes a prompt longer, and nothing else", () => {
+  const counted = JSON.parse(toCount(check(FROM_AGENT_SDK))) as object;
+  expect(Object.keys(counted).sort()).toEqual([
+    // The count is then of what is left after the API clears old content.
+    "context_management",
+    "messages",
+    "model",
+    "output_config",
+    "system",
+    "thinking",
+    "tools",
+  ]);
+  expect(counted).toMatchObject({ messages: FROM_AGENT_SDK.messages, tools: FROM_AGENT_SDK.tools });
 });
 
 const usage = {
@@ -221,7 +260,12 @@ const usage = {
   ...{ cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
 };
 function cost(change: object, model = "claude-sonnet-5-6") {
-  const reader = new CostReader({ model, maxMicroUsd: 9999, maxOutputTokens: 1000 });
+  const reader = new CostReader({
+    model,
+    maxMicroUsd: 9999,
+    maxOutputTokens: 1000,
+    isKeptLong: false,
+  });
   reader.add(Buffer.from(JSON.stringify({ usage: { ...usage, ...change } })));
   return reader.cost(true).microUsd;
 }
@@ -262,7 +306,10 @@ it("reads a streamed answer however it is cut into pieces", () => {
   for (const lineEnd of ["\n", "\r\n"]) {
     const bytes = Buffer.from(events.join("").replaceAll("\n", lineEnd));
     for (const size of [1, 7, bytes.length]) {
-      const limits = { model: "claude-sonnet-5-6", maxMicroUsd: 99_999, maxOutputTokens: 1000 };
+      const limits = {
+        ...{ model: "claude-sonnet-5-6", maxMicroUsd: 99_999 },
+        ...{ maxOutputTokens: 1000, isKeptLong: false },
+      };
       const reader = new CostReader(limits, "text/event-stream");
       for (let at = 0; at < bytes.length; at += size) reader.add(bytes.subarray(at, at + size));
       expect(reader.cost(false)).toEqual({
