@@ -9,7 +9,7 @@ import {
   finishCheck,
   readWorkToClose,
   recordFoundSandbox,
-  recordLeftSpend,
+  recordLeft,
   recordMessagesGiven,
   recordProgress,
   recordSandbox,
@@ -145,7 +145,7 @@ export class RunWorkflow {
   }
 
   /**
-   * Stops an agent that nothing is following, records what it spent and returns its transcript.
+   * Stops an agent that nothing is following, records what it left and returns its transcript.
    * Returns nothing if no agent was found.
    */
   async #endAgent(
@@ -161,12 +161,9 @@ export class RunWorkflow {
     const left = await this.#retry("end-agent", () => this.#outside.endAgent(agent), {
       limitMs: Infinity,
     });
-    const { usage, transcript } = left.ok ? left.value : {};
-    if (usage) {
-      await this.#transact("record-left-spend", (tx) =>
-        recordLeftSpend(tx, runId, attemptId, usage),
-      );
-    }
+    if (!left.ok) return {};
+    await this.#transact("record-left", (tx) => recordLeft(tx, runId, attemptId, left.value));
+    const { transcript } = left.value;
     return { ...(transcript && { transcript }) };
   }
 

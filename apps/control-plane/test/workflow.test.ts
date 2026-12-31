@@ -463,6 +463,39 @@ describe("messages", () => {
     expect(await runs.find("in-setup", "steer.delivered")).toHaveLength(1);
   });
 
+  it("are not given again to an agent that continues the transcript they are in", async () => {
+    const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
+    const asks = agent({ type: "finished", outcome: "needs_input", question: "Which?" });
+    const unheard = agent(usage(1000), [
+      3_600_000,
+      { type: "finished", outcome: "completed", transcript },
+    ]);
+    world.script("told-once", { attempts: [asks, unheard, works()], speed: "normal" });
+    await runs.begin("told-once");
+    await runs.whyPaused("told-once");
+    await runs.steer("told-once", "message-1");
+
+    // The second agent starts, but nobody hears that it did.
+    const start = world.start.bind(world);
+    world.start = async (work, sandbox) => {
+      const ref = await start(work, sandbox);
+      if (work.idempotencyKey === "told-once/attempt-2") throw new Error("Timed out");
+      return ref;
+    };
+    try {
+      await runs.resume("told-once");
+      await runs.untilEvent("told-once", "run.paused", 2);
+      await runs.resume("told-once");
+      await runs.untilPassed("told-once");
+    } finally {
+      world.start = start;
+    }
+    const [, second, third] = world.workOf("told-once");
+    expect(second?.instructions).toContain("Text of message-1");
+    expect(third?.resumeFrom).toEqual(transcript);
+    expect(third?.instructions).not.toContain("Text of message-1");
+  });
+
   it("reach the agent that is working even if sending one fails at first", async () => {
     world.script("resent", {
       attempts: [agent(usage(1000), [1000, finished()])],

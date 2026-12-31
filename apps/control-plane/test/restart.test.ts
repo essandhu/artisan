@@ -398,3 +398,33 @@ it.each([
   },
   60_000,
 );
+
+it("does not repeat a message that an agent confirmed while no server was there", async () => {
+  const world = new World();
+  world.script("confirmed", {
+    attempts: [agent(usage(1000), [3_600_000, finished()])],
+    speed: "normal",
+  });
+  await draft("confirmed");
+  const dying = start(world, {
+    approve: "confirmed",
+    beforeReply: (call) => {
+      if (call === "steer") dying.kill("SIGKILL");
+    },
+  });
+  await runs.untilEvent("confirmed", "spend.recorded");
+  await inTransaction(database.pool, (tx) =>
+    recordRunEvent(tx, {
+      type: "steer.sent",
+      version: 1,
+      runId: "confirmed",
+      actor: { kind: "user", id: "erick" },
+      payload: { messageId: "message-1", text: "Use tabs" },
+    }),
+  );
+  await once(dying, "exit");
+
+  start(world, { version: "v2" });
+  await runs.whyPaused("confirmed");
+  expect(await runs.find("confirmed", "steer.delivered")).toHaveLength(1);
+}, 60_000);

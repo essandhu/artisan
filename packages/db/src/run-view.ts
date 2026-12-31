@@ -153,6 +153,22 @@ export async function readWaitingMessages(database: Queryable, runId: string): P
   return rows.map((row) => row.id);
 }
 
+/** The messages that were in an attempt's instructions: those already sent when it was recorded. */
+export async function readMessagesBefore(
+  database: Queryable,
+  runId: string,
+  attemptId: string,
+): Promise<string[]> {
+  const { rows } = await database.query<{ id: string }>(
+    `select sent.payload->>'messageId' as id from event sent
+     where sent.run_id = $1 and sent.type = 'steer.sent' and sent.seq < (
+       select seq from event where run_id = $1 and type = 'attempt.started' and attempt_id = $2)
+     order by sent.seq`,
+    [runId, attemptId],
+  );
+  return rows.map((row) => row.id);
+}
+
 /** Returns nothing when the run never had this message. */
 export async function readMessage(
   database: Queryable,

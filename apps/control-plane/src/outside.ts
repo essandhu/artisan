@@ -85,6 +85,8 @@ export type CheckExit =
 export interface LeftByAgent {
   usage?: Extract<AgentEvent, { type: "usage" }>;
   transcript?: TranscriptRef;
+  /** Messages it says it received. */
+  confirmed: string[];
 }
 
 const MAX_BATCH = 100;
@@ -196,12 +198,13 @@ export class Outside {
     await this.stopAgent(agent, "stop").catch(() => undefined);
     const until = Date.now() + this.#options.timing.stopGraceMs;
     const stream = new AgentStream(this.#options.runner.events(agent, 0), 0);
-    const left: LeftByAgent = {};
+    const left: LeftByAgent = { confirmed: [] };
     try {
       while (Date.now() < until) {
         const event = await stream.next(until - Date.now());
         // Each report is a total, so the last one is enough.
         if (event?.type === "usage") left.usage = event;
+        if (event?.type === "steer_received") left.confirmed.push(event.messageId);
         if (event?.type === "finished") {
           if (event.transcript) left.transcript = event.transcript;
           break;

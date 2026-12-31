@@ -16,6 +16,7 @@ import {
   readRequester,
   readRunBudget,
   readUnfinishedWork,
+  readMessagesBefore,
   readWaitingMessages,
   readWork,
   recordRunEvent,
@@ -549,20 +550,29 @@ export async function readWorkToClose(
   return readUnfinishedWork(tx, runId);
 }
 
-/** Records what an agent spent while no workflow was following it, unless its attempt has ended. */
-export async function recordLeftSpend(
+/**
+ * Records what an agent spent, and which messages it had, while no workflow was following it. Does
+ * nothing if its attempt has ended.
+ */
+export async function recordLeft(
   tx: Transaction,
   runId: string,
   attemptId: string,
-  { totalMicroUsd, tokens }: Pick<NonNullable<LeftByAgent["usage"]>, "totalMicroUsd" | "tokens">,
+  { usage, confirmed }: LeftByAgent,
 ): Promise<void> {
   await lockRun(tx, runId);
   const { attempts } = await readUnfinishedWork(tx, runId);
   if (!attempts.some(({ id }) => id === attemptId)) return;
-  await recorder(
-    tx,
-    runId,
-  )({ type: "spend.recorded", attemptId, payload: { totalMicroUsd, tokens } });
+  const record = recorder(tx, runId);
+  const had = [...(await readMessagesBefore(tx, runId, attemptId)), ...confirmed];
+  // An agent may only confirm a message that was really sent, and only once.
+  for (const messageId of await readWaitingMessages(tx, runId)) {
+    if (!had.includes(messageId)) continue;
+    await record({ type: "steer.delivered", attemptId, payload: { messageId } });
+  }
+  if (!usage) return;
+  const { totalMicroUsd, tokens } = usage;
+  await record({ type: "spend.recorded", attemptId, payload: { totalMicroUsd, tokens } });
   await warnAboutSpend(tx, runId);
 }
 
