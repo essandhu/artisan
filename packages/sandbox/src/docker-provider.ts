@@ -35,6 +35,8 @@ const PORT_IN_USE = 4;
 
 /** How often a create tries again after it finds an old sandbox with the same key. */
 const MAX_STARTS = 3;
+/** How long a create waits for a container whose name is taken but which Docker does not show. */
+const MAX_HIDDEN_MS = 10_000;
 const MAX_PREVIEW_MS = 60 * 60_000;
 /** On every sandbox, and on the snapshots made from one. */
 const LABEL = "artisan.sandbox";
@@ -334,7 +336,9 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   async #startOrFind(name: string, spec: SandboxSpec) {
-    for (let tries = 1; ; tries++) {
+    let tries = 0;
+    let hiddenUntil: number | undefined;
+    for (;;) {
       let started = await this.#start(name, spec);
       if (spec.source.kind === "image" && /no such image/i.test(started.stderr)) {
         const pulled = await runDocker("pull", "--quiet", spec.source.name);
@@ -354,10 +358,17 @@ export class DockerSandboxProvider implements SandboxProvider {
         await this.destroy({ provider: "docker", id });
       } else if (!isMissing(found)) {
         throw new SandboxError("unavailable", found.stderr);
-      } else if (started.code !== 0 && !/already in use/i.test(started.stderr)) {
-        throw new Error(`Docker could not create the sandbox: ${started.stderr}`);
+      } else if (started.code !== 0) {
+        if (!/already in use/i.test(started.stderr)) {
+          throw new Error(`Docker could not create the sandbox: ${started.stderr}`);
+        }
+        // Docker takes the name first, so another call's container may not be shown yet.
+        hiddenUntil ??= Date.now() + MAX_HIDDEN_MS;
+        if (Date.now() >= hiddenUntil) throw new SandboxError("unavailable", started.stderr);
+        await delay(100);
+        continue;
       }
-      if (tries === MAX_STARTS) throw new SandboxError("lost", "The sandbox ended at once");
+      if (++tries === MAX_STARTS) throw new SandboxError("lost", "The sandbox ended at once");
     }
   }
 
