@@ -77,6 +77,56 @@ it("refuses a whole script that names an unknown program, such as a shell built-
   expect(calls).toEqual([]);
 });
 
+it("refuses an empty command, except after a final semicolon", async () => {
+  const provider = new FakeSandboxProvider();
+  const ref = await provider.create(spec);
+  for (const script of ["echo a;; echo b", "; echo a", "echo a; ;", ";"]) {
+    const { output, exit } = await run(provider, ref, "sh", "-c", script);
+    expect(output, script).toContain("fake shell");
+    expect(exit.code, script).toBe(1);
+  }
+  expect((await run(provider, ref, "sh", "-c", "echo a; ")).output).toBe("a\n");
+});
+
+// A real cp fails on some of these, and puts the file somewhere else for the rest.
+it.each([
+  "cp b.txt",
+  "cp -r dir copy",
+  "cp b.txt .",
+  "cp b.txt ..",
+  "cp b.txt /",
+  "cp b.txt dir",
+  "cp b.txt new/",
+  "cp b.txt new/x",
+  "cp b.txt b.txt/x",
+  "cp b.txt ./b.txt",
+  "cp b.txt dir/z dir",
+])("refuses `%s`, and changes nothing", async (line) => {
+  const provider = new FakeSandboxProvider();
+  const ref = await provider.create(spec);
+  const files = ["b.txt", "dir/z"];
+  await provider.writeFiles(
+    ref,
+    files.map((path) => ({ path, content: Buffer.from(path) })),
+  );
+  const { output, exit } = await run(provider, ref, ...line.split(" "));
+  expect(output).toContain("fake cp");
+  expect(exit.code).toBe(1);
+  for (const path of files) {
+    expect(Buffer.from(await provider.readFile(ref, path, 100)).toString()).toBe(path);
+  }
+});
+
+it("copies a file into a folder that exists, under the name it is given", async () => {
+  const provider = new FakeSandboxProvider();
+  const ref = await provider.create(spec);
+  await provider.writeFiles(ref, [{ path: "dir/z", content: Buffer.from("z") }]);
+  for (const path of ["copy", "dir/copy"]) {
+    expect((await run(provider, ref, "cp", "dir/z", path)).exit.code).toBe(0);
+    expect((await run(provider, ref, "cat", path)).output).toBe("z");
+  }
+});
+
 it("refuses options that its echo does not have", async () => {
   const provider = new FakeSandboxProvider();
   const { output, exit } = await run(provider, await provider.create(spec), "echo", "-n", "a");

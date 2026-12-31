@@ -33,6 +33,10 @@ interface FakeSandbox {
 const toBytes = (data: string | Uint8Array) =>
   typeof data === "string" ? new TextEncoder().encode(data) : data.slice();
 
+/** Folders exist only through the files in them, apart from the one where commands start. */
+const isFolder = (files: Files, path: string) =>
+  path === "/" || path === HOME || [...files.keys()].some((file) => file.startsWith(`${path}/`));
+
 /**
  * Keeps sandboxes in memory for tests, and runs nothing real. Commands are small functions: a few
  * standard tools, plus the `programs` a test supplies. Resources and network rules are ignored.
@@ -204,6 +208,10 @@ export class FakeSandboxProvider implements SandboxProvider {
         write: (path, content) => {
           signal.throwIfAborted();
           sandbox.files.set(posix.resolve(folder, path), toBytes(content));
+        },
+        isFolder: (path) => {
+          signal.throwIfAborted();
+          return isFolder(sandbox.files, posix.resolve(folder, path));
         },
         hasProgram: (other) => this.#programs.has(other),
         run,

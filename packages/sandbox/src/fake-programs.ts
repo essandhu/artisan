@@ -1,3 +1,5 @@
+import { posix } from "node:path";
+
 /**
  * Stands in for a program inside a fake sandbox and returns its exit code. Once the command was
  * killed or its sandbox lost, everything on `process` throws, so the program changes nothing more.
@@ -16,6 +18,7 @@ export interface FakeProcess {
   /** Returns nothing when the file does not exist. */
   read(path: string): Uint8Array | undefined;
   write(path: string, content: string | Uint8Array): void;
+  isFolder(path: string): boolean;
   hasProgram(name: string): boolean;
   /** Runs another program in this process, and returns its exit code. */
   run(argv: string[]): Promise<number>;
@@ -37,8 +40,20 @@ export const standardPrograms: Record<string, FakeProgram> = {
     return code;
   },
 
+  /** Copies one file to a new name. Copying into a folder is refused. */
   cp(process) {
     const [from = "", to = ""] = process.args;
+    const target = posix.resolve(process.cwd, to);
+    if (
+      process.args.length !== 2 ||
+      process.args.some((arg) => arg.startsWith("-")) ||
+      to.endsWith("/") ||
+      process.isFolder(target) ||
+      !process.isFolder(posix.dirname(target)) ||
+      target === posix.resolve(process.cwd, from)
+    ) {
+      throw new Error("the fake cp only copies one file to a new name in an existing folder");
+    }
     const content = process.read(from);
     if (!content) {
       process.stderr(`cp: ${from}: No such file or directory\n`);
@@ -76,10 +91,11 @@ export const standardPrograms: Record<string, FakeProgram> = {
       throw new Error("the fake shell only runs `sh -c` with plain commands separated by `;`");
     }
     const commands = script
+      .replace(/; *$/, "")
       .split(";")
-      .map((command) => command.split(" ").filter((word) => word !== ""))
-      .filter((argv) => argv.length > 0);
-    for (const [name = ""] of commands) {
+      .map((command) => command.split(" ").filter((word) => word !== ""));
+    for (const [name] of commands) {
+      if (name === undefined) throw new Error("the fake shell found an empty command");
       if (!process.hasProgram(name)) throw new Error(`the fake shell has no program \`${name}\``);
     }
     let code = 0;
