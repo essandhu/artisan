@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  agentRoleSchema,
   applyRunEvent,
   IllegalRunEventError,
+  type AgentRole,
   type NewRunEvent,
   type RunState,
 } from "@artisan/core";
@@ -64,8 +66,16 @@ const resumedEvent = (to: "drafting" | "running" | "checking"): NewRunEvent => (
   ...examples["run.resumed"],
   payload: { to },
 });
-const eventFor = (from: string, type: NewRunEvent["type"]): NewRunEvent =>
-  type === "run.paused" && from === "drafting" ? pausedEvent("drafting") : examples[type];
+const attemptBy = (role: AgentRole): NewRunEvent => ({
+  ...examples["attempt.started"],
+  payload: { ...examples["attempt.started"].payload, role },
+});
+/** The shared example, changed where drafting needs a different one. */
+const eventFor = (from: string, type: NewRunEvent["type"]): NewRunEvent => {
+  if (from === "drafting" && type === "run.paused") return pausedEvent("drafting");
+  if (from === "drafting" && type === "attempt.started") return attemptBy("brief-writer");
+  return examples[type];
+};
 
 /** Names of the states in which the event is accepted. */
 const acceptedIn = (type: NewRunEvent["type"]) =>
@@ -172,8 +182,9 @@ describe("pause and stop requests", () => {
       ["checking", "run.sent_back"],
     ] as const;
     for (const [status, type] of blocked) {
-      expect(() => applyRunEvent(active(status), examples[type]), type).not.toThrow();
-      expect(() => applyRunEvent(request(status, requested), examples[type]), type).toThrow(
+      const event = eventFor(status, type);
+      expect(() => applyRunEvent(active(status), event), type).not.toThrow();
+      expect(() => applyRunEvent(request(status, requested), event), type).toThrow(
         IllegalRunEventError,
       );
     }
@@ -219,6 +230,19 @@ describe("events that do not move the run", () => {
       "checking",
       "paused",
     ]);
+  });
+
+  it("let only the brief writer start before the brief is approved", () => {
+    const allowed = agentRoleSchema.options.filter((role) => {
+      try {
+        applyRunEvent(active("drafting"), attemptBy(role));
+        return true;
+      } catch (error) {
+        if (error instanceof IllegalRunEventError) return false;
+        throw error;
+      }
+    });
+    expect(allowed).toEqual(["brief-writer"]);
   });
 
   it("still record cleanup and cost after a run has ended", () => {

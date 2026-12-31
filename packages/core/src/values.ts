@@ -2,7 +2,8 @@ import { z } from "zod";
 
 /**
  * Text of limited length. Postgres cannot store the null character, or half of a character that
- * was cut in two, so both are refused here.
+ * was cut in two, so both are refused here. Every string in an event must go through this or a
+ * stricter pattern.
  */
 export const text = (maxLength: number) =>
   z

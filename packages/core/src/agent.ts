@@ -83,6 +83,24 @@ export const asksWhenInputNeeded = (value: {
 }): boolean => (value.outcome === "needs_input") === (value.question !== undefined);
 export const QUESTION_RULE = "a question is required exactly when the outcome is needs_input";
 
+/** Why an attempt failed. The code decides how the harness recovers, and the message is for people. */
+export const attemptFailureSchema = z.strictObject({
+  /**
+   * `model_unavailable` means a retry may work once the model API is back. `resume_failed` means
+   * the transcript in `resumeFrom` cannot be used, so a fresh agent is needed.
+   */
+  code: z.enum(["model_unavailable", "resume_failed", "other"]),
+  message: text(2000),
+});
+export type AttemptFailure = z.infer<typeof attemptFailureSchema>;
+
+/** An attempt gives a reason exactly when it failed. */
+export const explainsFailure = (value: {
+  outcome: AttemptOutcome;
+  failure?: AttemptFailure;
+}): boolean => (value.outcome === "failed") === (value.failure !== undefined);
+export const FAILURE_RULE = "a failure is required exactly when the outcome is failed";
+
 const seq = positive;
 
 export const agentEventSchema = z.discriminatedUnion("type", [
@@ -115,7 +133,9 @@ export const agentEventSchema = z.discriminatedUnion("type", [
       outcome: attemptOutcomeSchema,
       transcript: z.exactOptional(artifactRefSchema),
       question: z.exactOptional(text(5000)),
+      failure: z.exactOptional(attemptFailureSchema),
     })
-    .refine(asksWhenInputNeeded, QUESTION_RULE),
+    .refine(asksWhenInputNeeded, QUESTION_RULE)
+    .refine(explainsFailure, FAILURE_RULE),
 ]);
 export type AgentEvent = z.infer<typeof agentEventSchema>;

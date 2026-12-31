@@ -20,7 +20,7 @@ Needs Node 22.18 or later, pnpm and Docker.
 | `pnpm format` | Fix formatting |
 | `pnpm db:down` | Stop Postgres and keep its data. `docker compose down --volumes` also deletes the data |
 
-Tests live in `<package>/test/` and end in `.test.ts`. Packages export `.ts` source with no build step ([decision 7](docs/decisions/0007-workspace-tooling.md)).
+Tests live in `<package>/test/`, or in `test/` for the workspace itself, and end in `.test.ts`. Packages export `.ts` source with no build step ([decision 7](docs/decisions/0007-workspace-tooling.md)).
 
 ## Read first
 

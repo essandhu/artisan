@@ -5,7 +5,10 @@ import {
   actionOutcomeSchema,
   agentRoleSchema,
   asksWhenInputNeeded,
+  attemptFailureSchema,
   attemptOutcomeSchema,
+  explainsFailure,
+  FAILURE_RULE,
   QUESTION_RULE,
 } from "./agent.ts";
 import { runInputSchema } from "./input.ts";
@@ -108,7 +111,7 @@ export const newRunEventSchema = z.discriminatedUnion("type", [
     ["system"],
     z.strictObject({
       number: positive,
-      url: z.url({ protocol: /^https$/ }).max(2000),
+      url: text(2000).pipe(z.url({ protocol: /^https$/ })),
       branch,
       commit: commitSchema,
     }),
@@ -150,8 +153,10 @@ export const newRunEventSchema = z.discriminatedUnion("type", [
         commit: z.exactOptional(commitSchema),
         transcript: z.exactOptional(artifactRefSchema),
         question: z.exactOptional(text(5000)),
+        failure: z.exactOptional(attemptFailureSchema),
       })
-      .refine(asksWhenInputNeeded, QUESTION_RULE),
+      .refine(asksWhenInputNeeded, QUESTION_RULE)
+      .refine(explainsFailure, FAILURE_RULE),
   ).extend(inAttempt),
   event(
     "sandbox.created",

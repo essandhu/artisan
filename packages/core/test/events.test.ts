@@ -144,6 +144,18 @@ describe("payload rules", () => {
     expect(finished({ outcome: "completed", question: "Which format?" })).toBe(false);
   });
 
+  it("requires a reason exactly when an attempt failed", () => {
+    const finished = (payload: object) => accepts({ ...examples["attempt.finished"], payload });
+    const failure = { code: "model_unavailable", message: "The model API returned 529 five times" };
+    expect(finished({ outcome: "failed", failure })).toBe(true);
+    expect(finished({ outcome: "failed" })).toBe(false);
+    expect(finished({ outcome: "interrupted", failure })).toBe(false);
+    expect(finished({ outcome: "failed", failure: { ...failure, code: "bad_luck" } })).toBe(false);
+    expect(finished({ outcome: "failed", failure: { code: "other" } })).toBe(false);
+    expect(finished({ outcome: "failed", failure: { ...failure, message: "" } })).toBe(false);
+    expect(finished({ outcome: "failed", failure: { ...failure, extra: 1 } })).toBe(false);
+  });
+
   it("requires a brief edit to raise the version", () => {
     expect(accepts(withPayload("brief.edited", { version: 1, replaces: 1 }))).toBe(false);
   });
@@ -153,6 +165,11 @@ describe("payload rules", () => {
     expect(accepts(withPayload("run.pull_request_opened", { url: "javascript:alert(1)" }))).toBe(
       false,
     );
+  });
+
+  it.each(["\0", "\ud83d"])("rejects a pull request link Postgres cannot store: %j", (end) => {
+    const url = `https://github.com/acme/app/pull/7#${end}`;
+    expect(accepts(withPayload("run.pull_request_opened", { url }))).toBe(false);
   });
 
   it("requires the attempt on events that belong to one", () => {

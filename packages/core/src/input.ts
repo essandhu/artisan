@@ -8,7 +8,8 @@ export const runInputSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal(["image", "file"]), artifact: artifactRefSchema }),
   z.strictObject({
     kind: z.literal("github-issue"),
-    repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "must be owner/name"),
+    // This becomes part of an API path, where `.` and `..` would lead to a different one.
+    repo: z.string().regex(/^[\w-]{1,100}\/(?!\.{1,2}$)[\w.-]{1,100}$/, "must be owner/name"),
     number: positive,
   }),
 ]);

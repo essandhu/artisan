@@ -63,9 +63,9 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 3, 4
   - Done when: a fake run finishes, an over-budget run pauses without starting anything new, the monthly limit blocks a new run, and a restarted server continues from the last finished step.
 
-- [ ] **6. API and live events.** Add HTTP commands for creating, approving, steering, pausing and stopping a run, plus an event stream that continues from the last `seq` seen.
+- [ ] **6. API and live events.** Add HTTP commands for creating, approving, steering, pausing and stopping a run, plus an event stream that continues from the last `seq` seen. This is the first task to store text a person typed, so also remove known secret patterns before anything is stored. Do it inside `recordRunEvent` and `saveBrief`, so that no caller can skip it, because events and briefs can never be changed afterwards. Keep the removal in one shared function. Any task that stores agent text or transcripts, which do not pass through those two functions, must call it too and test that it does.
   - Needs: 5
-  - Done when: a client that disconnects mid-run receives every event exactly once after reconnecting.
+  - Done when: a client that disconnects mid-run receives every event exactly once after reconnecting, and tests against real Postgres find no known secret pattern in a stored event, brief or table row.
 
 - [ ] **7. Live run view. Plan first.** Show the run's phase, agent activity, changed files, check results and spend against the limit, with steer, pause and stop. Build it on the recordings, then connect it to the API.
   - Needs: 4 for the view, 6 to connect it
@@ -77,17 +77,17 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 4
   - Done when: it passes the shared suite from task 4, including reattaching to a running command and returning the same sandbox for a repeated create.
 
-- [ ] **9. Egress proxy. Plan first.** Give sandboxes no direct network access. A proxy outside them allows only listed hosts and adds the model key to matching requests.
+- [ ] **9. Egress proxy. Plan first.** Give sandboxes no direct network access. A proxy outside them allows only listed hosts and adds the model key to matching requests. It also measures each attempt's model use, because a cost reported from inside the sandbox can be false.
   - Needs: 8
-  - Done when: a test finds no key in the sandbox's environment, files or processes, an unlisted host is refused, and a direct IP address is refused.
+  - Done when: a test finds no key in the sandbox's environment, files or processes, an unlisted host is refused, a direct IP address is refused, and an attempt's model use is counted even when the sandbox reports none.
 
 - [ ] **10. Sample app, in its own repo.** Build a small React app with a fast test suite, one planted bug, and issues for a few features, some overlapping on purpose.
   - Needs: nothing
   - Done when: its tests run in under 30 seconds, and the planted bug is described in an issue but not caught by the tests.
 
-- [ ] **11. Claude agent. Plan first.** Run the Claude Agent SDK inside the sandbox behind the runner interface, with steering, stopping and a spending limit. Save real runs as recordings.
+- [ ] **11. Claude agent. Plan first.** Run the Claude Agent SDK inside the sandbox behind the runner interface, with steering, stopping and a spending limit. Enforce the limit and record spend from what the proxy measured. The agent's own `usage` events are only for display. Before recording or resuming a transcript that a sandbox names, check that it belongs to that attempt, or store it from the control plane and assign its id there. Save real runs as recordings.
   - Needs: 9, 10
-  - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, and an attempt that reaches its limit stops.
+  - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, an attempt that reaches its limit stops even if it reports no spend, and a transcript from another run is refused.
   - Spends tokens: agree an amount first.
 
 ### Brief to pull request

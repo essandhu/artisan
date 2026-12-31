@@ -369,8 +369,22 @@ describe("attempts and checks", () => {
       commit: "a".repeat(40),
       transcript: { id: "log-1", mediaType: "text/plain" },
       question: null,
+      failure: null,
     });
     await expect(record(example("spend", "attempt.finished"))).rejects.toThrow(/attempt-1/);
+  });
+
+  it("stores why an attempt failed", async () => {
+    await startRunning("failure");
+    await record(example("failure", "attempt.started"));
+    const failure = { code: "model_unavailable", message: "The model API is down" } as const;
+    const finished = { ...examples["attempt.finished"], runId: "failure" };
+    await record({ ...finished, payload: { outcome: "failed", failure } });
+    expect(await attemptRow("failure")).toMatchObject({ outcome: "failed", failure });
+    expect((await readRunEvents(pool, "failure")).at(-1)?.payload).toEqual({
+      outcome: "failed",
+      failure,
+    });
   });
 
   it("stores a check's result once", async () => {
@@ -394,6 +408,7 @@ describe("attempts and checks", () => {
 
 it("refuses impossible rows even from other code", async () => {
   await startRunning("constraints");
+  await record(example("constraints", "attempt.started"));
   await record(example("constraints", "run.checks_started"));
   await record(example("constraints", "check.started"));
   const refused = [
@@ -403,6 +418,8 @@ it("refuses impossible rows even from other code", async () => {
     `update check_result set finished_at = now(), duration_ms = 1, result = 'passed'
      where run_id = $1`,
     "update check_result set result = 'could_not_run' where run_id = $1",
+    "update attempt set finished_at = now(), outcome = 'failed' where run_id = $1",
+    `update attempt set failure = '{"code": "other", "message": "x"}' where run_id = $1`,
   ];
   for (const sql of refused) {
     await expect(pool.query(sql, ["constraints"]), sql).rejects.toThrow(/check constraint/);
