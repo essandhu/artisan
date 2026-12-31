@@ -6,17 +6,26 @@ import {
   type RequestListener,
   type Server,
 } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createSocketServer, type AddressInfo } from "node:net";
 
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 
-import { startPreviewGate, type PreviewGate } from "../src/preview-gate.ts";
+import { createPreviewGate } from "../src/preview-gate.ts";
 
 const WEB = "http://localhost:3000";
 let app: Server;
 /** What the app does with a request. */
 let respond: RequestListener;
-let gate: PreviewGate;
+const previews = createPreviewGate([WEB]);
+const server = createServer((req, res) => {
+  if (!previews.answer(req, res)) res.writeHead(421).end("not a preview");
+}).on("upgrade", (req, socket, head) => {
+  previews.join(req, socket, head);
+});
+const gate = {
+  open: (...door: Parameters<typeof previews.open>) =>
+    `http://${previews.open(...door)}:${String((server.address() as AddressInfo).port)}/`,
+};
 const gone = new AbortController();
 const inAnHour = () => new Date(Date.now() + 3_600_000).toISOString();
 const address = (expiresAt = inAnHour()) => ({
@@ -35,13 +44,15 @@ beforeAll(async () => {
   });
   app.listen(0, "127.0.0.1");
   await once(app, "listening");
-  gate = await startPreviewGate([WEB]);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
 });
 afterEach(() => {
   respond = (_, res) => res.end("the app");
 });
 afterAll(() => {
-  gate.close();
+  previews.close();
+  server.close();
   app.closeAllConnections();
   app.close();
 });
@@ -88,10 +99,11 @@ it("answers only to a name that nobody can guess", async () => {
   const { port, hostname } = new URL(url);
   expect(hostname).toMatch(/^[0-9a-f]{32}\.localhost$/);
   expect(new URL(gate.open("other", address(), gone.signal)).hostname).not.toBe(hostname);
-  for (const host of ["localhost", "127.0.0.1", `${"0".repeat(32)}.localhost`, "evil.example"]) {
+  const unknown = { host: `${"0".repeat(32)}.localhost:${port}` };
+  expect(await ask(url, { headers: unknown })).toMatchObject({ status: 404 });
+  for (const host of ["localhost", "127.0.0.1", "evil.example", `x.${hostname}`]) {
     const answer = await ask(url, { headers: { host: `${host}:${port}` } });
-    expect(answer).toMatchObject({ status: 404 });
-    expect(answer.text).not.toContain("the app");
+    expect(answer.text).toBe("not a preview");
   }
 });
 
@@ -125,7 +137,7 @@ it("lets the web app show the page, and keeps the page from connecting elsewhere
   const url = gate.open("policy", address(), gone.signal);
   const { headers } = await ask(url);
   const policy = String(headers["content-security-policy"]);
-  expect(policy).toContain(`frame-ancestors ${WEB}`);
+  expect(policy).toContain(`frame-ancestors 'self' ${WEB}`);
   expect(policy).toContain("default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: ws://");
   expect(policy).toMatch(/, img-src 'self'$/);
   expect(policy).not.toContain("evil.example");
@@ -163,4 +175,43 @@ it("joins a WebSocket to the app, and to nothing without the name", async () => 
   socket.destroy();
 
   await expect(once(upgrade(`localhost:${url.port}`), "upgrade")).rejects.toThrow();
+});
+
+it("survives answers that Node would not send itself", async () => {
+  for (const start of [
+    "HTTP/1.1 000 x",
+    "HTTP/1.1 999 x",
+    "HTTP/1.1 200 O\u0001K",
+    "HTTP/1.1 200 OK\r\nx-odd: a\u0001b",
+    "HTTP/1.1 101 Switching\r\nconnection: upgrade\r\nupgrade: x",
+  ]) {
+    const odd = createSocketServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.once("data", () => socket.end(`${start}\r\ncontent-length: 2\r\n\r\nhi`, "latin1"));
+    }).listen(0, "127.0.0.1");
+    await once(odd, "listening");
+    const odds = (odd.address() as AddressInfo).port;
+    const url = gate.open(
+      start,
+      { ...address(), url: `http://127.0.0.1:${String(odds)}/` },
+      gone.signal,
+    );
+    expect([200, 502, 999], start).toContain((await ask(url)).status);
+    odd.close();
+  }
+  expect((await ask(gate.open("after", address(), gone.signal))).text).toBe("the app");
+});
+
+it("opens a stream before the app has sent anything on it", async () => {
+  respond = (_, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" }).flushHeaders();
+  };
+  const { host, port } = new URL(gate.open("quiet", address(), gone.signal));
+  const asked = request({ host: "127.0.0.1", port, headers: { host } }).end();
+  const [answer] = (await once(asked, "response", { signal: AbortSignal.timeout(3000) })) as [
+    IncomingMessage,
+  ];
+  expect(answer.headers["content-type"]).toBe("text/event-stream");
+  answer.on("error", () => undefined);
+  asked.on("error", () => undefined).destroy();
 });

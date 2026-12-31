@@ -1,23 +1,25 @@
 import { randomBytes } from "node:crypto";
-import { once } from "node:events";
 import {
-  createServer,
   request,
   type IncomingHttpHeaders,
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 
 import type { PreviewUrl } from "@artisan/core";
 
 export interface PreviewGate {
   /**
-   * Lets browsers in to an app until it is gone, and returns where. The same id keeps its address,
-   * also when the app's own has changed.
+   * Lets browsers in to an app until it is gone, and returns the name of its host. The same id keeps
+   * its name, also when the app's own address has changed.
    */
   open(id: string, address: PreviewUrl, gone: AbortSignal): string;
+  /** Answers a request that names an app. Returns false for any other, and leaves it alone. */
+  answer(req: IncomingMessage, res: ServerResponse): boolean;
+  /** Joins a WebSocket to the app that it names, or ends it. */
+  join(req: IncomingMessage, socket: Duplex, head: Buffer): void;
+  /** Ends every connection to an app. */
   close(): void;
 }
 
@@ -35,21 +37,33 @@ const NOT_PASSED_BACK = ["x-frame-options", "report-to", "reporting-endpoints", 
 /** For the same two reasons. */
 const DIRECTIVES_NOT_PASSED_BACK = ["frame-ancestors", "report-uri", "report-to"];
 
+/** One of ours, whether or not there is still an app behind it. */
+const NAME = /^([0-9a-f]{32})\.localhost(?::\d+)?$/;
+
 /**
- * Stands between browsers and the apps in sandboxes, on this machine only. An agent wrote those
- * pages, so they must not reach anything of the person who looks at one.
+ * Stands between browsers and the apps in sandboxes. An agent wrote those pages, so they must not
+ * reach anything of the person who looks at one.
  *
  * Each app gets a host name of its own that nobody can guess, such as `3f…9a.localhost`. To a browser
  * that is another site than the web app, with cookies and storage of its own. Every answer carries
  * a policy that keeps the page from connecting to anything but its own app.
+ *
+ * It shares the API's port, so that the web app knows the only port its frames may go to. On any
+ * other, a page could find the provider's own way in to its app, where nothing adds the policy.
  */
-export async function startPreviewGate(origins: string[]): Promise<PreviewGate> {
+export function createPreviewGate(origins: string[]): PreviewGate {
   /** By the id of the app. */
   const doors = new Map<string, Door>();
-  const open = new Set<Duplex>();
+  /** Ends each connection under way. */
+  const open = new Set<() => void>();
+  const track = (stream: Duplex | ServerResponse) => {
+    const end = () => stream.destroy();
+    open.add(end);
+    stream.on("close", () => open.delete(end));
+  };
 
   const find = ({ headers }: IncomingMessage): Door | undefined => {
-    const name = /^([0-9a-f]{32})\.localhost:\d+$/.exec(headers.host ?? "")?.[1];
+    const name = NAME.exec(headers.host ?? "")?.[1];
     return [...doors.values()].find((door) => door.name === name && isOpen(door));
   };
 
@@ -63,7 +77,7 @@ export async function startPreviewGate(origins: string[]): Promise<PreviewGate> 
       headers,
     });
 
-  const server = createServer((req, res) => {
+  function serve(req: IncomingMessage, res: ServerResponse): void {
     const door = find(req);
     if (!door) {
       refuse(res, 404, "There is no preview at this address, or its time is up.");
@@ -75,15 +89,7 @@ export async function startPreviewGate(origins: string[]): Promise<PreviewGate> 
       return;
     }
     const onward = pass(req, door, without(req.headers, HOP_BY_HOP));
-    onward.on("response", (answer) => {
-      const headers = without(answer.headers, [...HOP_BY_HOP, ...NOT_PASSED_BACK]);
-      const own = policyOf(req.headers.host ?? "", origins);
-      headers["content-security-policy"] = [own, ...cleanPolicies(answer)];
-      res.writeHead(answer.statusCode ?? 502, answer.statusMessage, headers);
-      answer.on("error", () => res.destroy());
-      answer.pipe(res);
-    });
-    onward.on("error", () => {
+    const fail = () => {
       if (res.headersSent) {
         res.destroy();
         return;
@@ -91,44 +97,33 @@ export async function startPreviewGate(origins: string[]): Promise<PreviewGate> 
       // A development server that restarts itself is back soon.
       res.setHeader("refresh", "2");
       refuse(res, 502, "The app is not answering. It may be restarting.");
+    };
+    onward.on("response", (answer) => {
+      answer.on("error", () => res.destroy());
+      const headers = without(answer.headers, [...HOP_BY_HOP, ...NOT_PASSED_BACK]);
+      const own = policyOf(req.headers.host ?? "", origins);
+      headers["content-security-policy"] = [own, ...cleanPolicies(answer)];
+      try {
+        // Node accepts more from the app than it lets us send, and throws. The app's own words for
+        // the status are left out, because nobody sees them.
+        res.writeHead(answer.statusCode ?? 0, headers);
+      } catch {
+        onward.destroy();
+        fail();
+        return;
+      }
+      // An app may keep a stream open for long before it has anything to say.
+      res.flushHeaders();
+      answer.pipe(res);
+    });
+    onward.on("error", fail);
+    // Such as when the app wants to change to another protocol that nobody asked for.
+    onward.on("close", () => {
+      if (!res.headersSent) fail();
     });
     res.on("close", () => onward.destroy());
     req.pipe(onward);
-  });
-
-  // Development servers tell the page about edits through a WebSocket.
-  server.on("upgrade", (req, socket: Duplex, head: Buffer) => {
-    const end = () => socket.destroy();
-    socket.on("error", end);
-    const door = find(req);
-    if (!door) {
-      end();
-      return;
-    }
-    const onward = pass(req, door, req.headers);
-    onward.on("error", end).on("response", end);
-    onward.on("upgrade", (answer, app, appHead) => {
-      app.on("error", end).on("close", end);
-      socket.on("close", () => app.destroy());
-      const lines = [`HTTP/1.1 101 ${answer.statusMessage ?? ""}`];
-      for (let i = 0; i < answer.rawHeaders.length; i += 2) {
-        lines.push(`${answer.rawHeaders[i] ?? ""}: ${answer.rawHeaders[i + 1] ?? ""}`);
-      }
-      socket.write(`${lines.join("\r\n")}\r\n\r\n`);
-      socket.write(appHead);
-      app.write(head);
-      socket.pipe(app).pipe(socket);
-    });
-    socket.on("close", () => onward.destroy());
-    onward.end();
-  });
-  server.on("connection", (socket) => {
-    open.add(socket);
-    socket.once("close", () => open.delete(socket));
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = server.address() as AddressInfo;
+  }
 
   return {
     open(id, address, gone) {
@@ -136,11 +131,52 @@ export async function startPreviewGate(origins: string[]): Promise<PreviewGate> 
       const name = doors.get(id)?.name ?? randomBytes(16).toString("hex");
       const expiresAt = Date.parse(address.expiresAt);
       doors.set(id, { name, target: new URL(address.url), expiresAt, gone });
-      return `http://${name}.localhost:${String(port)}/`;
+      return `${name}.localhost`;
+    },
+    answer(req, res) {
+      if (!NAME.test(req.headers.host ?? "")) return false;
+      track(res);
+      try {
+        serve(req, res);
+      } catch {
+        // Node's server takes some addresses that its client refuses to ask for.
+        refuse(res, 400, "The app cannot be asked for this.");
+      }
+      return true;
+    },
+    // Development servers tell the page about edits through a WebSocket.
+    join(req, socket, head) {
+      track(socket);
+      const end = () => socket.destroy();
+      socket.on("error", end);
+      const door = find(req);
+      if (!door) {
+        end();
+        return;
+      }
+      try {
+        const onward = pass(req, door, req.headers);
+        onward.on("error", end).on("response", end);
+        onward.on("upgrade", (answer, app, appHead) => {
+          app.on("error", end).on("close", end);
+          socket.on("close", () => app.destroy());
+          const lines = ["HTTP/1.1 101 Switching Protocols"];
+          for (let i = 0; i < answer.rawHeaders.length; i += 2) {
+            lines.push(`${answer.rawHeaders[i] ?? ""}: ${answer.rawHeaders[i + 1] ?? ""}`);
+          }
+          socket.write(`${lines.join("\r\n")}\r\n\r\n`, "latin1");
+          socket.write(appHead);
+          app.write(head);
+          socket.pipe(app).pipe(socket);
+        });
+        socket.on("close", () => onward.destroy());
+        onward.end();
+      } catch {
+        end();
+      }
     },
     close() {
-      server.close();
-      for (const socket of open) socket.destroy();
+      for (const end of open) end();
     },
   };
 }
@@ -153,7 +189,8 @@ const policyOf = (host: string, origins: string[]): string =>
     // Not every browser counts a WebSocket to the same place as 'self'.
     `default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: ws://${host}`,
     "form-action 'self'",
-    `frame-ancestors ${origins.length > 0 ? origins.join(" ") : "'none'"}`,
+    // An app can also frame a page of its own.
+    `frame-ancestors ${["'self'", ...origins].join(" ")}`,
   ].join("; ");
 
 /** The app's own policies still count, apart from what would break the preview. */

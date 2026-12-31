@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
+import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
@@ -14,7 +15,7 @@ import type { FeedItem, FeedPosition } from "@artisan/db";
 import { z } from "zod";
 
 import type { ControlPlane } from "./control-plane.ts";
-import { startPreviewGate } from "./preview-gate.ts";
+import { createPreviewGate } from "./preview-gate.ts";
 import { plainText } from "./problem.ts";
 
 export interface ApiOptions {
@@ -78,7 +79,7 @@ type RunCommand = Exclude<keyof Commands, "create" | "monthLimit">;
 export async function startApi(options: ApiOptions): Promise<Api> {
   const { plane, userId, origins = [], pollMs = 250, closeGraceMs = 5000 } = options;
   const closing = new AbortController();
-  const gate = await startPreviewGate(origins);
+  const gate = createPreviewGate(origins);
 
   /** Each command's key includes its run, so that a key used for two runs still acts on both. */
   const onRun: Record<
@@ -156,10 +157,15 @@ export async function startApi(options: ApiOptions): Promise<Api> {
         // needs no key, because the app is started once for each agent, however often this is asked.
         if (!allow("POST")) return;
         const found = await plane.openPreview(readRunId(id));
-        const answer: PreviewState =
-          found.state === "ready"
-            ? { state: "ready", url: gate.open(found.id, found.address, found.gone) }
-            : found;
+        let answer: PreviewState;
+        if (found.state === "ready") {
+          const name = gate.open(found.id, found.address, found.gone);
+          // On the port that the browser itself used, which is the one that the web app knows.
+          const { port } = new URL(`http://${req.headers.host ?? ""}`);
+          answer = { state: "ready", url: `http://${name}:${port || "80"}/` };
+        } else {
+          answer = found;
+        }
         sendJson(res, 200, answer);
         return;
       }
@@ -262,12 +268,17 @@ export async function startApi(options: ApiOptions): Promise<Api> {
         if (closing.signal.aborted) server.closeIdleConnections();
       });
     });
+    if (gate.answer(req, res)) return;
     answer(req, res).catch((error: unknown) => {
       const { status, code, message } = toHttpError(error);
       // Whatever is left of a request that was refused half way is not read.
       if (!req.complete) res.setHeader("connection", "close");
       sendJson(res, status, { error: { code, message } });
     });
+  });
+  server.on("upgrade", (req, socket: Duplex, head: Buffer) => {
+    unused.delete(req.socket);
+    gate.join(req, socket, head);
   });
   server.on("connection", (socket) => {
     unused.add(socket);

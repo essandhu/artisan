@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
@@ -46,6 +47,9 @@ interface App {
   looking?: Promise<void> | undefined;
 }
 
+/** Holds what a command prints first. */
+const MARK = "ARTISAN_PREVIEW_START";
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 /** The app has no time limit of its own. It ends with its sandbox. */
 const MAX_SECONDS = 24 * 60 * 60;
 /** How long one question waits for the app. The next one finds what came of it. */
@@ -140,6 +144,7 @@ export class Previews {
     const id = `${runId}/${attemptId}`;
     const { signal } = this.#closing;
     const { retryMs, callMs } = this.#timing;
+    const mark = randomUUID();
     let tries = 1;
     let failures = 0;
     try {
@@ -156,15 +161,20 @@ export class Previews {
             () =>
               this.#sandboxes.exec(sandbox, {
                 idempotencyKey: `${id}/preview/${String(tries)}`,
-                argv: ["sh", "-c", command],
+                // What it prints first tells a command that this call started from one that it found.
+                argv: ["sh", "-c", `printenv ${MARK}; ${command}`],
+                env: { [MARK]: mark },
                 maxSeconds: MAX_SECONDS,
               }),
             callMs,
           );
           app.state = "running";
-          await this.#untilExit(started);
+          const isFound = await this.#untilExit(started, mark);
           // The key of a command that has ended would only find that one again.
           tries++;
+          // This may have ended long ago, before a restart or while nobody was looking. It says
+          // nothing about whether the app would start now.
+          if (isFound) continue;
         } catch (error) {
           if (error instanceof SandboxError && error.code === "lost") return;
           logError(error);
@@ -182,14 +192,26 @@ export class Previews {
     }
   }
 
-  /** The output must be read to learn of the end. It is not kept, because it could hold anything. */
-  async #untilExit(command: ExecRef): Promise<void> {
+  /**
+   * Returns whether an earlier call had started the command, and not the one with this mark. The
+   * rest of the output is read only to learn of the end. It is not kept, as it could hold anything.
+   */
+  async #untilExit(command: ExecRef, mark: string): Promise<boolean> {
+    let start = Buffer.alloc(0);
+    const isFound = () => {
+      const text = start.toString("latin1");
+      return UUID.test(text) && text !== mark;
+    };
     const reader = new Reader<OutputChunk>(this.#sandboxes.output(command, 0));
     try {
       while (!this.#closing.signal.aborted) {
         const item = await reader.next(1000);
-        if (item?.done || item?.value.kind === "exit") return;
+        if (item?.done || item?.value.kind === "exit") break;
+        if (item && start.length < mark.length) {
+          start = Buffer.concat([start, item.value.data]).subarray(0, mark.length);
+        }
       }
+      return isFound();
     } finally {
       reader.close();
     }

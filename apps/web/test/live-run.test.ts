@@ -1,6 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createRequire } from "node:module";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -592,8 +593,37 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     const cookies = await context.cookies(address);
     expect(cookies.map(({ name }) => name)).toEqual(["session"]);
 
-    // Nor may its frame become the web app, where a click would count as the person's own.
-    await app.evaluate((web) => {
+    // Its own site is still open to it, also in a frame.
+    const own = await app.evaluate(async () => {
+      const frame = document.createElement("iframe");
+      frame.src = "/";
+      document.body.append(frame);
+      await new Promise((resolve) => (frame.onload = resolve));
+      return frame.contentDocument?.querySelector("h1")?.textContent;
+    });
+    expect(own).toBe("Orders");
+
+    // Nor may its frame go to a server beside the gate, where a page would have no policy, or become
+    // the web app, where a click would count as the person's own.
+    let isFound = false;
+    const beside = createHttpServer((_, res) => {
+      isFound = true;
+      res.end("no policy here");
+    }).listen(0, "127.0.0.1");
+    await once(beside, "listening");
+    const { port: besidePort } = beside.address() as AddressInfo;
+    await app.evaluate(
+      (to) => {
+        location.href = to;
+      },
+      `http://x.localhost:${String(besidePort)}/`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(isFound).toBe(false);
+    beside.close();
+    await page.reload();
+    const again = await appIn(page);
+    await again.app.evaluate((web) => {
       location.href = web;
     }, address);
     await new Promise((resolve) => setTimeout(resolve, 1000));

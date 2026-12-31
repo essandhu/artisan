@@ -9,6 +9,7 @@ import type { FakeProcess } from "@artisan/sandbox";
 import { afterAll, beforeAll, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
+import { Previews } from "../src/previews.ts";
 import { useRuns } from "./runs.ts";
 import { SETUP, TIMING } from "./setup.ts";
 import { endless, World } from "./world.ts";
@@ -151,6 +152,29 @@ it("starts an app that ended again, and says so meanwhile", async () => {
   await runs.until("it was tried again", () => Promise.resolve(starts.length > 2));
   isBroken = false;
   await untilReady(runId);
+  await runs.stop(runId);
+});
+
+it("starts the app at once after a restart, however often it had failed before", async () => {
+  let isBroken = true;
+  const runId = await draft((process) => (isBroken ? 1 : forever(process)));
+  await runs.approve(runId);
+  await runs.until("it has failed often", async () => {
+    await ask(runId);
+    return starts.length >= 6;
+  });
+  // Stands in for a new server, with the waits that a real one has.
+  const code = { loadCode: () => Promise.resolve() };
+  const timing = { retryMs: 1000, callMs: 2000 };
+  const later = new Previews(world.sandboxes, code, database.pool, timing);
+  isBroken = false;
+  await runs.until(
+    "it runs",
+    async () => (await later.open(runId)).state === "ready",
+    // Less than the waits for two of those failures.
+    2500,
+  );
+  later.close();
   await runs.stop(runId);
 });
 
