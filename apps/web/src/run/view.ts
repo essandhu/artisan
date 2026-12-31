@@ -3,6 +3,7 @@ import {
   type ActionKind,
   type ActiveStatus,
   type AgentRole,
+  type AgentTextChunk,
   type AttemptOutcome,
   type Limits,
   type PauseReason,
@@ -11,13 +12,6 @@ import {
   type RunState,
   type RunStatus,
 } from "@artisan/core";
-
-/** Words an agent wrote. They are not run events, and the view works without them. */
-export interface AgentText {
-  attemptId: string;
-  at: string;
-  text: string;
-}
 
 export interface Action {
   kind: "action";
@@ -94,6 +88,8 @@ export interface RunView {
   repoId: string;
   status: RunStatus;
   requested: "pause" | "stop" | null;
+  /** The newest brief, which an approval must name. Null until there is one. */
+  briefVersion: number | null;
   segments: Segment[];
   files: ChangedFile[];
   usage: Usage;
@@ -143,11 +139,22 @@ function combine(
   return after;
 }
 
+/** What an agent writes arrives in chunks, and only an action or a message ends a text. */
+function joinTexts(items: AttemptItem[]): AttemptItem[] {
+  const joined: AttemptItem[] = [];
+  for (const item of items) {
+    const last = joined.at(-1);
+    if (item.kind === "text" && last?.kind === "text") last.text += item.text;
+    else joined.push(item);
+  }
+  return joined;
+}
+
 /**
  * Turns a run's events into what the screen shows at a moment. The run's state comes only from
  * `applyRunEvent`, so the screen cannot disagree with the stored run.
  */
-export function buildRunView(events: RunEvent[], texts: AgentText[], now: number): RunView {
+export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: number): RunView {
   const [first] = events;
   if (first?.type !== "run.created") throw new Error("A run starts with run.created");
 
@@ -155,6 +162,7 @@ export function buildRunView(events: RunEvent[], texts: AgentText[], now: number
   let title = titleOf(first.payload.inputs[0]);
   let limits = first.payload.limits;
   let sandboxes = 0;
+  let briefVersion: number | null = null;
   let pause: RunView["pause"] = null;
   let pullRequest: RunView["pullRequest"] = null;
   const segments: Segment[] = [];
@@ -165,6 +173,8 @@ export function buildRunView(events: RunEvent[], texts: AgentText[], now: number
   const costs = new Map<string, number>();
   const worked = new Map<string, number>();
   const files = new Map<string, ChangedFile["change"]>();
+  /** Where each item of an attempt belongs: after which event, and after how many texts there. */
+  const places = new Map<AttemptItem, [seq: number, part: number]>();
 
   const wait = (reason: Wait["for"], event: RunEvent, at: number) => {
     const id = `wait-${String(event.seq)}`;
@@ -191,7 +201,11 @@ export function buildRunView(events: RunEvent[], texts: AgentText[], now: number
 
     switch (event.type) {
       case "run.brief_ready":
+        briefVersion = event.payload.briefVersion;
         wait("approval", event, at);
+        break;
+      case "brief.edited":
+        briefVersion = event.payload.version;
         break;
       case "run.approved":
         limits = event.payload.limits;
@@ -275,6 +289,7 @@ export function buildRunView(events: RunEvent[], texts: AgentText[], now: number
         };
         // Two attempts may use the same action id, because agents choose them.
         actions.set(`${event.attemptId}/${actionId}`, action);
+        places.set(action, [event.seq, 0]);
         attempts.get(event.attemptId)?.items.push(action);
         break;
       }
@@ -300,6 +315,7 @@ export function buildRunView(events: RunEvent[], texts: AgentText[], now: number
         const { messageId, text } = event.payload;
         const message: Message = { kind: "message", id: messageId, at, text, isDelivered: false };
         messages.set(messageId, message);
+        places.set(message, [event.seq, 0]);
         const last = segments.at(-1);
         if (last?.kind === "attempt") last.items.push(message);
         else last?.messages.push(message);
@@ -340,14 +356,20 @@ export function buildRunView(events: RunEvent[], texts: AgentText[], now: number
     }
   }
 
-  // Agent text has its own clock, so each piece goes where its time puts it.
-  texts.forEach(({ attemptId, at, text }, i) => {
-    attempts
-      .get(attemptId)
-      ?.items.push({ kind: "text", id: `text-${String(i)}`, at: Date.parse(at), text });
-  });
-  const time = (item: AttemptItem) => (item.kind === "action" ? item.from : item.at);
-  for (const attempt of attempts.values()) attempt.items.sort((a, b) => time(a) - time(b));
+  // Not by time, because two things can happen in one millisecond.
+  for (const { attemptId, afterSeq, part, at, text } of texts) {
+    const id = `${String(afterSeq)}-${String(part)}`;
+    const item: AttemptItem = { kind: "text", id, at: Date.parse(at), text };
+    places.set(item, [afterSeq, part]);
+    attempts.get(attemptId)?.items.push(item);
+  }
+  for (const attempt of attempts.values()) {
+    attempt.items.sort((a, b) => {
+      const [[seqA, partA] = [0, 0], [seqB, partB] = [0, 0]] = [places.get(a), places.get(b)];
+      return seqA - seqB || partA - partB;
+    });
+    attempt.items = joinTexts(attempt.items);
+  }
 
   const workedMs = segments
     .filter((segment) => segment.kind !== "wait")
@@ -359,6 +381,7 @@ export function buildRunView(events: RunEvent[], texts: AgentText[], now: number
     repoId: first.payload.repoId,
     status: state.status,
     requested: "requested" in state ? state.requested : null,
+    briefVersion,
     segments,
     files: [...files].map(([path, change]) => ({ path, change })),
     usage: {

@@ -1,10 +1,15 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 
+import { recordings } from "@artisan/runner";
 import { chromium, type Browser, type Page } from "playwright";
-import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+
+import { useEmptyDatabase } from "../../../packages/db/test/test-database.ts";
 
 // The whole screen in a real browser, on a real server.
 
@@ -12,6 +17,9 @@ const require = createRequire(import.meta.url);
 const web = fileURLToPath(new URL("..", import.meta.url));
 const next = require.resolve("next/dist/bin/next");
 const env = { ...process.env, NODE_ENV: "production" as const, NEXT_TELEMETRY_DISABLED: "1" };
+
+/** Live runs come through this, so that a test can cut the connection. */
+const wire = startWire();
 
 let server: ChildProcess | undefined;
 let browser: Browser | undefined;
@@ -22,23 +30,12 @@ beforeAll(async () => {
   if (build.status !== 0) throw new Error(`The build failed:\n${build.stdout}${build.stderr}`);
 
   // Port 0 lets the system pick a free one, which the server then prints.
-  const started = spawn(process.execPath, [next, "start", "-p", "0", "-H", "127.0.0.1"], {
+  server = spawn(process.execPath, [next, "start", "-p", "0", "-H", "127.0.0.1"], {
     cwd: web,
-    env,
+    env: { ...env, ARTISAN_API_PORT: String(await wire.port) },
     stdio: ["ignore", "pipe", "inherit"],
   });
-  server = started;
-  address = await new Promise<string>((resolve, reject) => {
-    let output = "";
-    started.stdout.on("data", (chunk: Buffer) => {
-      output += chunk.toString();
-      const found = /http:\/\/127\.0\.0\.1:\d+/.exec(output);
-      if (found && output.includes("Ready")) resolve(found[0]);
-    });
-    started.on("exit", () => {
-      reject(new Error(`The server stopped:\n${output}`));
-    });
-  });
+  [address = ""] = await printed(server, /http:\/\/127\.0\.0\.1:\d+(?=[^]*Ready)/);
   browser = await chromium.launch();
 }, 180_000);
 
@@ -46,6 +43,61 @@ afterAll(async () => {
   await browser?.close();
   server?.kill();
 });
+
+/** Waits until a program prints something. */
+function printed({ stdout }: ChildProcess, wanted: RegExp): Promise<RegExpExecArray> {
+  return new Promise((resolve, reject) => {
+    let output = "";
+    stdout?.on("data", (chunk: Buffer) => {
+      output += chunk.toString();
+      const found = wanted.exec(output);
+      if (found) resolve(found);
+    });
+    stdout?.on("close", () => {
+      reject(new Error(`The program stopped:\n${output}`));
+    });
+  });
+}
+
+/** Passes connections on to the control plane, until it is cut. */
+function startWire() {
+  const open = new Set<Socket>();
+  let target: number | null = null;
+  const server = createServer((socket) => {
+    if (target === null) {
+      socket.destroy();
+      return;
+    }
+    const onward = connect(target, "127.0.0.1");
+    for (const [from, to] of [
+      [socket, onward],
+      [onward, socket],
+    ] as const) {
+      open.add(from);
+      from.on("error", () => undefined);
+      from.on("close", () => {
+        open.delete(from);
+        to.destroy();
+      });
+      from.pipe(to);
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  return {
+    port: once(server, "listening").then(() => (server.address() as AddressInfo).port),
+    connect(port: number) {
+      target = port;
+    },
+    cut() {
+      target = null;
+      for (const socket of open) socket.destroy();
+    },
+    close() {
+      this.cut();
+      server.close();
+    },
+  };
+}
 
 /** Each test gets its own page, so that they can run at the same time. */
 const it = test.extend<{ page: Page }>({
@@ -314,5 +366,144 @@ describe.concurrent("a recorded run", { timeout: 60_000 }, () => {
     const chart = page.getByRole("img", { name: /^Timeline/ });
     const hidden = await chart.evaluate((el) => el.scrollWidth - el.clientWidth - el.scrollLeft);
     expect(hidden).toBeLessThan(2);
+  });
+});
+
+describe("a run on the control plane", { timeout: 60_000 }, () => {
+  const database = useEmptyDatabase();
+  let fake: ChildProcess | undefined;
+  let port: number;
+
+  beforeAll(async () => {
+    const free = createServer().listen(0, "127.0.0.1");
+    await once(free, "listening");
+    ({ port } = free.address() as AddressInfo);
+    free.close();
+    await once(free, "close");
+  });
+  afterEach(async () => {
+    if (fake?.exitCode === null) {
+      fake.kill();
+      await once(fake, "exit");
+    }
+  });
+  afterAll(() => {
+    wire.close();
+  });
+
+  /** Starts the program that a person would, and returns the address that it prints. */
+  const offerRun = async (speed: number) => {
+    const program = fileURLToPath(
+      new URL("../../control-plane/dev/start-fake.ts", import.meta.url),
+    );
+    const options = { web: address, port, speed, database: database.url };
+    const args = Object.entries(options).map(([name, value]) => `--${name}=${String(value)}`);
+    fake = spawn(process.execPath, [program, ...args], { stdio: ["pipe", "pipe", "inherit"] });
+    const [url] = await printed(fake, /http:\S+\/runs\/\S+/);
+    wire.connect(port);
+    return url;
+  };
+  const words = (page: Page, text: string) => page.getByRole("listitem").getByText(text);
+
+  it("can be approved, followed, messaged, paused and stopped", async ({ page }) => {
+    await page.goto(await offerRun(4));
+    await headline(page, "Waiting for approval");
+    await page.getByText("It can spend up to $1.00 and work for up to 60 minutes.").waitFor();
+    expect(await problemsForAccessibility(page)).toEqual([]);
+    await button(page, "Approve and start").click();
+    await headline(page, "Building");
+    await words(page, "I'll write a test for the CSV text first").waitFor();
+    await words(page, "Read src/orders/OrdersPage.tsx").waitFor();
+
+    await page.getByLabel("Message the agent").fill("Keep the column order.");
+    await button(page, "Send").click();
+    await words(page, "Keep the column order.").waitFor();
+    await page.getByText("Not read yet").waitFor({ state: "detached" });
+
+    await button(page, "Pause").click();
+    await headline(page, "Paused");
+    await button(page, "Continue").click();
+    await headline(page, "Building");
+
+    await button(page, "Stop").click();
+    await button(page, "Stop run").click();
+    await headline(page, "Stopped");
+    // Someone who opens it later sees the same.
+    const activity = await page.getByRole("region", { name: "Activity" }).innerText();
+    await page.reload();
+    await headline(page, "Stopped");
+    expect(await page.getByRole("region", { name: "Activity" }).innerText()).toBe(activity);
+  });
+
+  // Chromium reports each failed connection as an error in the console, so this has its own page.
+  test("catches up after a dropped connection, and misses or repeats nothing", async () => {
+    const page = await (browser as Browser).newPage();
+    page.setDefaultTimeout(20_000);
+    await page.goto(await offerRun(8));
+    await button(page, "Approve and start").click();
+    await words(page, "I'll write a test for the CSV text first").waitFor();
+    wire.cut();
+    await page.getByText("Not connected right now").waitFor();
+    // The agent goes on meanwhile, and the page says that a command did not arrive.
+    await button(page, "Pause").click();
+    await page.getByText("That didn’t go through.").waitFor();
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    expect(await words(page, "Create src/orders/toCsv.ts").count()).toBe(0);
+    wire.connect(port);
+
+    // Nothing opens a pull request yet, so this is where a fake run ends.
+    await headline(page, "Opening the pull request");
+    await page.getByText("Not connected right now").waitFor({ state: "detached" });
+    await page.getByRole("button", { name: /^Implementer/ }).waitFor();
+    const recording = recordings.succeeds.attempts[1]?.timeline ?? [];
+    const told = recording.flatMap(({ event }) =>
+      event.type === "text"
+        ? [event.text.trim()]
+        : event.type === "action_started"
+          ? [event.summary]
+          : [],
+    );
+    const rows = await page.getByRole("listitem").locator("p, code").allInnerTexts();
+    const lines = rows.flatMap((row) => row.split("\n"));
+    expect(lines.filter((line) => told.includes(line))).toEqual(told);
+    await page.close();
+  });
+
+  test("can be stopped with seven pages open, and a hidden page makes room for another", async () => {
+    const url = await offerRun(1);
+    // Pages of one context share the browser's six connections, as tabs do.
+    const context = await (browser as Browser).newContext();
+    context.setDefaultTimeout(20_000);
+    const first = await context.newPage();
+    const others: Page[] = [];
+    await first.goto(url);
+    await headline(first, "Waiting for approval");
+    for (let i = 0; i < 5; i += 1) {
+      const page = await context.newPage();
+      others.push(page);
+      await page.goto(url);
+      await headline(page, "Waiting for approval");
+    }
+    const seventh = await context.newPage();
+    await seventh.goto(url);
+    await headline(seventh, "Can’t reach the control plane");
+
+    await first.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await headline(seventh, "Waiting for approval");
+    await button(seventh, "Stop").click();
+    await button(seventh, "Stop run").click();
+    await headline(seventh, "Stopped");
+    await others[0]?.getByRole("heading", { name: "Stopped" }).waitFor();
+
+    expect(await first.locator("h1").innerText()).toBe("Waiting for approval");
+    await first.evaluate(() => {
+      Reflect.deleteProperty(document, "visibilityState");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await headline(first, "Stopped");
+    await context.close();
   });
 });

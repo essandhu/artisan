@@ -107,7 +107,7 @@ function Item({ item }: { item: AttemptItem }) {
   if (item.kind === "text") {
     return (
       <Row at={item.at}>
-        <p>{item.text}</p>
+        <p>{item.text.trim()}</p>
       </Row>
     );
   }

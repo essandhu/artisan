@@ -217,7 +217,7 @@ Stage 1 has tables for repo, run, brief, task, attempt, check result, event, mon
 - **State changes:** only an event can change a run's state, through `applyRunEvent` in `packages/core`. A replay therefore always reaches the stored state.
 - **Authority:** each type names who may record it. Approving, editing, steering, resuming, stopping and raising limits need a user, so hidden instructions cannot approve a run.
 - **Money:** amounts are whole millionths of a dollar. An attempt's cost is recorded as a running total, so a repeated report cannot count twice.
-- **Live updates:** the browser streams a run's events from the first one and builds the current state from them. After a dropped connection it asks for what it missed, by the id of the last thing it has.
+- **Live updates:** the browser streams a run's events from the first one and builds the current state from them. After a dropped connection it asks for what it missed, by the id of the last thing it has. Until it is connected again, the page says that it may be out of date. A page that nobody can see closes its stream, because browsers allow only a few.
 - **Replay:** the timeline applies the same events in order, so a recorded run plays in the browser with no backend.
 - **Agent text:** streamed words are grouped into short chunks of whole lines, and stored apart from the main log. Each has a fixed place among the events ([decision 15](decisions/0015-agent-text.md)). Full transcripts go to object storage.
 - **Privacy:** known secret patterns are removed before anything is stored, inside the functions that store it. What DBOS keeps is cleaned before it gets there.
@@ -453,7 +453,7 @@ The live run view answers its question three times, each with more detail:
 
 When a run needs a person, one outlined panel says what for and offers the way on. Spending stays behind a Usage button until a limit stops the run, because a running total on every screen discourages people from doing more.
 
-The screen gets everything from `buildRunView` in `apps/web`, which works out what to show from the run's events. It takes the run's state from `applyRunEvent`, the same function that the database uses. The events come through a `RunSource`, which also takes the commands. One source plays recordings, and another will read from the API.
+The screen gets everything from `buildRunView` in `apps/web`, which works out what to show from the run's events. It takes the run's state from `applyRunEvent`, the same function that the database uses. The events come through a `RunSource`, which also takes the commands. One source plays recordings, and another reads from the API ([decision 17](decisions/0017-live-run-from-the-api.md)).
 
 The playback adds real events when a person pauses, stops or resumes, so a recording behaves as a live run would. It also keeps to the limits: no agent or check starts without room for it, and new limits apply from the next one. A recording holds only one course of events, so past its end nothing can continue, and the view says so.
 

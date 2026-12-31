@@ -129,6 +129,12 @@
   font-weight: 600;
 }
 
+.connection {
+  color: var(--ask);
+  font-weight: 600;
+}
+
+.connection:empty,
 .problem:empty {
   position: absolute;
 }

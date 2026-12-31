@@ -18,6 +18,7 @@ import { Tabs } from "../ui/tabs.tsx";
 import { useKeptFocus } from "../ui/use-kept-focus.ts";
 import { ThemeButton } from "../ui/theme-button.tsx";
 import { newKey } from "./new-key.ts";
+import { ApprovalPanel } from "./approval.tsx";
 import { Activity } from "./activity.tsx";
 import { Chart } from "./chart.tsx";
 import { PauseAskPanel } from "./pause-ask.tsx";
@@ -31,7 +32,7 @@ import { detailOf, headlineOf, pauseAskOf } from "./words.ts";
 /** Sends a command, and says whether it was accepted. */
 export type Send = (command: RunCommand) => Promise<boolean>;
 
-/** One run, wherever it comes from: a recording now, and the API later. */
+/** One run, wherever it comes from: a recording or the API. */
 export function RunScreen(props: {
   source: RunSource;
   note?: string;
@@ -173,6 +174,14 @@ export function RunScreen(props: {
           {problem}
         </div>
 
+        <p aria-live="polite" className={styles.connection}>
+          {!feed.isConnected &&
+            "Not connected right now, so this may be out of date. The page will catch up by itself."}
+        </p>
+
+        {status === "awaiting_approval" && source.takesApproval && (
+          <ApprovalPanel view={view} send={send} />
+        )}
         {/* A new pause gets a new form, with limits worked out for it. */}
         {ask && (
           <PauseAskPanel key={view.segments.at(-1)?.id} ask={ask} view={view} send={sendAll} />
