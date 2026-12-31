@@ -328,6 +328,21 @@ it("leaves nothing running for a reader that has gone", async () => {
   expect(await processes(ref)).toContain("sleep 1234");
 });
 
+it("leaves nothing running for a reader that goes while there is a lot left to read", async () => {
+  const ref = await create();
+  const print = "process.stdout.write('x'.repeat(2e7), () => setTimeout(() => {}, 1e6))";
+  const command = await exec(ref, "node", "-e", print);
+  await delay(1000);
+  for await (const chunk of provider.output(command, 0)) {
+    expect(chunk.kind).toBe("output");
+    await delay(500); // Long enough for everything on the way to fill up.
+    break;
+  }
+  await vi.waitFor(async () => {
+    expect(await processes(ref)).not.toContain(`follow ${command.id}`);
+  }, 10_000);
+});
+
 it("fails at once for a command that never ran", async () => {
   const ref = await create();
   const unknown = { sandbox: ref, id: "0".repeat(32) };

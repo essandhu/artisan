@@ -132,6 +132,23 @@ describe.each(providers)("$name sandbox provider", (underTest) => {
       expect(await read(ref, "deep/er/binary")).toBe("replaced");
     });
 
+    it("carries files much larger than a pipe holds, both ways and in a command's output", async () => {
+      const ref = await create();
+      const files = [1_000_000, 65_536, 200_000].map((size, i) => ({
+        path: `large-${String(i)}`,
+        content: Uint8Array.from({ length: size }, (_, at) => (at * 31 + (at >> 8) + i) % 256),
+      }));
+      await provider.writeFiles(ref, files);
+      for (const { path, content } of files) {
+        const back = await provider.readFile(ref, path, content.length);
+        expect(Buffer.compare(back, content), path).toBe(0);
+        const { written, exit } = await run(ref, ["cat", path]);
+        const printed = Buffer.concat(written.map((chunk) => chunk.data));
+        expect(Buffer.compare(printed, content), path).toBe(0);
+        expect(exit.code).toBe(0);
+      }
+    });
+
     it("keeps its own copy of what it is given and what it returns", async () => {
       const ref = await create();
       const content = Buffer.from("before");

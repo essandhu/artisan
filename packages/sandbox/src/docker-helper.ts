@@ -31,7 +31,6 @@ import {
 import { connect, createServer, type Socket } from "node:net";
 import { constants as system } from "node:os";
 import { dirname } from "node:path";
-import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 
 // Keep these the same as in docker-provider.ts.
