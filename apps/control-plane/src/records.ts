@@ -157,8 +157,10 @@ export async function startBuild(
 
   const work = await readWork(tx, runId);
   const isFinished = work.attempt?.outcome === "completed" && !work.attempt.isChecked;
-  // A message that arrived too late for the last agent goes to a new one before the checks.
-  if (isFinished && work.commit && work.waitingMessages.length === 0) {
+  // A message that arrived too late for the last agent goes to a new one before the checks. So does
+  // work whose check a person paused and sent back.
+  const needsAgent = work.waitingMessages.length > 0 || work.isSentBack;
+  if (isFinished && work.commit && !needsAgent) {
     await record({ type: "run.checks_started", payload: { commit: work.commit.hash } });
     return { next: "check" };
   }

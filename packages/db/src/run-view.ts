@@ -85,6 +85,8 @@ export interface WorkView {
   commit: { hash: string; check: { id: string; result: "passed" | "failed" } | null } | null;
   /** The newest check that passed or failed, whatever work it was of. */
   lastCheck: { id: string; result: "passed" | "failed"; commit: string } | null;
+  /** Whether a person sent a paused check back to an agent, and none has started since. */
+  isSentBack: boolean;
   /** Messages that no agent has received yet, oldest first. */
   waitingMessages: string[];
 }
@@ -130,6 +132,18 @@ export async function readWork(database: Queryable, runId: string): Promise<Work
      where run_id = $1 and result in ('passed', 'failed') order by started_at desc limit 1`,
     [runId],
   );
+  // Only a resumption from a paused check says anything about this, so the others are left out.
+  const resumptions = await database.query<{ to: string }>(
+    `select resumed.payload->>'to' as to from event resumed
+     where resumed.run_id = $1 and resumed.type = 'run.resumed'
+       and resumed.seq > (select coalesce(max(seq), 0) from event
+         where run_id = $1 and type = 'attempt.started' and task_id = $2)
+       and (select payload->>'resumeTo' from event paused
+         where paused.run_id = $1 and paused.type = 'run.paused' and paused.seq < resumed.seq
+         order by paused.seq desc limit 1) = 'checking'
+     order by resumed.seq desc limit 1`,
+    [runId, task.id],
+  );
   return {
     task,
     attempt: attempts.rows[0] ?? null,
@@ -145,6 +159,7 @@ export async function readWork(database: Queryable, runId: string): Promise<Work
         }
       : null,
     lastCheck: lastChecks.rows[0] ?? null,
+    isSentBack: resumptions.rows[0]?.to === "running",
     waitingMessages: await readWaitingMessages(database, runId),
   };
 }

@@ -355,6 +355,28 @@ describe("a pause", () => {
     expect(await runs.find("late-pause", "attempt.started")).toHaveLength(1);
   });
 
+  it("goes back to an agent once if a person sends a paused check back to running", async () => {
+    let checks = 0;
+    world.script("sent-back", {
+      attempts: [works(), works()],
+      check: () => (++checks === 1 ? hangs() : 0),
+    });
+    await runs.begin("sent-back");
+    await runs.until("the check has begun", () => Promise.resolve(checks === 1));
+    await runs.pause("sent-back");
+    expect(await runs.whyPaused("sent-back")).toMatchObject({ resumeTo: "checking" });
+
+    // Out of sandboxes, so the run pauses once more before the agent can start.
+    await runs.limit("sent-back", { ...DEFAULT_LIMITS, sandboxes: 2 });
+    await runs.resume("sent-back", "running");
+    await runs.untilEvent("sent-back", "run.paused", 2);
+    await runs.limit("sent-back", DEFAULT_LIMITS);
+    await runs.resume("sent-back");
+    await runs.untilPassed("sent-back");
+    expect(world.workOf("sent-back")).toHaveLength(2);
+    expect(checks).toBe(2);
+  });
+
   it("ends a check, which then runs again from the start", async () => {
     let checks = 0;
     world.script("pauses-check", {
