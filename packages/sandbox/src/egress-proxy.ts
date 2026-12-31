@@ -496,7 +496,7 @@ function forModel(headers: IncomingHttpHeaders): IncomingHttpHeaders {
 
 /**
  * The same connection, but text written to it reaches the stream as bytes. Some versions of Node, such
- * as 22.18 and 24.12, free text too early when HTTP/2 writes it together with bytes. What the sandbox
+ * as 22.18, 24.12 and 25.6, free text too early when HTTP/2 writes it together with bytes. What the sandbox
  * then receives is whatever else the harness has in its memory, which could be a key.
  */
 export function asBytes(stream: Duplex): Duplex {
