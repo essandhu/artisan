@@ -276,6 +276,20 @@ export async function readCheckCommand(database: Queryable, runId: string): Prom
   return rows[0].check_command;
 }
 
+/** How to start the repo's app, and the port it then listens on. Null if the repo has no preview. */
+export async function readPreviewSettings(
+  database: Queryable,
+  runId: string,
+): Promise<{ command: string; port: number } | null> {
+  const { rows } = await database.query<{ command: string; port: number }>(
+    `select preview_command as command, preview_port as port
+     from repo join run on run.repo_id = repo.id
+     where run.id = $1 and preview_command is not null`,
+    [runId],
+  );
+  return rows[0] ?? null;
+}
+
 /** How often a check has failed since a person last approved or resumed the run. */
 export async function countFailedChecks(database: Queryable, run: RunView): Promise<number> {
   const { rows } = await database.query<{ count: number }>(

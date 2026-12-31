@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, type KeyboardEvent, type ReactNode } from "react";
 
 import styles from "./tabs.module.css";
 
@@ -11,8 +11,15 @@ export interface Tab {
 }
 
 /** Left and right arrows, Home and End move between the tabs. */
-export function Tabs({ tabs, first, label }: { tabs: Tab[]; first: string; label: string }) {
-  const [selected, setSelected] = useState(first);
+export function Tabs(props: {
+  tabs: Tab[];
+  selected: string;
+  onSelect: (id: string) => void;
+  label: string;
+  /** Shown beside the tabs. */
+  tools?: ReactNode;
+}) {
+  const { tabs, selected, onSelect, label } = props;
   const id = useId();
 
   const move = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -26,29 +33,32 @@ export function Tabs({ tabs, first, label }: { tabs: Tab[]; first: string; label
     const next = to === undefined ? undefined : tabs[to];
     if (!next) return;
     event.preventDefault();
-    setSelected(next.id);
+    onSelect(next.id);
     document.getElementById(`${id}-tab-${next.id}`)?.focus();
   };
 
   return (
     <div>
-      <div role="tablist" aria-label={label} className={styles.list} onKeyDown={move}>
-        {tabs.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            id={`${id}-tab-${tab.id}`}
-            aria-selected={tab.id === selected}
-            aria-controls={`${id}-panel-${tab.id}`}
-            tabIndex={tab.id === selected ? 0 : -1}
-            onClick={() => {
-              setSelected(tab.id);
-            }}
-          >
-            {tab.label}
-          </button>
-        ))}
+      <div className={styles.bar}>
+        <div role="tablist" aria-label={label} className={styles.list} onKeyDown={move}>
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              id={`${id}-tab-${tab.id}`}
+              aria-selected={tab.id === selected}
+              aria-controls={`${id}-panel-${tab.id}`}
+              tabIndex={tab.id === selected ? 0 : -1}
+              onClick={() => {
+                onSelect(tab.id);
+              }}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        {props.tools}
       </div>
       {tabs.map((tab) => (
         <div

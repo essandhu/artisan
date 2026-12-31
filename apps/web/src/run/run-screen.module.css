@@ -146,9 +146,51 @@
   align-items: start;
 }
 
+/* The preview at full size: a small headline, and nothing else but what needs the person. */
+.main[data-full="true"] {
+  --preview-height: max(320px, calc(100dvh - 190px));
+
+  gap: 12px;
+  padding-top: 16px;
+  padding-bottom: 0;
+}
+
+.main[data-full="true"] .title {
+  display: none;
+}
+
+.main[data-full="true"] h1 {
+  margin-top: 0;
+  font-size: 28px;
+}
+
+.main[data-full="true"] .hero {
+  align-items: center;
+}
+
+.main[data-full="true"] .hero > :first-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: baseline;
+}
+
+.main[data-full="true"] .detail {
+  margin-top: 0;
+}
+
+.main[data-full="true"] .columns {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 @media (max-width: 900px) {
   .columns {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* What the agent makes comes before the list of how. */
+  .columns[data-preview="true"] .results {
+    order: -1;
   }
 }
 

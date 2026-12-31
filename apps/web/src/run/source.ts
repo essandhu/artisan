@@ -1,4 +1,4 @@
-import type { AgentTextChunk, Limits, RunEvent } from "@artisan/core";
+import type { AgentTextChunk, Limits, PreviewState, RunEvent } from "@artisan/core";
 
 /**
  * What a person can ask of a run. The ids are idempotency keys, so sending a command again does
@@ -31,6 +31,8 @@ export interface RunSource {
   subscribe(onChange: () => void): () => void;
   /** Rejects with `CommandRefusedError` when the run cannot do it. */
   send(command: RunCommand): Promise<void>;
+  /** Starts the app that the agent at work is changing, and says where to see it. */
+  openPreview?(): Promise<PreviewState>;
 }
 
 /** Its message is written for the person who sent the command. */

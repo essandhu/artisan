@@ -111,9 +111,13 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 - [ ] **11. Claude agent. Plan first.** Run the Claude Agent SDK inside the sandbox behind the runner interface, with steering, stopping and a spending limit. Enforce the limit and record spend from what the proxy measured. The agent's own `usage` events are only for display. Before recording or resuming a transcript that a sandbox names, check that it belongs to that attempt, or store it from the control plane and assign its id there. Save real runs as recordings.
   - Needs: 9b, 10
-  - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, an attempt that reaches its limit stops even if it reports no spend, and a transcript from another run is refused.
+  - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, an attempt that reaches its limit stops even if it reports no spend, a transcript from another run is refused, and the problems with the preview listed below are fixed, each with a test.
   - Also record `file.changed`, which nothing does yet.
   - End each of the agent's messages with a new line, and report an action only after all of the text before it ([decision 15](../decisions/0015-agent-text.md)).
+  - Fix these as part of this task, before the preview shows a real agent's app ([decision 18](../decisions/0018-app-preview.md), "Limits"). They came up in task 14, and fake agents do not trigger them:
+    - The app's page can take the keyboard focus from the web app for a few seconds after a click in it. Words meant for the agent can then land in the page.
+    - Connection hints and speculation rules in the page might reach other servers, or carry small amounts of data in name lookups. Check this in a normal browser window.
+    - A page built to use WebRTC can send data, such as the repo's code, to any server. The policy has no rule for it that Chromium knows.
   - Fix these in the control plane before a real agent runs, each with a failing test first. The last review of task 5 found them, and fake agents do not trigger them:
     - An agent that is out of reach for about 30 seconds has its spending ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661454)).
     - An agent that finishes while out of reach has its result or question ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670823)).
@@ -123,7 +127,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 ### Brief to pull request
 
-- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)). It cannot list runs either, so a live run is opened by its address. The live view approves a brief without showing it, and calls the work after the run's id, until the brief has a title.
+- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)) and can include a preview command and port ([decision 18](../decisions/0018-app-preview.md)). It cannot list runs either, so a live run is opened by its address. The live view approves a brief without showing it, and calls the work after the run's id, until the brief has a title.
   - Needs: 7c, 11
   - Done when: each input type produces a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
   - Spends tokens.
@@ -132,10 +136,11 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 9a, 10
   - Done when: failing checks block the pull request, a retry finds the existing one instead of opening another, and a push to main is refused.
 
-- [ ] **14. App preview.** Show the sandbox's running app inside the live view, in a sandboxed frame on a separate origin.
+- [x] **14. App preview.** Show the sandbox's running app inside the live view, in a sandboxed frame on a separate origin.
   - Needs: 7a, 8
   - Done when: the preview updates as the agent edits, and its page cannot reach the web app's session or API.
-  - The view has an empty Preview tab for this. Once there is a preview, open runs on that tab instead of Changes, and show it above the activity on a phone. Add the buttons for phone width and full size from the approved mockup.
+  - Once there is a preview, runs show that tab instead of Changes, and on a phone it is above the activity. It has the buttons for phone width and full size from the approved mockup.
+  - A repo's settings hold the command that starts its app, and its port ([decision 18](../decisions/0018-app-preview.md)). Nothing writes those settings yet, which is part of task 12.
 
 - [ ] **14b. Comment on the preview. Plan first.** Let a person click an element in the preview and write what should change. Send it to the agent as a message that names the element, its file and its component.
   - Needs: 11, 14

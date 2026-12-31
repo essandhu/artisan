@@ -22,11 +22,13 @@ import { ApprovalPanel } from "./approval.tsx";
 import { Activity } from "./activity.tsx";
 import { Chart } from "./chart.tsx";
 import { PauseAskPanel } from "./pause-ask.tsx";
-import { Changes, Checks, Preview } from "./results.tsx";
+import { Preview, PreviewTools } from "./preview.tsx";
+import { Changes, Checks } from "./results.tsx";
 import styles from "./run-screen.module.css";
 import { CommandRefusedError, type RunSource } from "./source.ts";
 import { UsagePanel } from "./usage.tsx";
-import { buildRunView, isActive } from "./view.ts";
+import { usePreview } from "./use-preview.ts";
+import { buildRunView, isActive, workingAgent } from "./view.ts";
 import { detailOf, headlineOf, pauseAskOf } from "./words.ts";
 
 /** Sends a command, and says whether it was accepted. */
@@ -56,6 +58,18 @@ export function RunScreen(props: {
     if (takesFocus) heading.current?.focus();
   }, [takesFocus]);
   useKeptFocus(heading);
+
+  const preview = usePreview(source, workingAgent(view));
+  // Once there was one, the run stays on that tab, also between two agents.
+  const [hadPreview, setHadPreview] = useState(false);
+  if (!hadPreview && preview && preview.state !== "none" && preview.state !== "off") {
+    setHadPreview(true);
+  }
+  const [chosenTab, setChosenTab] = useState<string | null>(null);
+  const tab = chosenTab ?? (hadPreview ? "preview" : "changes");
+  const [size, setSize] = useState({ isPhone: false, isFull: false });
+  const isPreviewShown = tab === "preview" && preview?.state === "ready";
+  const isFull = isPreviewShown && size.isFull;
 
   const send: Send = async (ask) => {
     try {
@@ -100,7 +114,7 @@ export function RunScreen(props: {
         </div>
       </header>
 
-      <main className={styles.main}>
+      <main className={styles.main} data-full={isFull}>
         <div className={styles.hero}>
           <div>
             <p className={styles.title}>{view.title}</p>
@@ -188,16 +202,36 @@ export function RunScreen(props: {
         {ask && (
           <PauseAskPanel key={view.segments.at(-1)?.id} ask={ask} view={view} send={sendAll} />
         )}
-        <Chart view={view} />
-        <div className={styles.columns}>
-          <Activity view={view} send={send} />
+        {/* Hidden and not removed, so that a half-written message is still there afterwards. */}
+        <div hidden={isFull}>
+          <Chart view={view} />
+        </div>
+        <div className={styles.columns} data-preview={hadPreview}>
+          <div hidden={isFull}>
+            <Activity view={view} send={send} />
+          </div>
           <section aria-label="Results" className={styles.results}>
             <Tabs
               label="Results"
-              // Until task 14 there is no preview to open on.
-              first="changes"
+              selected={tab}
+              onSelect={setChosenTab}
+              tools={isPreviewShown && <PreviewTools size={size} onChange={setSize} />}
               tabs={[
-                { id: "preview", label: "Preview", content: <Preview /> },
+                {
+                  id: "preview",
+                  label: "Preview",
+                  content: (
+                    <Preview
+                      preview={preview}
+                      isPhone={size.isPhone}
+                      empty={
+                        source.openPreview
+                          ? "The app shows here while an agent is working on it."
+                          : "A recorded run has no preview."
+                      }
+                    />
+                  ),
+                },
                 {
                   id: "changes",
                   label: `Changes ${String(view.files.length)}`,

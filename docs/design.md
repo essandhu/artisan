@@ -457,6 +457,8 @@ The screen gets everything from `buildRunView` in `apps/web`, which works out wh
 
 The playback adds real events when a person pauses, stops or resumes, so a recording behaves as a live run would. It also keeps to the limits: no agent or check starts without room for it, and new limits apply from the next one. A recording holds only one course of events, so past its end nothing can continue, and the view says so.
 
+The Preview tab shows the app in the agent's sandbox, which changes as the agent edits. The control plane starts the app when the view asks for it, and passes the page on through a gate, because an agent wrote it ([decision 18](decisions/0018-app-preview.md)).
+
 ### Several people at once
 
 - **Plans have versions.** Approving or editing names the version seen. If someone has changed it since, the harness rejects the action and shows the difference.
@@ -485,7 +487,7 @@ The harness treats everything inside a sandbox as untrusted, including the repo'
 | Repo content is sent elsewhere | Only listed hosts are reachable, by name and never by IP range | An allowed host, such as a package registry, could still receive data |
 | The agent weakens its own checks | Workflow comes from main; checks run in a clean sandbox against locked tests | Weak tests still pass weak code |
 | Bad code reaches main | Only the integrator can push, and only to its own branches; main is protected on GitHub | A person can approve a bad change |
-| A preview page attacks the web app | Previews use a separate domain, a sandboxed frame and short-lived links | Anyone holding a live link can open it until it expires |
+| A preview page attacks the web app | Each preview has a site of its own, a sandboxed frame, a link that ends with its sandbox, and a policy that lets the page connect only to its own app ([decision 18](decisions/0018-app-preview.md)) | Anyone on this machine who holds a live link can open it until then, and WebRTC is not covered by the policy |
 
 - **GitHub access:** a GitHub App installed only on chosen repos. Sandboxes get read access to one repo; the integrator gets write access.
 - **Sign-in:** GitHub login with an allowlist of accounts.

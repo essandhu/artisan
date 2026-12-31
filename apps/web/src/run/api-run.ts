@@ -1,4 +1,4 @@
-import type { AgentTextChunk, ApiAddresses, Commands, RunEvent } from "@artisan/core";
+import type { AgentTextChunk, ApiAddresses, Commands, PreviewState, RunEvent } from "@artisan/core";
 
 import { CommandRefusedError, type RunCommand, type RunFeed, type RunSource } from "./source.ts";
 
@@ -87,6 +87,15 @@ export class ApiRun implements RunSource {
     const reason = this.#isOver ? "This run has ended." : whyRefused(command, error.code);
     if (reason !== null) throw new CommandRefusedError(reason);
     throw new Error(error.message);
+  }
+
+  async openPreview(): Promise<PreviewState> {
+    const response = await fetch(`${this.#commands}/preview`, {
+      method: "POST",
+      signal: AbortSignal.timeout(COMMAND_MS),
+    });
+    if (!response.ok) throw new Error(`The preview answered ${String(response.status)}`);
+    return (await response.json()) as PreviewState;
   }
 
   get #isOver(): boolean {

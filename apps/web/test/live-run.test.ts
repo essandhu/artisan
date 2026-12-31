@@ -1,6 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { createRequire } from "node:module";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -108,7 +109,9 @@ const it = test.extend<{ page: Page }>({
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("console", (message) => {
-      if (message.type() === "error") errors.push(message.text());
+      // The app in a preview has errors of its own, such as when its sandbox ends before its frame.
+      const isOurs = !/^http:\/\/[0-9a-f]{32}\.localhost:/.test(message.location().url);
+      if (message.type() === "error" && isOurs) errors.push(message.text());
     });
     await provide(page);
     await page.close();
@@ -433,6 +436,203 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     await page.reload();
     await headline(page, "Stopped");
     expect(await page.getByRole("region", { name: "Activity" }).innerText()).toBe(activity);
+  });
+
+  /** The page that the agent is changing, once it shows. */
+  const appIn = async (page: Page) => {
+    const frame = page.frameLocator("iframe[title='App preview']");
+    await frame.getByRole("heading", { name: "Orders" }).waitFor();
+    const found = page.frames().find((other) => other !== page.mainFrame());
+    if (!found) throw new Error("There is no frame");
+    return { frame, app: found };
+  };
+
+  it("shows the app as the agent edits it, at the size that a person wants", async ({ page }) => {
+    await page.goto(await offerRun(4));
+    await headline(page, "Waiting for approval");
+    await page.getByRole("tab", { name: "Changes 0", selected: true }).waitFor();
+    await button(page, "Approve and start").click();
+    await page.getByRole("tab", { name: "Preview", selected: true }).waitFor();
+    const { frame } = await appIn(page);
+    const download = frame.getByRole("button", { name: "Download CSV" });
+    expect(await download.count()).toBe(0);
+
+    const message = page.getByLabel("Message the agent");
+    await message.fill("Half a mess");
+    const width = async () => (await page.locator("iframe").boundingBox())?.width ?? 0;
+    const usual = await width();
+    await button(page, "Full size").click();
+    expect(await width()).toBeGreaterThan(usual);
+    expect(await message.isVisible()).toBe(false);
+    expect(await button(page, "Stop").isVisible()).toBe(true);
+    await button(page, "Phone width").click();
+    expect(await width()).toBe(390);
+    expect(await problemsForAccessibility(page)).toEqual([]);
+    await button(page, "Leave full size").click();
+    await button(page, "Phone width").click();
+    expect(await width()).toBe(usual);
+    expect(await message.inputValue()).toBe("Half a mess");
+
+    await download.waitFor();
+    await button(page, "Usage").click();
+    await download.click();
+    expect(await page.getByRole("dialog").count()).toBe(0);
+
+    // Its sandbox ends with the agent.
+    await headline(page, "Opening the pull request");
+    await page.getByText("The app shows here while an agent is working on it.").waitFor();
+    expect(await page.locator("iframe").count()).toBe(0);
+  });
+
+  it("puts the preview above the activity on a phone", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(await offerRun(1));
+    await button(page, "Approve and start").click();
+    await appIn(page);
+    const top = async (name: string) =>
+      (await page.getByRole("region", { name }).boundingBox())?.y ?? NaN;
+    expect(await top("Results")).toBeLessThan(await top("Activity"));
+    expect(await button(page, "Full size").count()).toBe(0);
+    const { scrollWidth, clientWidth } = await page.evaluate(() => document.documentElement);
+    expect(scrollWidth).toBe(clientWidth);
+  });
+
+  // The browser reports each thing that it refuses, so this has its own page.
+  test("keeps the page of the app away from the web app, its session and the API", async () => {
+    const context = await (browser as Browser).newContext();
+    context.setDefaultTimeout(20_000);
+    const page = await context.newPage();
+    const url = await offerRun(1);
+    await page.goto(url);
+    await context.addCookies([{ name: "session", value: "private", url: address }]);
+    await page.evaluate(() => {
+      localStorage.setItem("session", "private");
+    });
+    await button(page, "Approve and start").click();
+    const { app } = await appIn(page);
+    const { host, origin } = new URL(app.url());
+    expect(host).toMatch(/^[0-9a-f]{32}\.localhost:/);
+
+    const reached: string[] = [];
+    page.on("response", (response) => {
+      if (response.frame() === app && !response.url().startsWith(origin)) {
+        reached.push(response.url());
+      }
+    });
+    const api = `http://127.0.0.1:${String(port)}${new URL(url).pathname}`;
+    const found = await app.evaluate(
+      async ([web = "", api = ""]) => {
+        const attempt = async (work: () => unknown) => {
+          try {
+            return await work();
+          } catch (error) {
+            return (error as Error).name;
+          }
+        };
+        const load = (tag: "img" | "iframe" | "script", src: string) =>
+          new Promise((resolve) => {
+            const element = document.createElement(tag);
+            element.onload = () => {
+              resolve(`${tag} loaded`);
+            };
+            element.onerror = () => {
+              resolve("refused");
+            };
+            element.src = src;
+            document.body.append(element);
+            setTimeout(resolve, 1000, "refused");
+          });
+        document.cookie = "planted=1; path=/";
+        document.cookie = "planted-above=1; path=/; domain=localhost";
+        const stop = {
+          method: "POST",
+          headers: { "idempotency-key": "6d0f0f5e-8d3b-4c6e-9a43-0d4c5f1f0a11" },
+          body: "{}",
+        };
+        return {
+          cookies: document.cookie,
+          stored: localStorage.getItem("session"),
+          parent: await attempt(() => window.parent.document.title),
+          storage: await attempt(() => window.parent.localStorage.length),
+          top: await attempt(() => {
+            window.top?.location.assign("about:blank");
+            return "moved";
+          }),
+          popup: window.open(web) === null,
+          web: await attempt(() => fetch(web)),
+          events: await attempt(() => fetch(`${api}/events`)),
+          eventsUnread: await attempt(() => fetch(`${api}/events`, { mode: "no-cors" })),
+          stop: await attempt(() => fetch(`${api}/stop`, stop)),
+          preview: await attempt(() =>
+            fetch(`${api}/preview`, { method: "POST", mode: "no-cors" }),
+          ),
+          image: await load("img", `${api}/events`),
+          script: await load("script", `${web}/x.js`),
+          worker: await attempt(() => navigator.serviceWorker.register("/sw.js")),
+        };
+      },
+      [address, api],
+    );
+    expect(found).toEqual({
+      // Browsers give a page on another site no cookies in a frame, not even its own.
+      cookies: "",
+      stored: null,
+      parent: "SecurityError",
+      storage: "SecurityError",
+      top: "SecurityError",
+      popup: true,
+      web: "TypeError",
+      events: "TypeError",
+      eventsUnread: "TypeError",
+      stop: "TypeError",
+      preview: "TypeError",
+      image: "refused",
+      script: "refused",
+      worker: "TypeError",
+    });
+    const cookies = await context.cookies(address);
+    expect(cookies.map(({ name }) => name)).toEqual(["session"]);
+
+    // Its own site is still open to it, also in a frame.
+    const own = await app.evaluate(async () => {
+      const frame = document.createElement("iframe");
+      frame.src = "/";
+      document.body.append(frame);
+      await new Promise((resolve) => (frame.onload = resolve));
+      return frame.contentDocument?.querySelector("h1")?.textContent;
+    });
+    expect(own).toBe("Orders");
+
+    // Nor may its frame go to a server beside the gate, where a page would have no policy, or become
+    // the web app, where a click would count as the person's own.
+    let isFound = false;
+    const beside = createHttpServer((_, res) => {
+      isFound = true;
+      res.end("no policy here");
+    }).listen(0, "127.0.0.1");
+    await once(beside, "listening");
+    const { port: besidePort } = beside.address() as AddressInfo;
+    await app.evaluate(
+      (to) => {
+        location.href = to;
+      },
+      `http://x.localhost:${String(besidePort)}/`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(isFound).toBe(false);
+    beside.close();
+    await page.reload();
+    const again = await appIn(page);
+    await again.app.evaluate((web) => {
+      location.href = web;
+    }, address);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    expect(reached).toEqual([]);
+    expect(page.frames().map((frame) => frame.url())).not.toContain(`${address}/`);
+    await headline(page, "Building");
+    const response = await page.request.get(address);
+    expect(response.headers()["content-security-policy"]).toContain("frame-ancestors 'none'");
+    await context.close();
   });
 
   it("takes a double click as one command", async ({ page }) => {
