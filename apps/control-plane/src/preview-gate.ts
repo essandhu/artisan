@@ -43,6 +43,7 @@ const NOT_PASSED_BACK = [
   "reporting-endpoints",
   "nel",
   "link",
+  "speculation-rules",
 ];
 /** They keep the app out of the frame or send reports too. */
 const DIRECTIVES_NOT_PASSED_BACK = ["frame-ancestors", "report-uri", "report-to"];

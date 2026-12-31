@@ -133,6 +133,7 @@ it("lets the web app show the page, and keeps the page from connecting elsewhere
       "default-src 'none'; report-uri https://evil.example/",
     );
     res.setHeader("link", "<https://data.evil.example>; rel=preconnect");
+    res.setHeader("speculation-rules", '"https://evil.example/rules.json"');
     res.setHeader("content-security-policy", [
       "img-src 'self'; Frame-Ancestors 'none'; report-uri https://evil.example/",
       "frame-ancestors 'none'",

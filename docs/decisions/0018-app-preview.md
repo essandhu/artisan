@@ -21,7 +21,8 @@
 - A page gets nothing from other servers, such as fonts or scripts from a public address.
 - Browsers give the page no cookies, because it is a frame from another site. An app that needs them, such as for signing in, does not work in the preview. Local storage works, and starts empty for each agent.
 - The policy does not cover WebRTC, which Chromium has no rule for, so a page made for that could still send data out.
-- The policy may not cover connection hints either, such as `<link rel="preconnect">` and `dns-prefetch`. A page could then put a small amount of data in the names it asks the browser to look up. The gate drops the `Link` header, but leaves such tags in the page alone.
+- The policy may not cover connection hints or speculation rules, such as `<link rel="preconnect">` and `dns-prefetch`. A page could then put a small amount of data in the names it asks the browser to look up. The gate drops the headers for them, but leaves such tags in the page alone. A trial in headless Chromium settled nothing, because it did not act on them without the policy either.
+- For a few seconds after a click in the page, Chromium lets the page take the keyboard focus from the web app. What someone types to the agent could then land in the page, and an open panel closes. Handing the focus back whenever the frame takes it was tried, and still lost text in some runs.
 - The app shares the sandbox's memory and ports with the agent. If the agent starts the same app, one of the two may not get its port.
 - The gate passes requests on over plain HTTP, which is what the Docker provider needs. A hosted provider with addresses of its own needs more (task 16).
 - Chromium finds `*.localhost` by itself. Other browsers have not been tried.
