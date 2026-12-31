@@ -1,6 +1,7 @@
 export * from "./budget.ts";
 export { migrate } from "./migrate.ts";
 export * from "./model-use.ts";
+export * from "./repo.ts";
 export {
   readRunEvents,
   readRunFeed,
