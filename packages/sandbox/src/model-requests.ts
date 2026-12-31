@@ -155,8 +155,8 @@ function check(request: Fields, isCount: boolean): CheckedRequest {
     if (!names) refuse(`context edits of the kind "${type}"`);
     allowOnly(edit, names, `context edits of the kind "${type}"`);
   }
-  list(request["tools"] ?? []).forEach(checkTool);
-  const found = { images: 0, hasPdf: false };
+  const found: Found = { images: 0, hasPdf: false, tools: new Map(), references: [] };
+  for (const tool of list(request["tools"] ?? [])) checkTool(tool, found);
   checkContent(request["system"] ?? [], found);
   for (const message of list(request["messages"])) {
     allowOnly(message, MESSAGE_FIELDS, "a message");
@@ -175,7 +175,10 @@ function check(request: Fields, isCount: boolean): CheckedRequest {
 
   const body = JSON.stringify(request);
   // No token is shorter than a byte. A PDF is compressed, so its size says nothing.
-  const size = Buffer.byteLength(body) + found.images * IMAGE_TOKENS + EXTRA_TOKENS;
+  let size = Buffer.byteLength(body) + found.images * IMAGE_TOKENS + EXTRA_TOKENS;
+  // The API may write out the whole tool each time that it is named.
+  const largest = Math.max(0, ...found.tools.values());
+  for (const name of found.references) size += found.tools.get(name) ?? largest;
   const input = found.hasPdf ? MAX_INPUT_TOKENS : Math.min(size, MAX_INPUT_TOKENS);
   const tokens = { ...NO_TOKENS, write1h: input, output: maxOutputTokens };
   return {
@@ -240,15 +243,27 @@ function allowOnly(value: unknown, names: ReadonlySet<string>, where: string): v
 const kindOf = (value: unknown): string => String(fields(value)["type"]);
 
 /** Allows only tools that run in the sandbox. The API's servers run some of the others. */
-function checkTool(tool: unknown): void {
+function checkTool(tool: unknown, { tools }: Found): void {
   const { type = null, name } = fields(tool);
   if (type !== null && type !== "custom") refuse(`the tool type ${JSON.stringify(type)}`);
   allowOnly(tool, TOOL_FIELDS, "a tool");
   if (typeof name !== "string") refuse("a tool without a name");
+  const size = Buffer.byteLength(JSON.stringify(tool));
+  tools.set(name, Math.max(size, tools.get(name) ?? 0));
+}
+
+/** What a request holds that costs more than its size says. */
+interface Found {
+  images: number;
+  hasPdf: boolean;
+  /** The size of each tool that it defines. */
+  tools: Map<string, number>;
+  /** The names of tools that it refers to, once for each time. */
+  references: string[];
 }
 
 /** Goes through a message, and everything inside it. */
-function checkContent(content: unknown, found: { images: number; hasPdf: boolean }): void {
+function checkContent(content: unknown, found: Found): void {
   if (typeof content === "string") return;
   for (const block of list(content)) {
     const type = kindOf(block);
@@ -257,6 +272,9 @@ function checkContent(content: unknown, found: { images: number; hasPdf: boolean
     allowOnly(block, names, `content of the kind "${type}"`);
     const { source, content: inner, tool } = fields(block);
     switch (type) {
+      case "tool_reference":
+        found.references.push(String(fields(block)["tool_name"]));
+        break;
       case "tool_result":
       case "search_result":
         checkContent(inner ?? [], found);
@@ -264,8 +282,9 @@ function checkContent(content: unknown, found: { images: number; hasPdf: boolean
       case "tool_addition":
       case "tool_removal":
         allowOnly(tool, new Set(["type", "name", "definition"]), `a "${type}"`);
-        if (kindOf(tool) === "tool_definition") checkTool(fields(tool)["definition"]);
+        if (kindOf(tool) === "tool_definition") checkTool(fields(tool)["definition"], found);
         else if (kindOf(tool) !== "tool_reference") refuse("tools from another server");
+        else found.references.push(String(fields(tool)["name"]));
         break;
       case "image":
         requireInside(source, ["base64"], type);
@@ -382,8 +401,8 @@ export class CostReader {
       ? 1
       : REGION_FACTOR;
     if (!this.#hasEnded) {
-      const most = costOf(model, { ...billed, output: maxOutputTokens }, factor);
-      return { microUsd: Math.min(most, maxMicroUsd) };
+      // Even if that is more than was expected, because the API says how much it read.
+      return { microUsd: costOf(model, { ...billed, output: maxOutputTokens }, factor) };
     }
     const tokens = {
       input: billed.input,

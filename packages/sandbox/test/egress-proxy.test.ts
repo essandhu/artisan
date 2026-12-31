@@ -277,7 +277,8 @@ it("keeps a connection open while hundreds at once are broken off", async () => 
   const open = sandbox();
   const request = http.request({ createConnection: open, ...messages }).end(ASK);
   const [response] = (await once(request, "response")) as [IncomingMessage];
-  for (let round = 0; round < 20; round++) {
+  // More than the thousand that Node allows by default.
+  for (let round = 0; round < 6; round++) {
     const closed = Array.from({ length: 400 }, async () => {
       const stream = open();
       setImmediate(() => stream.destroy());

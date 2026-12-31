@@ -157,6 +157,31 @@ it.each([
   parsing.mockRestore();
 });
 
+it("counts a tool again each time that a request refers to it", () => {
+  const large = { name: "large", description: "a".repeat(10_000), input_schema: {} };
+  const most = (...content: object[]) => check({ tools: [large], ...says(...content) }).maxMicroUsd;
+  const none = most();
+  // Sonnet's price for keeping each byte for an hour, in a region that costs more.
+  const once = 10_000 * 4 * 1.1;
+  const reference = { type: "tool_reference", tool_name: "large" };
+  expect(most(reference, reference) - none).toBeGreaterThan(2 * once);
+  const result = { type: "tool_result", tool_use_id: "t", content: [reference] };
+  expect(most(result) - none).toBeGreaterThan(once);
+  const added = { type: "tool_addition", tool: { type: "tool_reference", name: "large" } };
+  expect(most(added) - none).toBeGreaterThan(once);
+  // A name that it does not define could stand for any of its tools.
+  expect(most({ ...reference, tool_name: "other" }) - none).toBeGreaterThan(once);
+});
+
+it("counts all that the API says it read before it was cut off, even if that is unexpected", () => {
+  const { maxMicroUsd, ...request } = check();
+  const reader = new CostReader({ ...request, maxMicroUsd }, "text/event-stream");
+  const message = { usage: { input_tokens: 500_000, output_tokens: 1 } };
+  reader.add(Buffer.from(`event: message_start\ndata: ${JSON.stringify({ message })}\n\n`));
+  expect(maxMicroUsd).toBeLessThan(1_000_000);
+  expect(reader.cost(false).microUsd).toBe(500_000 * 2 + 1000 * 10);
+});
+
 it("does not take text for values", () => {
   const text = 'a, "b", [c], {d} \\ '.repeat(100_000);
   expect(JSON.parse(check(says({ type: "text", text })).body)).toMatchObject(
