@@ -436,10 +436,8 @@ export class RunWorkflow {
   }
 
   /** Tries more than once, because a call that failed may still have made the sandbox. */
-  #createSandbox(runId: string, { purpose, workId }: SandboxUse, minutes: number) {
-    return this.#retry("create-sandbox", () =>
-      this.#outside.createSandbox(`${runId}/${workId}/sandbox`, purpose, minutes),
-    );
+  #createSandbox(runId: string, use: SandboxUse, minutes: number) {
+    return this.#retry("create-sandbox", () => this.#outside.createSandbox(runId, use, minutes));
   }
 
   /**

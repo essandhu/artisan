@@ -9,7 +9,7 @@ import { afterEach, expect, it } from "vitest";
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
 import { serveWorld } from "./remote.ts";
 import { useRuns } from "./runs.ts";
-import { SETUP } from "./setup.ts";
+import { paidBy, SETUP } from "./setup.ts";
 import { agent, finished, usage, World } from "./world.ts";
 
 const database = useDatabase();
@@ -230,7 +230,7 @@ it.each([
     // The same key still finds the sandbox that the first server asked for.
     const sandbox = await world.sandboxes.create({
       ...SETUP.sandbox,
-      network: SETUP.agentNetwork,
+      network: paidBy(runId, "attempt-1"),
       idempotencyKey: `${runId}/${work}/sandbox`,
       maxMinutes: 1,
     });

@@ -3,6 +3,7 @@ export * from "./code.ts";
 export * from "./commands.ts";
 export * from "./events.ts";
 export * from "./input.ts";
+export * from "./model-use.ts";
 export * from "./run-state.ts";
 export * from "./sandbox.ts";
 export * from "./secrets.ts";

@@ -1,6 +1,8 @@
 import {
   inTransaction,
+  modelLedger,
   moneyLeft,
+  readModelUse,
   readMonthBudget,
   readRunBudget,
   setMonthLimit,
@@ -69,6 +71,46 @@ it("counts an attempt in the month it started, in UTC", async () => {
   expect(await readMonthBudget(pool)).toEqual(before);
   await addAttempt("months", "this", { ...attempt, start: month });
   expect((await readMonthBudget(pool)).spentMicroUsd).toBe(before.spentMicroUsd + 7);
+});
+
+it("counts what was measured, even when an agent reports nothing or too little", async () => {
+  await addRun("measured");
+  const start = "clock_timestamp()";
+  await addAttempt("measured", "silent", { reserved: 600, spent: 0, start, minutes: 1 });
+  await addAttempt("measured", "going", { reserved: 300, spent: 20, start });
+  const ledger = modelLedger(pool);
+  const ask = async (attemptId: string, id: string, maxMicroUsd: number) => {
+    const chargedTo = { runId: "measured", attemptId };
+    await ledger.start({ id, chargedTo, model: "claude-haiku-5-5", maxMicroUsd });
+  };
+  const before = await readMonthBudget(pool);
+  await ask("silent", "one", 500);
+  const tokens = { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 };
+  await ledger.end("one", { microUsd: 70, tokens });
+  await ask("silent", "cut-off", 90);
+  await ledger.end("cut-off", { microUsd: 80 });
+  await ask("going", "two", 100);
+  await ledger.end("two", { microUsd: 50, tokens });
+
+  expect(await readModelUse(pool, "measured", "silent")).toEqual({
+    ...{ spentMicroUsd: 150, heldMicroUsd: 0, tokens },
+  });
+  const run = await readRunBudget(pool, "measured");
+  expect(run).toMatchObject({ spentMicroUsd: 150 + 50, heldMicroUsd: 300 - 50 });
+  expect((await readMonthBudget(pool)).spentMicroUsd).toBe(before.spentMicroUsd + 150 + 50 - 20);
+
+  // Its harness was killed, so nobody will ever say what it cost.
+  await ask("silent", "never-ends", 40);
+  expect((await readRunBudget(pool, "measured")).heldMicroUsd).toBe(250 + 40);
+  expect(await readModelUse(pool, "measured", "silent")).toMatchObject({ heldMicroUsd: 40 });
+  // What an attempt under way has reserved covers it, unless it could cost more.
+  await ask("going", "covered", 200);
+  expect((await readRunBudget(pool, "measured")).heldMicroUsd).toBe(250 + 40);
+  await ask("going", "too-much", 100);
+  expect((await readRunBudget(pool, "measured")).heldMicroUsd).toBe(300 + 40);
+
+  await expect(ledger.end("one", { microUsd: 0 })).rejects.toThrow("no unfinished request");
+  await expect(ask("unknown", "three", 1)).rejects.toThrow("foreign key");
 });
 
 it("uses the newest monthly limit and keeps the old ones", async () => {

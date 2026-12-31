@@ -97,7 +97,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Give agents and checks separate network settings. A check runs code that an agent wrote and has no attempt to count spend against, so its sandbox gets no model key.
   - Done when: a test finds no key in the sandbox's environment, files or processes, an unlisted host is refused, and a direct IP address is refused.
 
-- [ ] **9b. Count model use.** Measure each attempt's model use in the proxy, because a cost reported from inside the sandbox can be false. The approach was agreed with 9a.
+- [ ] **9b. Count model use.** Measure each attempt's model use in the proxy, because a cost reported from inside the sandbox can be false. The approach was agreed with 9a ([decision 18](../decisions/0018-model-use.md)).
   - Needs: 9a
   - Before a request goes out, save the most it could cost under its attempt. Replace that with the real cost when the answer ends. If the harness crashes or the answer is cut off, the highest possible cost stays.
   - Refuse requests that make the model's own servers fetch an address, because that gets around the list of hosts: web search, web fetch, hosted code execution, remote MCP servers, and images or files given as an address. Refuse models with no known price, and options that change the price.
@@ -113,6 +113,8 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Needs: 9b, 10
   - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, an attempt that reaches its limit stops even if it reports no spend, and a transcript from another run is refused.
   - Also record `file.changed`, which nothing does yet.
+  - Set `CLAUDE_CODE_MAX_OUTPUT_TOKENS` lower. The SDK asks for up to 128,000 tokens of output, which could cost $1.41 with Sonnet. That is more than a run's usual limit, so one request that is cut off would end the run ([decision 18](../decisions/0018-model-use.md)).
+  - Give the control plane an `EgressProxy` with the real key and `modelLedger`. Nothing outside the tests makes one yet.
   - End each of the agent's messages with a new line, and report an action only after all of the text before it ([decision 15](../decisions/0015-agent-text.md)).
   - Fix these in the control plane before a real agent runs, each with a failing test first. The last review of task 5 found them, and fake agents do not trigger them:
     - An agent that is out of reach for about 30 seconds has its spending ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661454)).

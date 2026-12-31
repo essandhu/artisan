@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
 import { useRuns } from "./runs.ts";
-import { SETUP, TIMING } from "./setup.ts";
+import { paidBy, SETUP, TIMING } from "./setup.ts";
 import { agent, endless, finished, usage, World } from "./world.ts";
 
 // Many steps, each with several transactions, can be slow on a busy machine.
@@ -142,7 +142,7 @@ describe("a run", () => {
       .filter(({ idempotencyKey }) => idempotencyKey.startsWith("networks/"))
       .map(({ network }) => network);
     expect(networks).toEqual([
-      SETUP.agentNetwork,
+      paidBy("networks", "attempt-1"),
       { ...SETUP.checkNetwork, injectedCredentials: [] },
     ]);
   });

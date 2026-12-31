@@ -21,5 +21,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [15](0015-agent-text.md) | Store what agents write line by line, with a place among the events |
 | [16](0016-egress-proxy.md) | Run the egress proxy in the harness, and pass connections to it out of a sandbox without a network |
 | [17](0017-live-run-from-the-api.md) | Read a live run with `fetch`, and let hidden pages go |
+| [18](0018-model-use.md) | Count model use in the egress proxy, and allow only requests whose cost is known |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.

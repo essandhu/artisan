@@ -20,7 +20,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { duplexPair, pipeline, type Duplex } from "node:stream";
 
-import { holdSecrets, type SandboxSpec } from "@artisan/core";
+import { holdSecrets, type ChargedTo, type ModelLedger, type SandboxSpec } from "@artisan/core";
+
+import { checkRequest, CostReader, RefusedRequest, type Cost } from "./model-requests.ts";
 
 /** Where the proxy listens inside a sandbox. Keep this the same as in docker-helper.ts. */
 export const PROXY_PORT = 3128;
@@ -29,9 +31,15 @@ const NO_LIMIT = 2 ** 31;
 /** What a sandbox is given in place of a key, for programs that refuse to start without one. */
 const PLACEHOLDER = "added-by-the-egress-proxy";
 
+/** The largest request to a model, and the most that all of them may hold in memory at once. */
+const MAX_REQUEST_BYTES = 32_000_000;
+const MAX_WAITING_BYTES = 128_000_000;
+/** The API's own status for having too much to do. */
+const OVERLOADED = 529;
+
 type Network = SandboxSpec["network"];
 
-/** A key that the proxy adds to requests, and all that it may be used for. */
+/** A key for a model that the proxy adds to requests, and all that it may be used for. */
 export interface Credential {
   value: string;
   /** The only host that ever receives it. */
@@ -54,6 +62,8 @@ export const anthropicKey = (value: string): Credential => ({
 export interface EgressProxyOptions {
   /** By the name that a `CredentialRef` uses. */
   credentials?: Record<string, Credential>;
+  /** Where the cost of using the model is kept. Needed with any credential. */
+  ledger?: ModelLedger;
   /** Tests use these to put a server of their own in place of the internet. */
   outside?: { lookup?: LookupFunction; port?: number; ca?: string };
 }
@@ -71,8 +81,15 @@ export class EgressProxy {
   readonly #lookup: LookupFunction;
   readonly #port: number;
   readonly #agent: https.Agent;
+  readonly #ledger: ModelLedger | undefined;
+  /** How much of requests to the model has arrived that was not checked yet. */
+  #waitingBytes = 0;
 
-  constructor({ credentials = {}, outside = {} }: EgressProxyOptions = {}) {
+  constructor({ credentials = {}, ledger, outside = {} }: EgressProxyOptions = {}) {
+    if (!ledger && Object.keys(credentials).length > 0) {
+      throw new Error("The egress proxy needs a ledger to use a credential");
+    }
+    this.#ledger = ledger;
     this.#credentials = new Map(Object.entries(credentials));
     for (const [name, { host }] of this.#credentials) {
       if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`"${name}" cannot name a credential`);
@@ -82,18 +99,21 @@ export class EgressProxy {
     holdSecrets([...this.#credentials.values()].map(({ value }) => value));
     this.#lookup = outside.lookup ?? onlyPublic(systemLookup);
     this.#port = outside.port ?? 443;
-    this.#agent = new https.Agent({ keepAlive: true, ...(outside.ca && { ca: outside.ca }) });
+    // Each request gets a new connection. An old one may break as a request is sent, and then nobody
+    // knows whether that request will be charged.
+    this.#agent = new https.Agent(outside.ca ? { ca: outside.ca } : {});
   }
 
   /** Fails if a sandbox could not be given this network, or would get more than it seems to. */
   check({ allowedHosts, injectedCredentials }: Network): void {
     allowedHosts.forEach(requireHost);
-    for (const { name, host } of injectedCredentials) {
+    for (const { name, host, chargedTo } of injectedCredentials) {
       const credential = this.#credentials.get(name);
       if (!credential) throw new Error(`The egress proxy has no credential named "${name}"`);
       if (credential.host !== host) {
         throw new Error(`The credential "${name}" is for ${credential.host}, not for ${host}`);
       }
+      if (!chargedTo) throw new Error(`Nothing says which attempt pays for using "${name}"`);
     }
     // Inside an encrypted connection the proxy could not see what is sent, or with whose key. That
     // matters just as much in a sandbox that is not given this one.
@@ -221,16 +241,13 @@ export class EgressProxy {
 
   #addCredential(request: IncomingMessage, response: ServerResponse, network: Network) {
     const refuse = (status: number, message: string) => {
-      // What is left of the request is not read, so the connection cannot be used again.
-      response.writeHead(status, { "content-type": "application/json", connection: "close" });
-      const error = { type: "egress_proxy_error", message };
-      response.end(JSON.stringify({ type: "error", error }));
+      sendError(response, status, message);
     };
     const [, name = "", path = "", query = ""] =
       /^\/([^/?]+)(\/[^?]*)(\?.*)?$/.exec(request.url ?? "") ?? [];
-    const isGiven = network.injectedCredentials.some((credential) => credential.name === name);
-    const credential = isGiven ? this.#credentials.get(name) : undefined;
-    if (!credential) {
+    const given = network.injectedCredentials.find((credential) => credential.name === name);
+    const credential = given && this.#credentials.get(name);
+    if (!given || !credential) {
       refuse(403, "The egress proxy allows only HTTPS to listed hosts");
       return;
     }
@@ -239,25 +256,137 @@ export class EgressProxy {
       return;
     }
 
+    if (!["", "?beta=true"].includes(query)) {
+      refuse(403, "The egress proxy does not allow these options in the address");
+      return;
+    }
+    const { chargedTo } = given;
+    if (!chargedTo) {
+      refuse(403, "Nothing says which attempt pays for this request");
+      return;
+    }
+    const isCount = path.endsWith("/count_tokens");
+    void this.#askModel(request, response, {
+      credential,
+      path: path + query,
+      isCount,
+      chargedTo,
+    }).catch((error: unknown) => {
+      if (response.headersSent) response.destroy();
+      else if (error instanceof RefusedRequest) refuse(400, error.message);
+      else refuse(503, "The egress proxy could not note what this request may cost");
+    });
+  }
+
+  /**
+   * Notes the most that a request can cost, sends it, and replaces that with what it did cost. In
+   * between, whatever ends this process leaves the highest cost in place.
+   */
+  async #askModel(
+    request: IncomingMessage,
+    response: ServerResponse,
+    { credential, path, isCount, chargedTo }: ModelCall,
+  ): Promise<void> {
+    const { body, ...priced } = checkRequest(await this.#readBody(request), { isCount });
+    const id = randomUUID();
+    const ledger = isCount ? undefined : this.#ledger;
+    await ledger?.start({ id, chargedTo, model: priced.model, maxMicroUsd: priced.maxMicroUsd });
+    const end = (cost: Cost) => {
+      // If this fails, the highest cost stays.
+      ledger?.end(id, cost).catch((error: unknown) => {
+        console.error("Could not save what a request to the model cost:", error);
+      });
+    };
+    if (response.destroyed) {
+      end({ microUsd: 0 });
+      return;
+    }
+
     const { host, header, value } = credential;
     const outgoing = https.request({
-      ...{ host, port: this.#port, method: request.method, path: path + query },
-      headers: { ...forwarded(request.headers), host, [header]: value },
+      ...{ host, port: this.#port, method: request.method, path },
+      headers: {
+        ...forModel(request.headers),
+        ...{ host, [header]: value, "content-type": "application/json" },
+        "content-length": Buffer.byteLength(body),
+      },
       agent: this.#agent,
       lookup: this.#lookup,
     });
+    let wasReached = false;
+    outgoing.on("socket", (socket) => {
+      socket.once("secureConnect", () => (wasReached = true));
+    });
+    let readCost: (() => Cost) | undefined;
+    outgoing.on("close", () => {
+      end(readCost?.() ?? { microUsd: wasReached ? priced.maxMicroUsd : 0 });
+    });
     outgoing.on("error", () => {
-      if (response.headersSent) response.destroy();
-      else refuse(502, `The egress proxy could not reach ${host}`);
+      if (response.headersSent || response.destroyed) response.destroy();
+      else sendError(response, 502, `The egress proxy could not reach ${host}`);
     });
     outgoing.on("response", (answer) => {
-      response.writeHead(answer.statusCode ?? 502, forwarded(answer.headers));
+      const status = answer.statusCode ?? 502;
+      if (status === 200) {
+        const reader = new CostReader(priced, answer.headers["content-type"]);
+        answer.on("data", (piece: Buffer) => {
+          reader.add(piece);
+        });
+        readCost = () => reader.cost(answer.complete);
+      } else if ((status >= 400 && status < 500) || status === OVERLOADED) {
+        // Turned away before the model saw it. After other errors, it may have been at work.
+        readCost = () => ({ microUsd: 0 });
+      }
+      response.writeHead(status, forwarded(answer.headers));
       pipeline(answer, response, () => undefined);
     });
     // Nobody is waiting for the answer any more, so it must not go on costing money.
     response.on("close", () => outgoing.destroy());
-    pipeline(request, outgoing, () => undefined);
+    outgoing.end(body);
   }
+
+  /** The whole request has to be here before it can be checked. */
+  async #readBody(request: IncomingMessage): Promise<Buffer> {
+    const pieces: Buffer[] = [];
+    let size = 0;
+    try {
+      for await (const piece of request as AsyncIterable<Buffer>) {
+        size += piece.length;
+        this.#waitingBytes += piece.length;
+        if (size > MAX_REQUEST_BYTES || this.#waitingBytes > MAX_WAITING_BYTES) {
+          throw new RefusedRequest("The request is too large for the egress proxy");
+        }
+        pieces.push(piece);
+      }
+      return Buffer.concat(pieces);
+    } finally {
+      this.#waitingBytes -= size;
+    }
+  }
+}
+
+interface ModelCall {
+  credential: Credential;
+  path: string;
+  isCount: boolean;
+  chargedTo: ChargedTo;
+}
+
+function sendError(response: ServerResponse, status: number, message: string) {
+  // What is left of the request is not read, so the connection cannot be used again.
+  response.writeHead(status, { "content-type": "application/json", connection: "close" });
+  const error = { type: "egress_proxy_error", message };
+  response.end(JSON.stringify({ type: "error", error }));
+}
+
+/** The API could otherwise be told to charge someone else, or to answer in a way we cannot read. */
+function forModel(headers: IncomingHttpHeaders): IncomingHttpHeaders {
+  const kept = Object.entries(forwarded(headers)).filter(
+    ([name]) =>
+      !["accept-encoding", "content-encoding", "content-length"].includes(name) &&
+      (!name.startsWith("anthropic-") || ["anthropic-version", "anthropic-beta"].includes(name)),
+  );
+  return { ...Object.fromEntries(kept), "accept-encoding": "identity" };
 }
 
 /**
