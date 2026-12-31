@@ -240,6 +240,8 @@ it("refuses a network that is not what it seems", () => {
   const elsewhere = [{ name: "model", host: "registry.example.com" }];
   expect(check({ injectedCredentials: elsewhere })).toThrow("is for api.anthropic.com");
   expect(check({ allowedHosts: [MODEL.host] })).toThrow("cannot be an allowed host too");
+  const unused = { allowedHosts: [MODEL.host], injectedCredentials: [] };
+  expect(check(unused)).toThrow("cannot be an allowed host too");
 });
 
 it("has its keys removed from everything that is stored", () => {
@@ -269,6 +271,12 @@ it.each([
   ["::1", false],
   ["::ffff:127.0.0.1", false],
   ["64:ff9b::7f00:1", false],
+  ["64:ff9b::1", false],
+  ["64:ff9b::a9fe:a9fe", false],
+  ["64:ff9b:1::808:808", false],
+  // How some IPv6 networks reach the public 8.8.8.8.
+  ["64:ff9b::808:808", true],
+  ["64:ff9b::8.8.8.8", true],
   ["fd00::1", false],
   ["fe80::1", false],
   ["2002:7f00:1::", false],

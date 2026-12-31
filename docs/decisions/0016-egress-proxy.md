@@ -5,7 +5,7 @@
 - `EgressProxy` in `packages/sandbox` runs in the harness and decides what gets out. Keys are only in the harness's memory. Docker never has them.
 - Listed hosts are reached as through any HTTPS proxy, by exact name and on port 443. The proxy looks the name up itself, and refuses one that leads to this machine or a private network.
 - A request that needs a key goes to `http://127.0.0.1:3128/<credential>/…`. The proxy removes every key and cookie the sandbox sent, adds the real key, and sends the request to that credential's one host. Only the requests that the credential names are allowed. For the model these are sending a message and counting tokens.
-- The host of a credential cannot be listed too. Inside an encrypted connection the proxy could not see what is sent, or with whose key.
+- The host of a credential cannot be listed too. Inside an encrypted connection the proxy could not see what is sent, or with whose key. This holds for every credential the proxy has, also in a sandbox that does not get it.
 - Commands get `HTTPS_PROXY`, `ANTHROPIC_BASE_URL` and a placeholder for the key, so ordinary tools and the Claude Agent SDK need no setup. A command's own variables come first.
 - The control plane has one network setting for agents and another for checks. The one for checks has no place for credentials.
 - What a sandbox may reach is kept in a label on its container, by name only. After a restart, the harness serves the sandbox again at the first call that starts or follows a command in it.

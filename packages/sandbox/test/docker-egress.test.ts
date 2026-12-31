@@ -242,6 +242,17 @@ it("serves a sandbox after the proxy failed to start at first", async () => {
   expect(await node(ref, ASK_MODEL, other)).toBe("200 reached /v1/messages");
 });
 
+it("gives up when the proxy never becomes ready, and can be asked again", async () => {
+  const proxy = makeProxy();
+  const other = new DockerSandboxProvider(proxy, { proxyStartMs: 3000 });
+  const wanted = spec();
+  vi.spyOn(proxy, "serve").mockImplementationOnce(() => () => undefined);
+  await expect(other.create(wanted)).rejects.toMatchObject({ code: "unavailable" });
+  const ref = await other.create(wanted);
+  created.push(ref);
+  expect(await node(ref, ASK_MODEL, other)).toBe("200 reached /v1/messages");
+});
+
 const HARNESS = fileURLToPath(new URL("./harness.ts", import.meta.url));
 
 it.each([
@@ -278,6 +289,33 @@ it("serves a sandbox again after the harness was killed", async () => {
       expect(await node(ref, ASK_MODEL)).toBe("200 reached /v1/messages");
     }, 20_000);
     expect(keys).toEqual([KEY]);
+  } finally {
+    harness.kill("SIGKILL");
+  }
+});
+
+it("does not take another program on its port for the proxy", async () => {
+  const wanted = spec();
+  const harness = spawn(process.execPath, [HARNESS, JSON.stringify(wanted)], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  try {
+    const [line] = (await once(harness.stdout, "data")) as [Buffer];
+    const ref = JSON.parse(line.toString()) as SandboxRef;
+    created.push(ref);
+    harness.kill("SIGKILL");
+    await vi.waitFor(async () => {
+      expect(await docker("top", ref.id, "-eo", "pid,args")).not.toContain("serve-proxy 3128");
+    }, 10_000);
+    const code =
+      'http.createServer((_, response) => response.end("mine")).listen(3128, "127.0.0.1")';
+    await docker("exec", "--detach", "--user=1000", ref.id, "node", "-e", code);
+    await vi.waitFor(() => docker("exec", ref.id, "node", "-e", 'fetch("http://127.0.0.1:3128")'));
+
+    const other = new DockerSandboxProvider(makeProxy(), { proxyStartMs: 3000 });
+    await expect(run(ref, ["true"], other)).rejects.toThrow("held by another program");
+    await docker("exec", "--user=1000", ref.id, "sh", "-c", "kill -9 -1").catch(() => undefined);
+    expect(await node(ref, ASK_MODEL, other)).toBe("200 reached /v1/messages");
   } finally {
     harness.kill("SIGKILL");
   }

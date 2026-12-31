@@ -32,6 +32,7 @@ const USER = 1000;
 const HOME = "/workspace";
 const STATE = "/artisan";
 const PORT_IN_USE = 4;
+const PORT_TAKEN = 5;
 
 /** How often a create tries again after it finds an old sandbox with the same key. */
 const MAX_STARTS = 3;
@@ -43,8 +44,6 @@ const LABEL = "artisan.sandbox";
 const EXPIRES_LABEL = "artisan.expires";
 /** What the sandbox may reach, so that a harness that restarts can serve it again. Holds no keys. */
 const NETWORK_LABEL = "artisan.network";
-/** How long a new sandbox may take until its programs can use the proxy. */
-const PROXY_START_MS = 30_000;
 /** How long to wait before looking whether another harness still serves the sandbox. */
 const PROXY_TAKEN_MS = 5000;
 /**
@@ -157,10 +156,13 @@ export class DockerSandboxProvider implements SandboxProvider {
   readonly #nodes = new Map<string, string>();
   readonly #previews = new Set<Preview>();
   /** Whether this Docker lets a container's own processes be spared when memory runs out. */
+  readonly #proxyStartMs: number;
   #sparesProcesses: Promise<boolean | undefined> | undefined;
 
-  constructor(proxy = new EgressProxy()) {
+  /** A call fails if a sandbox's programs cannot use the proxy within `proxyStartMs`. */
+  constructor(proxy = new EgressProxy(), { proxyStartMs = 30_000 } = {}) {
     this.#proxy = proxy;
+    this.#proxyStartMs = proxyStartMs;
   }
 
   async create(spec: SandboxSpec): Promise<SandboxRef> {
@@ -483,11 +485,21 @@ export class DockerSandboxProvider implements SandboxProvider {
     // A call that waits for it sees the failure.
     ready.catch(() => undefined);
     let isReady = false;
+    let problem: unknown = new SandboxError(
+      "unavailable",
+      "The egress proxy did not start in time",
+    );
+    // Whatever holds it up. Later, no call is waiting, and Docker may take as long as it needs.
+    const timer = setTimeout(() => {
+      close(problem);
+    }, this.#proxyStartMs);
     const onReady = () => {
       isReady = true;
+      clearTimeout(timer);
       resolve(undefined);
     };
     const close = (error: unknown) => {
+      clearTimeout(timer);
       if (this.#wires.get(ref.id) === wire) this.#wires.delete(ref.id);
       reject(error);
       closing.abort();
@@ -498,7 +510,6 @@ export class DockerSandboxProvider implements SandboxProvider {
         close(lostError(ref));
       },
     };
-    const startBy = Date.now() + PROXY_START_MS;
     const keep = async () => {
       while (!signal.aborted) {
         let wait = 100;
@@ -509,9 +520,8 @@ export class DockerSandboxProvider implements SandboxProvider {
             wait = PROXY_TAKEN_MS;
           }
         } catch (error) {
-          const isLost = error instanceof SandboxError && error.code === "lost";
-          // A call is waiting only the first time. Later, Docker may take as long as it needs.
-          if (isLost || (!isReady && Date.now() > startBy)) close(error);
+          if (error instanceof SandboxError && error.code === "lost") close(error);
+          problem = error;
           wait = 1000;
         }
         // Like the proxy itself, this keeps the harness running only while a call waits for it.
@@ -549,6 +559,10 @@ export class DockerSandboxProvider implements SandboxProvider {
       });
       const { code, stderr } = await ended;
       if (code === PORT_IN_USE) return true;
+      if (code === PORT_TAKEN) {
+        const message = `Port ${String(PROXY_PORT)}, where the egress proxy must listen, is held by another program in the sandbox`;
+        throw new SandboxError("unavailable", message);
+      }
       if (code !== 0 && !isPaused(stderr)) throw await this.#explain(ref, stderr);
       return false;
     } finally {

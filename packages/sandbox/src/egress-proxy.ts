@@ -94,10 +94,12 @@ export class EgressProxy {
       if (credential.host !== host) {
         throw new Error(`The credential "${name}" is for ${credential.host}, not for ${host}`);
       }
-      // Inside an encrypted connection the proxy could not see what is sent, or with whose key.
-      if (allowedHosts.includes(host)) {
-        throw new Error(`${host} gets a credential, so it cannot be an allowed host too`);
-      }
+    }
+    // Inside an encrypted connection the proxy could not see what is sent, or with whose key. That
+    // matters just as much in a sandbox that is not given this one.
+    for (const { host } of this.#credentials.values()) {
+      if (!allowedHosts.includes(host)) continue;
+      throw new Error(`${host} gets a credential, so it cannot be an allowed host too`);
     }
   }
 
@@ -298,10 +300,21 @@ for (const [address, bits] of [
 const PUBLIC_IPV6 = new BlockList();
 PUBLIC_IPV6.addSubnet("2000::", 3, "ipv6");
 
-export const isPublic = (address: string): boolean =>
-  isIPv4(address)
-    ? !NOT_PUBLIC.check(address, "ipv4")
-    : PUBLIC_IPV6.check(address, "ipv6") && !NOT_PUBLIC.check(address, "ipv6");
+/** Some networks without IPv4 give an IPv4 address this way, and pass on what is sent there. */
+const HOLDS_IPV4 = new BlockList();
+HOLDS_IPV4.addSubnet("64:ff9b::", 96, "ipv6");
+
+export function isPublic(address: string): boolean {
+  if (isIPv4(address)) return !NOT_PUBLIC.check(address, "ipv4");
+  if (HOLDS_IPV4.check(address, "ipv6")) {
+    // A URL always writes an address in the same way.
+    const { hostname } = new URL(`http://[${address}]`);
+    const [, high = "0", low = "0"] = /::(\w+):(\w+)\]$/.exec(hostname) ?? [];
+    const [a, b] = [parseInt(high, 16), parseInt(low, 16)];
+    return isPublic([a >> 8, a & 255, b >> 8, b & 255].join("."));
+  }
+  return PUBLIC_IPV6.check(address, "ipv6") && !NOT_PUBLIC.check(address, "ipv6");
+}
 
 /**
  * Fails for a name that leads to this machine or its own network, because whoever controls a listed

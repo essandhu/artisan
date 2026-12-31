@@ -30,6 +30,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import { get } from "node:http";
 import { connect as connectHttp2 } from "node:http2";
 import { connect, createServer, type Socket } from "node:net";
 import { constants as system } from "node:os";
@@ -46,6 +47,7 @@ const USER = 1000;
 const HOME = "/workspace";
 /** The harness reads these when `serve-proxy` ends or is ready. */
 const PORT_IN_USE = 4;
+const PORT_TAKEN = 5;
 const READY_PATH = "/ready";
 /** With fewer left than this, helpers could soon not start, so commands are ended. */
 const MIN_FREE_PROCESSES = 256;
@@ -625,6 +627,16 @@ async function relay(port: number) {
   process.exit(1);
 }
 
+/** Whether a helper listens on this port, and not a command, because those never run as root. */
+function isHelperOn(port: number): boolean {
+  const address = `0100007F:${port.toString(16).toUpperCase().padStart(4, "0")}`;
+  const listening = "0A";
+  return readFileSync("/proc/net/tcp", "utf8")
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .some((parts) => parts[1] === address && parts[3] === listening && parts[7] === "0");
+}
+
 /**
  * Passes every connection to this port on to the harness, where the egress proxy decides about it.
  * This is the only way out of the sandbox. All connections share the one pipe, as streams of HTTP/2.
@@ -632,7 +644,12 @@ async function relay(port: number) {
 async function serveProxy(port: number) {
   const server = createServer({ allowHalfOpen: true });
   server.on("error", (error) => {
-    process.exit(systemCode(error) === "EADDRINUSE" ? PORT_IN_USE : 1);
+    if (systemCode(error) !== "EADDRINUSE") process.exit(1);
+    if (!isHelperOn(port)) process.exit(PORT_TAKEN);
+    // Another helper has the port, but its harness may have gone, or may never have answered.
+    get({ port, host: "127.0.0.1", timeout: 5000 }, () => process.exit(PORT_IN_USE))
+      .on("timeout", () => process.exit(1))
+      .on("error", () => process.exit(1));
   });
   await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   actAsUser();
