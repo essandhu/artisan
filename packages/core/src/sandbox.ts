@@ -6,9 +6,12 @@
  * are tested in `packages/sandbox/test/provider.test.ts`.
  */
 export interface SandboxProvider {
-  /** A retry with the same key returns the same sandbox. */
+  /** A retry with the same key returns the same sandbox, for as long as that sandbox exists. */
   create(spec: SandboxSpec): Promise<SandboxRef>;
-  /** Starts a command without waiting for it. A retry with the same key returns the same command. */
+  /**
+   * Starts a command without waiting for it. A retry with the same key returns the same command.
+   * It ends when its program does, and what it left running in the background may be killed then.
+   */
   exec(ref: SandboxRef, command: Command): Promise<ExecRef>;
   /**
    * Streams a command's output from a byte offset, so a restarted server can reattach.
@@ -19,7 +22,10 @@ export interface SandboxProvider {
   kill(ref: ExecRef): Promise<void>;
   /** Fails with `file_too_large` rather than returning part of a file. */
   readFile(ref: SandboxRef, path: string, maxBytes: number): Promise<Uint8Array>;
-  /** Creates missing folders and replaces existing files. */
+  /**
+   * Creates missing folders and replaces existing files. Refuses all of them if a path does not
+   * plainly name a file, such as `new/../a.txt`.
+   */
   writeFiles(ref: SandboxRef, files: FileInput[]): Promise<void>;
   snapshot(ref: SandboxRef): Promise<SnapshotRef>;
   preview(ref: SandboxRef, port: number): Promise<PreviewUrl>;
