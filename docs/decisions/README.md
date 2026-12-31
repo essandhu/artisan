@@ -11,5 +11,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [5](0005-measure-from-real-use.md) | Measure the harness from real use |
 | [6](0006-low-cost-development.md) | Keep development nearly free |
 | [7](0007-workspace-tooling.md) | Run TypeScript source directly, with one set of checks |
+| [8](0008-events-and-run-states.md) | Change a run's state only through events |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.

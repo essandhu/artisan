@@ -87,7 +87,7 @@ The control plane is a long-running service, separate from the Next.js app, beca
 
 ## Interfaces
 
-Three interfaces keep outside choices replaceable: where code runs, which agent runs, and where input comes from. Each has a fake version for tests, so most of the system can be built without paying for sandboxes or tokens.
+Three interfaces keep outside choices replaceable: where code runs, which agent runs, and where input comes from. Each has a fake version for tests, so most of the system can be built without paying for sandboxes or tokens. The full types are in `packages/core`.
 
 ### Sandbox provider
 
@@ -95,9 +95,10 @@ Three interfaces keep outside choices replaceable: where code runs, which agent 
 interface SandboxProvider {
   create(spec: SandboxSpec): Promise<SandboxRef>;
   exec(ref: SandboxRef, command: Command): Promise<ExecRef>;
-  // Reattaches to a running command after a server restart.
+  // Reattaches to a command after a server restart. The last chunk is always its exit.
   output(ref: ExecRef, afterByte: number): AsyncIterable<OutputChunk>;
-  readFile(ref: SandboxRef, path: string): Promise<Uint8Array>;
+  kill(ref: ExecRef): Promise<void>; // stops one command, keeps the sandbox
+  readFile(ref: SandboxRef, path: string, maxBytes: number): Promise<Uint8Array>;
   writeFiles(ref: SandboxRef, files: FileInput[]): Promise<void>;
   snapshot(ref: SandboxRef): Promise<SnapshotRef>;
   preview(ref: SandboxRef, port: number): Promise<PreviewUrl>;
@@ -111,7 +112,17 @@ interface SandboxSpec {
   network: { allowedHosts: string[]; injectedCredentials: CredentialRef[] };
   maxMinutes: number;
 }
+
+interface Command {
+  idempotencyKey: string; // a retried exec returns the same command
+  argv: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  maxSeconds: number;
+}
 ```
+
+Errors are typed, because a lost sandbox and an unavailable provider need different responses.
 
 The first provider runs Docker containers on the developer's own machine, with a small local proxy standing in for hosted egress control. Hosted providers follow for the stage 1 trial, demos and team use.
 
@@ -126,28 +137,37 @@ interface AgentRunner {
 }
 
 interface AgentWork {
-  role: "planner" | "test-author" | "implementer" | "reviewer";
+  idempotencyKey: string; // a retried start returns the same agent
+  model: string;
+  role: "brief-writer" | "planner" | "test-author" | "implementer" | "reviewer";
   instructions: string;
   acceptanceCriteria: Criterion[];
   references: ArtifactRef[];
   editablePaths: string[];
   resumeFrom?: TranscriptRef;
-  limits: { usd: number; minutes: number };
+  limits: { microUsd: number; minutes: number };
 }
 ```
+
+The agent's own events come from inside the sandbox, so the control plane checks each one and then writes the matching run event itself. Each steering message has an id, so a retry cannot deliver it twice.
 
 The Claude Agent SDK is the first real runner. A fake runner replays recorded runs, so tests use no tokens. A custom agent loop could later sit behind the same interface and be compared with it.
 
 ### Input source
 
 ```ts
-interface InputSource {
-  kind: "text" | "image" | "file" | "github-issue"; // later: figma, sketch, linear
-  load(ref: string): Promise<BriefMaterial[]>;
+type RunInput = // later: figma, sketch, linear
+  | { kind: "text"; text: string }
+  | { kind: "image" | "file"; artifact: ArtifactRef }
+  | { kind: "github-issue"; repo: string; number: number };
+
+interface InputSource<K extends RunInput["kind"]> {
+  kind: K;
+  load(input: Extract<RunInput, { kind: K }>): Promise<BriefMaterial[]>;
 }
 ```
 
-Every source produces the same brief material, marked with where it came from. Adding Figma later means writing one more source, with no change to planning.
+Every source produces the same brief material, marked with where it came from. Only text the person typed is trusted, and everything else is marked as outside data. Adding Figma later means writing one more source, with no change to planning.
 
 ## Data model and event log
 
@@ -174,12 +194,17 @@ interface RunEvent {
   actor: { kind: "user" | "agent" | "system"; id: string };
   taskId?: string;
   attemptId?: string;
-  type: string;        // e.g. "task.started", "check.failed", "file.changed"
+  type: string;        // e.g. "attempt.started", "check.finished", "file.changed"
   version: number;     // version of this event type's payload
   payload: unknown;    // validated against a shared schema for `type`
 }
 ```
 
+Stage 1 has 28 event types, defined with their schemas in `packages/core/src/events.ts`. An event with a missing, unknown or invalid field is rejected.
+
+- **State changes:** only an event can change a run's state, through `applyRunEvent` in `packages/core`. A replay therefore always reaches the stored state.
+- **Authority:** each type names who may record it. Approving, editing, steering, resuming, stopping and raising limits need a user, so hidden instructions cannot approve a run.
+- **Money:** amounts are whole millionths of a dollar. An attempt's cost is recorded as a running total, so a repeated report cannot count twice.
 - **Live updates:** the browser loads the current state, then streams events after the last `seq` it has. After a dropped connection it asks for what it missed.
 - **Replay:** the timeline applies the same events in order, so a recorded run plays in the browser with no backend.
 - **Agent text:** streamed words are grouped into short chunks and stored apart from the main log. Full transcripts go to object storage.
@@ -187,30 +212,56 @@ interface RunEvent {
 
 ## Run lifecycle, recovery and budgets
 
-A run always ends in a pull request, a deliberate stop, or a pause that says what it needs. A person can also pause or stop a run at any point.
+A run always ends in a pull request, a deliberate stop, or a pause that says what it needs. There is no "failed" state: an unexpected error pauses the run with a reason.
 
 ```mermaid
 stateDiagram-v2
   direction LR
-  brief: Drafting brief
-  review: Plan in review
-  running: Running tasks
-  checks: Final checks
-  paused: Paused for input
+  drafting: Drafting
+  approval: Waiting for approval
+  running: Running
+  checking: Checking
+  paused: Paused
   stopped: Stopped
   pr: Pull request open
-  [*] --> brief
-  brief --> review
-  review --> running
-  running --> checks
-  checks --> running: a check fails
-  checks --> pr: all pass
-  running --> paused: stuck or over budget
-  paused --> running: answered
+  [*] --> drafting
+  drafting --> approval
+  approval --> running: approved
+  running --> checking
+  checking --> running: a check fails
+  checking --> pr: all pass
+  drafting --> paused
+  running --> paused
+  checking --> paused
+  paused --> drafting
+  paused --> running
+  paused --> checking
+  drafting --> stopped
+  approval --> stopped
+  running --> stopped
+  checking --> stopped
   paused --> stopped
 ```
 
-If final checks fail, the run goes back to running tasks with the failure attached. Review comments on the pull request can start a follow-up task in the same run.
+| From | To | Event |
+| --- | --- | --- |
+| (new) | Drafting | `run.created` |
+| Drafting | Waiting for approval | `run.brief_ready` |
+| Waiting for approval | Running | `run.approved` |
+| Running | Checking | `run.checks_started` |
+| Checking | Running | `run.sent_back` |
+| Checking | Pull request open | `run.pull_request_opened` |
+| Drafting, Running, Checking | Paused | `run.paused` |
+| Paused | Drafting, Running or Checking | `run.resumed` |
+| Every state except Pull request open | Stopped | `run.stopped` |
+
+- **Waiting for approval:** in stage 1 a person approves the brief and its limits, and the harness creates one task. From stage 4 the same state also covers the plan.
+- **Pausing and stopping:** a person can stop a run in any state until its pull request opens, and pause it while it is drafting, running or checking. The run counts as paused or stopped only once its agent has stopped, so nothing is running or spending. Until then it shows the request, and no new attempt or check starts.
+- **Late requests:** a stop replaces a pause. A pause is dropped if the draft finishes first. Once the harness has begun pushing the branch, it finishes opening the pull request.
+- **Resuming:** a run returns to the state it paused in. A run paused while checking can also go back to running, so the agent can fix a failure or act on a message.
+- **Failed checks:** the run goes back to running with the failure attached.
+
+Stopped and Pull request open are final in stage 1. Later, review comments on the pull request can start a follow-up task in the same run.
 
 ### Recovery
 
@@ -230,7 +281,7 @@ The times and limits above are starting values to tune during stage 2.
 
 ### Budgets
 
-Every run has limits on money, time and number of sandboxes. The defaults are $1 per run and $20 per month across all runs, including tests of the harness itself. Reaching the monthly limit blocks new runs until someone raises it. The orchestrator reserves an attempt's budget before starting it, so parallel tasks cannot overspend together. It warns at 80% and starts nothing new once the remaining budget is reserved. Any attempt that reaches its own limit saves and stops.
+Every run has limits on money, time and number of sandboxes. The defaults are $1 per run and $20 per month across all runs, including tests of the harness itself. Reaching the monthly limit blocks new runs until someone raises it. The orchestrator reserves an attempt's budget before starting it, so parallel tasks cannot overspend together. Drafting the brief is an attempt too, so its cost is reserved and counted the same way. It warns at 80% and starts nothing new once the remaining budget is reserved. Any attempt that reaches its own limit saves and stops.
 
 ### Models and cost
 
