@@ -17,6 +17,11 @@ export class StaleBriefError extends Error {
   override readonly name = "StaleBriefError";
 }
 
+/** A run cannot be paused or stopped while an agent or a check may still be working. */
+export class UnfinishedWorkError extends Error {
+  override readonly name = "UnfinishedWorkError";
+}
+
 /**
  * Records an event and every change that follows from it. This is the only way to change a run.
  *
@@ -52,6 +57,9 @@ async function writeEvent(client: ClientBase, event: NewRunEvent): Promise<RunEv
   const run = await lockRun(client, runId);
   const state = applyRunEvent(run?.state ?? null, event);
   if (run) checkBriefVersion(event, run.latestBrief);
+  if (event.type === "run.paused" || event.type === "run.stopped") {
+    await checkWorkEnded(client, runId, event.type);
+  }
 
   const saved = run ? await updateRun(client, runId, state) : await insertRun(client, event, state);
   // Another writer created the run first. It is visible now, so this refuses the event.
@@ -191,6 +199,15 @@ function checkBriefVersion(event: NewRunEvent, latest: number | null) {
   }
 }
 
+async function checkWorkEnded(client: ClientBase, runId: string, type: string) {
+  const { rows } = await client.query<{ id: string }>(
+    `select id from attempt where run_id = $1 and finished_at is null
+     union all select id from check_result where run_id = $1 and finished_at is null limit 1`,
+    [runId],
+  );
+  if (rows[0]) throw new UnfinishedWorkError(`${type} came before ${rows[0].id} had ended`);
+}
+
 interface Saved {
   seq: number;
   at: Date;
@@ -280,12 +297,12 @@ async function applyToTables(client: ClientBase, event: NewRunEvent, at: Date): 
     }
 
     case "attempt.finished": {
-      const { outcome, commit, transcript, question, failure } = event.payload;
+      const { outcome, commit, transcript, question, failure, workedMs } = event.payload;
       const result = await client.query(
         `update attempt set finished_at = $3, outcome = $4, commit = $5, transcript = $6,
-           question = $7, failure = $8
+           question = $7, failure = $8, worked_ms = $9
          where run_id = $1 and id = $2 and finished_at is null`,
-        [runId, event.attemptId, at, outcome, commit, transcript, question, failure],
+        [runId, event.attemptId, at, outcome, commit, transcript, question, failure, workedMs],
       );
       requireOne(result, `Run ${runId} has no unfinished attempt ${event.attemptId}`);
       return;

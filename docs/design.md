@@ -133,6 +133,7 @@ The first provider runs Docker containers on the developer's own machine, with a
 ```ts
 interface AgentRunner {
   start(work: AgentWork, sandbox: SandboxRef): Promise<AgentRef>;
+  find(idempotencyKey: string, sandbox: SandboxRef): Promise<AgentRef | null>;
   events(ref: AgentRef, afterSeq: number): AsyncIterable<AgentEvent>;
   steer(ref: AgentRef, message: SteerMessage): Promise<void>;
   stop(ref: AgentRef, reason: StopReason): Promise<void>;
@@ -171,6 +172,10 @@ interface InputSource<K extends RunInput["kind"]> {
 
 Every source produces the same brief material, marked with where it came from. Only text the person typed is trusted, and everything else is marked as outside data. Adding Figma later means writing one more source, with no change to planning.
 
+### Code transfer
+
+`CodeTransfer` puts a repo into a sandbox at a given commit, and saves an agent's work outside the sandbox as a new one. The integrator will provide the real version, and tests use a fake.
+
 ## Data model and event log
 
 Tables hold the current state, and an append-only event log records how it got there. Both are written in one transaction, so the live view and the stored state cannot disagree.
@@ -204,7 +209,7 @@ interface RunEvent {
 
 Stage 1 has 28 event types, defined with their schemas in `packages/core/src/events.ts`. An event with a missing, unknown or invalid field is rejected.
 
-Stage 1 has tables for repo, run, brief, task, attempt, check result and event, in `packages/db/migrations`. The other records arrive with the features that need them.
+Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, artifact and applied command, in `packages/db/migrations`. The other records arrive with the features that need them.
 
 - **One way to write:** `recordRunEvent` in `packages/db` locks the run, applies the event, updates the tables and adds the event to the log. The caller's transaction commits all of it or none.
 - **Order:** the lock makes writers to one run take turns, so `seq` has no gaps or repeats and times follow the same order.
@@ -266,8 +271,11 @@ stateDiagram-v2
 - **Before approval:** only a brief-writer can start while the run is drafting, so no code is written until a person approves.
 - **Pausing and stopping:** a person can stop a run in any state until its pull request opens, and pause it while it is drafting, running or checking. The run counts as paused or stopped only once its agent has stopped, so nothing is running or spending. Until then it shows the request, and no new attempt or check starts.
 - **Late requests:** a stop replaces a pause. A pause is dropped if the draft finishes first. Once the harness has begun pushing the branch, it finishes opening the pull request.
-- **Resuming:** a run returns to the state it paused in. A run paused while checking can also go back to running, so the agent can fix a failure or act on a message.
-- **Failed checks:** the run goes back to running with the failure attached.
+- **Resuming:** a run returns to the state it paused in. A run paused while checking can also go back to running, so the agent can fix a failure or act on a message. If a message is waiting, it goes back to running unless the person says otherwise, because a check would show the message to nobody.
+- **Failed checks:** the run goes back to running with the failure attached. When a check has failed three times since a person last stepped in, the run pauses instead.
+- **Agents that will not stop:** after 30 seconds the harness takes up to 10 more to read what the agent left, then destroys the sandbox. If it cannot confirm that the sandbox is gone, it keeps trying, and the run goes on showing the request.
+- **Late messages:** a message that arrives after the agent has finished goes to a new agent before the checks, as part of its instructions.
+- **Agents that change nothing:** work saved earlier is checked again, because a check can fail for a reason that needs no change. With no work at all, the run pauses.
 
 Stopped and Pull request open are final in stage 1. Later, review comments on the pull request can start a follow-up task in the same run.
 
@@ -278,6 +286,7 @@ Work is saved at the end of every step and every five minutes during long ones. 
 | Failure | How it is noticed | What the harness does |
 | --- | --- | --- |
 | Server restarts | The workflow is unfinished in Postgres | Resumes after the last finished step and reattaches to running commands |
+| Server restarts with changed workflow code | The workflow's version differs | Ends the agent, saves its work and pauses the run, because the saved steps may not match the new code |
 | Sandbox dies | No heartbeat for 60 seconds | Starts a new sandbox from the last save and resumes the transcript |
 | Transcript won't resume | The attempt fails with `resume_failed` | Starts a fresh agent with a written handoff of what is done and left |
 | Agent is stuck | The same check fails three times, or 10 minutes pass with no file change or finished command | Pauses the task and asks a person |
@@ -285,11 +294,15 @@ Work is saved at the end of every step and every five minutes during long ones. 
 
 Any action with an outside effect carries a unique key: creating a sandbox, pushing a branch or opening a pull request. A retry finds the earlier result instead of repeating it.
 
+In stage 1 the harness saves work only when an attempt ends, and pauses the run where the table says it retries or starts a new sandbox. The rest arrives in stage 2.
+
 The times and limits above are starting values to tune during stage 2.
 
 ### Budgets
 
-Every run has limits on money, time and number of sandboxes. The defaults are $1 per run and $20 per month across all runs, including tests of the harness itself. Reaching the monthly limit blocks new runs until someone raises it. The orchestrator reserves an attempt's budget before starting it, so parallel tasks cannot overspend together. Drafting the brief is an attempt too, so its cost is reserved and counted the same way. It warns at 80% and starts nothing new once the remaining budget is reserved. Any attempt that reaches its own limit saves and stops.
+Every run has limits on money, time and number of sandboxes. The defaults are $1, 60 minutes and 8 sandboxes per run, and $20 per calendar month (UTC) across all runs, including tests of the harness itself. Reaching the monthly limit blocks new runs until someone raises it. The orchestrator reserves an attempt's budget before starting it, so parallel tasks cannot overspend together. Drafting the brief is an attempt too, so its cost is reserved and counted the same way. It warns at 80% and starts nothing new once the remaining budget is reserved. Any attempt that reaches its own limit saves and stops.
+
+In stage 1 a run has one task, so an attempt reserves all that is left of the run's limit, or of the month's if that is less. What it does not spend is released when it ends. Minutes count agents and checks at work, not time spent waiting for a person. A cost is known only after it is spent, so an attempt can end slightly over its limit.
 
 ### Models and cost
 

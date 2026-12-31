@@ -13,6 +13,7 @@ import {
   recordRunEvent,
   saveBrief,
   StaleBriefError,
+  UnfinishedWorkError,
 } from "@artisan/db";
 import { describe, expect, it } from "vitest";
 
@@ -404,6 +405,21 @@ describe("attempts and checks", () => {
     const pass = example("check", "check.finished", { result: "passed", exitCode: 0 });
     await expect(record(pass)).rejects.toThrow(/check-1/);
   });
+});
+
+it("refuses to pause or stop a run until its work has ended", async () => {
+  const id = "unfinished";
+  await startRunning(id);
+  await record(example(id, "attempt.started"));
+  for (const type of ["run.paused", "run.stopped"] as const) {
+    await expect(record(example(id, type))).rejects.toThrow(UnfinishedWorkError);
+  }
+  await record(example(id, "attempt.finished"));
+  await record(example(id, "run.checks_started"));
+  await record(example(id, "check.started"));
+  await expect(record(example(id, "run.stopped"))).rejects.toThrow(UnfinishedWorkError);
+  await record(example(id, "check.finished"));
+  await record(example(id, "run.stopped"));
 });
 
 it("refuses impossible rows even from other code", async () => {

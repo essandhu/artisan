@@ -59,11 +59,12 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 ### A run without tokens
 
-- [ ] **5. Run workflow and budgets. Plan first.** Use DBOS to take a run from approved brief to finished checks, with pause, stop, and budget reserved before each attempt. End the agent before recording a pause or stop, because `applyRunEvent` cannot check that ([decision 8](../decisions/0008-events-and-run-states.md)). Write events through the DBOS data source, never in an ordinary DBOS step ([decision 9](../decisions/0009-database-and-event-log.md)).
+- [x] **5. Run workflow and budgets. Plan first.** Use DBOS to take a run from approved brief to finished checks, with pause, stop, and budget reserved before each attempt. End the agent before recording a pause or stop, because `applyRunEvent` cannot check that ([decision 8](../decisions/0008-events-and-run-states.md)). Write events through the DBOS data source, never in an ordinary DBOS step ([decision 9](../decisions/0009-database-and-event-log.md)).
   - Needs: 3, 4
   - Done when: a fake run finishes, an over-budget run pauses without starting anything new, the monthly limit blocks a new run, and a restarted server continues from the last finished step.
 
 - [ ] **6. API and live events.** Add HTTP commands for creating, approving, steering, pausing and stopping a run, plus an event stream that continues from the last `seq` seen. This is the first task to store text a person typed, so also remove known secret patterns before anything is stored. Do it inside `recordRunEvent` and `saveBrief`, so that no caller can skip it, because events and briefs can never be changed afterwards. Keep the removal in one shared function. Any task that stores agent text or transcripts, which do not pass through those two functions, must call it too and test that it does.
+  - DBOS also stores what each workflow is given and what each step returns, which includes an agent's action summaries, questions and failure messages. The `artifact` table stores check output. Remove secrets before both, and include DBOS's tables in the test. Pausing and stopping take no note yet, because it would be stored there too ([decision 11](../decisions/0011-run-workflow-and-budgets.md)).
   - Needs: 5
   - Done when: a client that disconnects mid-run receives every event exactly once after reconnecting, and tests against real Postgres find no known secret pattern in a stored event, brief or table row.
 
@@ -81,6 +82,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 - [ ] **9. Egress proxy. Plan first.** Give sandboxes no direct network access. A proxy outside them allows only listed hosts and adds the model key to matching requests. It also measures each attempt's model use, because a cost reported from inside the sandbox can be false.
   - Needs: 8
   - Done when: a test finds no key in the sandbox's environment, files or processes, an unlisted host is refused, a direct IP address is refused, and an attempt's model use is counted even when the sandbox reports none.
+  - Give agents and checks separate network settings. A check runs code that an agent wrote and has no attempt to count spend against, so its sandbox gets no model key.
 
 - [x] **10. Sample app, in its own repo.** Build a small React app with a fast test suite, one planted bug, and issues for a few features, some overlapping on purpose.
   - Needs: nothing
@@ -89,16 +91,23 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 - [ ] **11. Claude agent. Plan first.** Run the Claude Agent SDK inside the sandbox behind the runner interface, with steering, stopping and a spending limit. Enforce the limit and record spend from what the proxy measured. The agent's own `usage` events are only for display. Before recording or resuming a transcript that a sandbox names, check that it belongs to that attempt, or store it from the control plane and assign its id there. Save real runs as recordings.
   - Needs: 9, 10
   - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, an attempt that reaches its limit stops even if it reports no spend, and a transcript from another run is refused.
+  - Also record `file.changed`, which nothing does yet.
+  - Fix these in the control plane before a real agent runs, each with a failing test first. The last review of task 5 found them, and fake agents do not trigger them:
+    - One dropped connection while reading what an agent left records too little spending ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661564)).
+    - An agent that is out of reach for about 30 seconds has its spending ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661454)).
+    - An agent that finishes while out of reach has its result or question ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670823)).
+    - Slow setup uses up the agent's own time, so a run can keep pausing without getting anywhere ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670744)).
+    - Time when the server was down can count as work after a later deploy ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661646)).
   - Spends tokens: agree an amount first.
 
 ### Brief to pull request
 
-- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts.
+- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria.
   - Needs: 7, 11
   - Done when: each input type produces a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
   - Spends tokens.
 
-- [ ] **13. Integrator. Plan first.** Take committed changes out of the sandbox, run the check command in a clean sandbox, push a branch and open a pull request through a GitHub App.
+- [ ] **13. Integrator. Plan first.** Take committed changes out of the sandbox, run the check command in a clean sandbox, push a branch and open a pull request through a GitHub App. Implement `CodeTransfer` from `packages/core`, and continue the run workflow where it ends today, once the checks have passed.
   - Needs: 9, 10
   - Done when: failing checks block the pull request, a retry finds the existing one instead of opening another, and a push to main is refused.
 

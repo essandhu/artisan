@@ -1,0 +1,374 @@
+import type { ActiveStatus, Limits, RunInput } from "@artisan/core";
+import {
+  inTransaction,
+  joinTransaction,
+  lockMonth,
+  lockRun,
+  moneyLeft,
+  noteCommand,
+  readActiveRuns,
+  readMessage,
+  readMonthBudget,
+  readWaitingMessages,
+  recordRunEvent,
+  setMonthLimit,
+  runExists,
+  type RunView,
+  type Transaction,
+} from "@artisan/db";
+import { DBOS } from "@dbos-inc/dbos-sdk";
+import { NodePostgresDataSource } from "@dbos-inc/node-pg-datasource";
+import { Pool } from "pg";
+
+import { Outside, type OutsideOptions, type Timing } from "./outside.ts";
+import { dollars, LEAST_ATTEMPT_MICRO_USD, system } from "./records.ts";
+import { RunWorkflow } from "./run-workflow.ts";
+import type { Transact } from "./transact.ts";
+import { sourceVersion } from "./version.ts";
+
+/** Eight sandboxes cover drafting and three rounds of building and checking, with one spare. */
+export const DEFAULT_LIMITS: Limits = { microUsd: 1_000_000, minutes: 60, sandboxes: 8 };
+
+const DEFAULT_TIMING: Timing = {
+  pollMs: 1000,
+  stopGraceMs: 30_000,
+  retryMs: 1000,
+  callMs: 120_000,
+  followMs: 30_000,
+};
+
+export interface ControlPlaneOptions extends Omit<OutsideOptions, "timing"> {
+  databaseUrl: string;
+  timing?: Partial<Timing>;
+  /** Tests change this to act as a server with new code. */
+  version?: string;
+}
+
+/** The month's money is spent or reserved, so no new run can be created. */
+export class MonthLimitError extends Error {
+  override readonly name = "MonthLimitError";
+}
+
+/**
+ * What a person can do to a run. `key` is an idempotency key: once a command has taken effect, the
+ * same command sent again with the same key does nothing. One that was refused can be sent again.
+ */
+export interface ControlPlane {
+  /** The run's id is its idempotency key. */
+  createRun(run: {
+    runId: string;
+    userId: string;
+    repoId: string;
+    inputs: RunInput[];
+    limits?: Limits;
+  }): Promise<void>;
+  /** The message's id is its idempotency key. */
+  steerRun(message: {
+    runId: string;
+    userId: string;
+    messageId: string;
+    text: string;
+  }): Promise<void>;
+  approveRun(
+    key: string,
+    approval: { runId: string; userId: string; briefVersion: number; limits: Limits },
+  ): Promise<void>;
+  /** Returns once the request is recorded. The run pauses when its work has ended. */
+  pauseRun(key: string, request: { runId: string; userId: string }): Promise<void>;
+  /** The same, unless nothing is under way. Then the run stops at once. */
+  stopRun(key: string, request: { runId: string; userId: string }): Promise<void>;
+  /**
+   * Goes back to where the run paused, unless `to` says otherwise. A paused check goes back to the
+   * agent if a message is waiting.
+   */
+  resumeRun(
+    key: string,
+    request: { runId: string; userId: string; to?: ActiveStatus },
+  ): Promise<void>;
+  /** Applies from the next attempt or check. */
+  changeLimits(
+    key: string,
+    change: { runId: string; userId: string; limits: Limits },
+  ): Promise<void>;
+  changeMonthLimit(key: string, change: { userId: string; microUsd: number }): Promise<void>;
+  shutdown(): Promise<void>;
+}
+
+/** How often to look for a worker that should have started. */
+const WORKER_TRIES = 10;
+
+const UNFINISHED = ["PENDING", "ENQUEUED", "DELAYED"] as const;
+const isUnfinished = (status: string) => UNFINISHED.some((unfinished) => unfinished === status);
+
+const user = (id: string) => ({ kind: "user", id }) as const;
+const workerId = (run: Pick<RunView, "id" | "stretch">) => `run/${run.id}/${String(run.stretch)}`;
+
+/**
+ * Starts the control plane and continues every run that was under way. There can be only one in a
+ * process, because DBOS is global, and only one for a database.
+ */
+export async function startControlPlane(options: ControlPlaneOptions): Promise<ControlPlane> {
+  const { databaseUrl, model } = options;
+  const timing = { ...DEFAULT_TIMING, ...options.timing };
+  const version = options.version ?? (await sourceVersion());
+
+  const pool = new Pool({ connectionString: databaseUrl });
+  // An idle connection that breaks is replaced, and must not end the process.
+  pool.on("error", (error) => {
+    console.error("Lost an idle database connection:", error.message);
+  });
+  const source = new NodePostgresDataSource("artisan", { connectionString: databaseUrl });
+  const transact: Transact = (name, work) =>
+    source.runTransaction(() => joinTransaction(source.client, work), { name });
+  const run = new RunWorkflow(new Outside({ ...options, timing }, pool), transact, {
+    model,
+    stopGraceMs: timing.stopGraceMs,
+    retryMs: timing.retryMs,
+    callMs: timing.callMs,
+  });
+
+  const work = DBOS.registerWorkflow((runId: string, stretch: number) => run.work(runId, stretch), {
+    name: "work",
+  });
+  const startWork = (runId: string, stretch: number) =>
+    DBOS.startWorkflow(work, { workflowID: workerId({ id: runId, stretch }) })(runId, stretch);
+
+  /** Waits for the workflow that is ending the work, then checks that it did. */
+  const settle = DBOS.registerWorkflow(
+    async (runId: string, stretch: number, hasWorker: boolean) => {
+      // DBOS would wait for ever for a workflow that was never started. A worker that is about to
+      // start gets a moment. One that starts later still finds the request.
+      let exists = false;
+      for (let tries = 0; hasWorker && !exists && tries < WORKER_TRIES; tries++) {
+        if (tries > 0) await DBOS.sleepms(timing.retryMs);
+        exists = (await DBOS.getWorkflowStatus(workerId({ id: runId, stretch }))) !== null;
+      }
+      if (exists) {
+        await DBOS.retrieveWorkflow(workerId({ id: runId, stretch }))
+          .getResult()
+          .catch(() => undefined);
+      }
+      await run.close(runId, stretch);
+    },
+    { name: "settle" },
+  );
+
+  /** Closes a run whose workflow cannot continue. */
+  const recover = DBOS.registerWorkflow(
+    async (runId: string, stretch: number, why: string) => {
+      // If the old code came back, its workflow would otherwise carry on with a run that has moved.
+      if (await DBOS.getWorkflowStatus(workerId({ id: runId, stretch }))) {
+        await DBOS.cancelWorkflow(workerId({ id: runId, stretch }));
+      }
+      await run.close(runId, stretch, why);
+    },
+    { name: "recover" },
+  );
+
+  // These are workflows because each may have to start another one. A crash in between would leave
+  // a run that says it is running with nothing working on it. DBOS stores what they are given, so
+  // none of them takes text that a person typed.
+
+  type Of<K extends keyof ControlPlane> = Parameters<ControlPlane[K]>[1];
+
+  /** Applies a command unless one with this key already was. Then it returns nothing. */
+  const applyOnce = <T>(key: string, apply: (tx: Transaction) => Promise<T>) =>
+    transact("apply-command", async (tx) => ((await noteCommand(tx, key)) ? apply(tx) : null));
+
+  const approve = DBOS.registerWorkflow(
+    async (key: string, { runId, userId, briefVersion, limits }: Of<"approveRun">) => {
+      const stretch = await applyOnce(key, async (tx) => {
+        const { seq } = await recordRunEvent(tx, {
+          type: "run.approved",
+          version: 1,
+          runId,
+          actor: user(userId),
+          payload: { briefVersion, limits },
+        });
+        await recordRunEvent(tx, {
+          type: "task.created",
+          version: 1,
+          runId,
+          actor: system,
+          taskId: "task-1",
+          // Task 12 gives briefs a fixed shape, and so a better title.
+          payload: { title: `Work for ${runId}`, branch: `artisan/${runId}` },
+        });
+        return seq;
+      });
+      if (stretch !== null) await startWork(runId, stretch);
+    },
+    { name: "approve" },
+  );
+
+  const request = async (
+    key: string,
+    runId: string,
+    event: "run.pause_requested" | "run.stop_requested",
+    userId: string,
+  ) => {
+    const settling = await applyOnce(key, async (tx) => {
+      const { status, stretch } = await lockRun(tx, runId);
+      const isActive = status === "drafting" || status === "running" || status === "checking";
+      const stopsNow = event === "run.stop_requested" && !isActive;
+      const type = stopsNow ? "run.stopped" : event;
+      const actor = user(userId);
+      await recordRunEvent(tx, { type, version: 1, runId, actor, payload: {} });
+      // Approving or resuming into any other state starts a worker, if perhaps a moment later.
+      return stopsNow ? null : { stretch, hasWorker: status !== "drafting" };
+    });
+    if (settling) await DBOS.startWorkflow(settle)(runId, settling.stretch, settling.hasWorker);
+  };
+  const pause = DBOS.registerWorkflow(
+    (key: string, { runId, userId }: Of<"pauseRun">) =>
+      request(key, runId, "run.pause_requested", userId),
+    { name: "pause" },
+  );
+  const stop = DBOS.registerWorkflow(
+    (key: string, { runId, userId }: Of<"stopRun">) =>
+      request(key, runId, "run.stop_requested", userId),
+    { name: "stop" },
+  );
+
+  const resume = DBOS.registerWorkflow(
+    async (key: string, { runId, userId, to }: Of<"resumeRun">) => {
+      const resumed = await applyOnce(key, async (tx) => {
+        const { resumeTo } = await lockRun(tx, runId);
+        // A check would not show a message to anyone, so an agent gets it first.
+        const hasMessage = (await readWaitingMessages(tx, runId)).length > 0;
+        const usual = resumeTo === "checking" && hasMessage ? "running" : resumeTo;
+        const target = to ?? usual ?? "running";
+        const { seq } = await recordRunEvent(tx, {
+          type: "run.resumed",
+          version: 1,
+          runId,
+          actor: user(userId),
+          payload: { to: target },
+        });
+        return { target, stretch: seq };
+      });
+      // Task 12 adds the workflow that drafts a brief.
+      if (resumed && resumed.target !== "drafting") await startWork(runId, resumed.stretch);
+    },
+    { name: "resume" },
+  );
+
+  const changeLimits = DBOS.registerWorkflow(
+    async (key: string, { runId, userId, limits }: Of<"changeLimits">) => {
+      await applyOnce(key, (tx) =>
+        recordRunEvent(tx, {
+          type: "run.limits_changed",
+          version: 1,
+          runId,
+          actor: user(userId),
+          payload: { limits },
+        }),
+      );
+    },
+    { name: "change-limits" },
+  );
+  const changeMonthLimit = DBOS.registerWorkflow(
+    async (key: string, { userId, microUsd }: Of<"changeMonthLimit">) => {
+      await applyOnce(key, (tx) => setMonthLimit(tx, microUsd, userId));
+    },
+    { name: "change-month-limit" },
+  );
+
+  const command =
+    <T>(name: string, workflow: (key: string, input: T) => Promise<void>) =>
+    // The workflow gets a new id each time, because DBOS never runs a cancelled one again.
+    async (key: string, input: T) => {
+      const handle = await DBOS.startWorkflow(workflow)(`${name}/${key}`, input);
+      await handle.getResult();
+    };
+
+  DBOS.setConfig({
+    name: "artisan",
+    systemDatabaseUrl: databaseUrl,
+    applicationVersion: version,
+    logLevel: "error",
+  });
+  await DBOS.launch();
+  await recoverRuns();
+
+  /** DBOS continues workflows from this version by itself. This takes care of all the others. */
+  async function recoverRuns() {
+    const unfinished = await DBOS.listWorkflows({ status: [...UNFINISHED] });
+    const isCurrent = (status: { applicationVersion?: string }) =>
+      status.applicationVersion === version;
+    const willStart = new Set(
+      unfinished
+        .filter(({ workflowName }) => workflowName === "approve" || workflowName === "resume")
+        .filter(isCurrent)
+        .map(({ input }) => (input?.[1] as { runId?: string } | undefined)?.runId),
+    );
+
+    // DBOS continues a recovery or a settling that was cut off, so a second one is not needed.
+    const willClose = new Set(
+      unfinished
+        .filter(({ workflowName }) => workflowName === "recover" || workflowName === "settle")
+        .filter(isCurrent)
+        .map(({ input }) => workerId({ id: String(input?.[0]), stretch: Number(input?.[1]) })),
+    );
+
+    for (const active of await readActiveRuns(pool)) {
+      if (willClose.has(workerId(active))) continue;
+      const worker = await DBOS.getWorkflowStatus(workerId(active));
+      if (worker ? isCurrent(worker) && isUnfinished(worker.status) : willStart.has(active.id))
+        continue;
+      if (worker?.status === "SUCCESS" && !active.requested) continue;
+      const why =
+        worker && !isCurrent(worker)
+          ? "The server restarted with different code, so this work could not continue."
+          : "The work ended unexpectedly.";
+      await DBOS.startWorkflow(recover)(active.id, active.stretch, `${why} Resume to continue.`);
+    }
+    const stale = unfinished.filter((status) => !isCurrent(status));
+    await DBOS.cancelWorkflows(stale.map(({ workflowID }) => workflowID));
+  }
+
+  return {
+    // These two store text that a person typed, so they do not go through DBOS. Nothing follows
+    // from them, so one transaction is enough.
+    createRun: ({ runId, userId, repoId, inputs, limits = DEFAULT_LIMITS }) =>
+      inTransaction(pool, async (tx) => {
+        await lockMonth(tx);
+        if (await runExists(tx, runId)) return;
+        const month = await readMonthBudget(tx);
+        if (moneyLeft(month) < LEAST_ATTEMPT_MICRO_USD) {
+          throw new MonthLimitError(
+            `All runs together have spent or reserved this month's ${dollars(month.limitMicroUsd)} limit. Raise the monthly limit to create a run.`,
+          );
+        }
+        await recordRunEvent(tx, {
+          type: "run.created",
+          version: 1,
+          runId,
+          actor: user(userId),
+          payload: { repoId, inputs, limits },
+        });
+      }),
+    steerRun: ({ runId, userId, messageId, text }) =>
+      inTransaction(pool, async (tx) => {
+        await lockRun(tx, runId);
+        if ((await readMessage(tx, runId, messageId)) !== undefined) return;
+        await recordRunEvent(tx, {
+          type: "steer.sent",
+          version: 1,
+          runId,
+          actor: user(userId),
+          payload: { messageId, text },
+        });
+      }),
+    approveRun: command("approve", approve),
+    pauseRun: command("pause", pause),
+    stopRun: command("stop", stop),
+    resumeRun: command("resume", resume),
+    changeLimits: command("change-limits", changeLimits),
+    changeMonthLimit: command("change-month-limit", changeMonthLimit),
+    async shutdown() {
+      await DBOS.shutdown();
+      await pool.end();
+    },
+  };
+}

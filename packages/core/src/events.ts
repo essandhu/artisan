@@ -154,6 +154,8 @@ export const newRunEventSchema = z.discriminatedUnion("type", [
         transcript: z.exactOptional(artifactRefSchema),
         question: z.exactOptional(text(5000)),
         failure: z.exactOptional(attemptFailureSchema),
+        /** How long the harness followed the agent, which leaves out time when it was down. */
+        workedMs: z.exactOptional(durationMs),
       })
       .refine(asksWhenInputNeeded, QUESTION_RULE)
       .refine(explainsFailure, FAILURE_RULE),

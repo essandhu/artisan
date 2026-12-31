@@ -1,0 +1,48 @@
+import { SandboxError, type PauseReason } from "@artisan/core";
+
+/**
+ * Something outside the control plane that did not work, as plain data. DBOS stores what a step
+ * returns, and an error would lose its class there.
+ */
+export interface Problem {
+  reason: Extract<PauseReason, "sandbox_lost" | "service_unavailable" | "internal_error">;
+  message: string;
+}
+
+export type Result<T> = { ok: true; value: T } | { ok: false; problem: Problem };
+
+/** A call that took too long. It may still have its effect later. */
+class NoAnswerError extends Error {}
+
+/** Gives up on a call after `ms`, because one that hangs would hold up the run for good. */
+export async function withLimit<T>(work: () => Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeUp = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new NoAnswerError(`There was no answer within ${String(ms / 1000)} seconds`));
+    }, ms);
+  });
+  try {
+    return await Promise.race([work(), timeUp]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function toProblem(error: unknown): Problem {
+  const message = plainText(error instanceof Error ? error.message : String(error), 1000);
+  if (error instanceof SandboxError && error.code === "lost") {
+    return { reason: "sandbox_lost", message };
+  }
+  if (
+    error instanceof NoAnswerError ||
+    (error instanceof SandboxError && error.code === "unavailable")
+  ) {
+    return { reason: "service_unavailable", message };
+  }
+  return { reason: "internal_error", message };
+}
+
+/** Makes any string fit an event: not empty, not too long, and only what Postgres can store. */
+export const plainText = (value: string, maxLength: number): string =>
+  value.replaceAll("\0", "").slice(0, maxLength).toWellFormed() || "(no details)";

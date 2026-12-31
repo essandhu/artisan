@@ -1,5 +1,13 @@
+export * from "./budget.ts";
 export { migrate } from "./migrate.ts";
-export { readRunEvents, recordRunEvent, saveBrief, StaleBriefError } from "./run-log.ts";
+export {
+  readRunEvents,
+  recordRunEvent,
+  saveBrief,
+  StaleBriefError,
+  UnfinishedWorkError,
+} from "./run-log.ts";
+export * from "./run-view.ts";
 export { inTransaction, joinTransaction, type Queryable, type Transaction } from "./transaction.ts";
 
 /** Matches the database in compose.yaml. */

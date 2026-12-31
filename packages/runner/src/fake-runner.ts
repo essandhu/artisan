@@ -50,6 +50,13 @@ export class FakeAgentRunner implements AgentRunner {
     });
   }
 
+  find(idempotencyKey: string): Promise<AgentRef | null> {
+    return later(() => {
+      const existing = this.#started.get(idempotencyKey);
+      return existing ? { ...existing } : null;
+    });
+  }
+
   async *events(ref: AgentRef, afterSeq: number): AsyncGenerator<AgentEvent> {
     yield* this.#find(ref).read(afterSeq);
   }
