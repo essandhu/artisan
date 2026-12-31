@@ -100,6 +100,24 @@ describe("a failed write", () => {
     expect(await seqs("illegal")).toEqual([1]);
   });
 
+  it.each([
+    ["our own check", "attempt.finished", /no unfinished attempt/],
+    ["the database", "steer.delivered", /foreign key/],
+  ] as const)(
+    "leaves nothing when %s refuses it and the caller carries on",
+    async (_, type, problem) => {
+      const id = `caught-${type}`;
+      await createRun(id);
+      const before = await runRow(id);
+      await inTransaction(pool, async (client) => {
+        await expect(recordRunEvent(client, example(id, type))).rejects.toThrow(problem);
+      });
+      expect(await runRow(id)).toEqual(before);
+      expect((await record(example(id, "budget.warned"))).seq).toBe(2);
+      expect(await seqs(id)).toEqual([1, 2]);
+    },
+  );
+
   it("refuses to write outside a transaction", async () => {
     const client = await pool.connect();
     try {

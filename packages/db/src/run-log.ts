@@ -23,10 +23,26 @@ export class StaleBriefError extends Error {
  * `client` must be in a transaction, which the caller commits. Writers to the same run wait for
  * each other until then, so keep it short. In a workflow, use DBOS's data source: an event written
  * in an ordinary DBOS step can be recorded twice after a crash.
+ *
+ * If this throws, it has undone its own writes, so the caller may catch the error and carry on.
  */
 export async function recordRunEvent(client: ClientBase, input: NewRunEvent): Promise<RunEvent> {
   requireTransaction(client);
   const event = newRunEventSchema.parse(input);
+
+  await client.query("savepoint record_run_event");
+  try {
+    const recorded = await writeEvent(client, event);
+    await client.query("release savepoint record_run_event");
+    return recorded;
+  } catch (error) {
+    // This fails only if the connection is gone, which undoes everything anyway.
+    await client.query("rollback to savepoint record_run_event").catch(() => undefined);
+    throw error;
+  }
+}
+
+async function writeEvent(client: ClientBase, event: NewRunEvent): Promise<RunEvent> {
   const { runId } = event;
 
   const run = await lockRun(client, runId);
@@ -35,7 +51,7 @@ export async function recordRunEvent(client: ClientBase, input: NewRunEvent): Pr
 
   const saved = run ? await updateRun(client, runId, state) : await insertRun(client, event, state);
   // Another writer created the run first. It is visible now, so this refuses the event.
-  if (!saved) return recordRunEvent(client, event);
+  if (!saved) return writeEvent(client, event);
 
   const { seq, at } = saved;
   await applyToTables(client, event, at);
