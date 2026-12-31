@@ -88,6 +88,9 @@ export interface ControlPlane {
   shutdown(): Promise<void>;
 }
 
+/** How often to look for a worker that should have started. */
+const WORKER_TRIES = 10;
+
 const UNFINISHED = ["PENDING", "ENQUEUED", "DELAYED"] as const;
 const isUnfinished = (status: string) => UNFINISHED.some((unfinished) => unfinished === status);
 
@@ -126,8 +129,14 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
   /** Waits for the workflow that is ending the work, then checks that it did. */
   const settle = DBOS.registerWorkflow(
     async (runId: string, stretch: number, hasWorker: boolean) => {
-      // DBOS would wait for ever for a workflow that was never started.
-      if (hasWorker) {
+      // DBOS would wait for ever for a workflow that was never started. A worker that is about to
+      // start gets a moment. One that starts later still finds the request.
+      let exists = false;
+      for (let tries = 0; hasWorker && !exists && tries < WORKER_TRIES; tries++) {
+        if (tries > 0) await DBOS.sleepms(timing.retryMs);
+        exists = (await DBOS.getWorkflowStatus(workerId({ id: runId, stretch }))) !== null;
+      }
+      if (exists) {
         await DBOS.retrieveWorkflow(workerId({ id: runId, stretch }))
           .getResult()
           .catch(() => undefined);

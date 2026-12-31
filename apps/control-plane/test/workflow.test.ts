@@ -403,6 +403,30 @@ describe("messages", () => {
     expect(types.indexOf("steer.delivered")).toBeLessThan(types.indexOf("run.checks_started"));
   });
 
+  it("are given again when the agent that had them left nothing to continue from", async () => {
+    const failure = { code: "other", message: "Exit 137" } as const;
+    world.script("forgotten", {
+      attempts: [
+        endless(),
+        agent({ type: "finished", outcome: "failed", failure }),
+        works(),
+        works(),
+      ],
+      speed: "normal",
+    });
+    await runs.begin("forgotten");
+    await runs.untilEvent("forgotten", "spend.recorded");
+    await runs.pause("forgotten");
+    await runs.untilStatus("forgotten", "paused");
+    await runs.steer("forgotten", "message-1");
+    await runs.resume("forgotten");
+    await runs.untilEvent("forgotten", "run.paused", 2);
+    await runs.resume("forgotten");
+    await runs.untilPassed("forgotten");
+    expect(world.workOf("forgotten")[2]?.instructions).toContain("Text of message-1");
+    expect(await runs.find("forgotten", "steer.delivered")).toHaveLength(1);
+  });
+
   it("cannot be confirmed by an agent that was never sent them", async () => {
     world.script("false-receipt", {
       attempts: [works()],

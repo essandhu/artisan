@@ -7,9 +7,10 @@ import {
   closeUnfinishedWork,
   finishBuild,
   finishCheck,
-  readSandboxesToClose,
+  readWorkToClose,
   recordFoundSandbox,
-  recordMessagesGiven,
+  recordAgent,
+  recordLeftSpend,
   recordProgress,
   recordSandbox,
   startBuild,
@@ -17,6 +18,7 @@ import {
   type AttemptEnd,
   type CheckEnd,
   type EndedSandbox,
+  type KeptWork,
   type SandboxUse,
   type StartedAttempt,
 } from "./records.ts";
@@ -67,14 +69,51 @@ export class RunWorkflow {
     }
   }
 
-  /** Ends whatever the log says is unfinished, then pauses or stops the run. */
+  /**
+   * Ends whatever the log says is unfinished, keeping what it can, then pauses or stops the run.
+   * This works from the log alone, because the workflow that began the work may not exist any more.
+   */
   async close(runId: string, stretch: number, unexpected?: string): Promise<void> {
-    const { sandboxes, unrecorded } = await this.#transact("find-unfinished", (tx) =>
-      readSandboxesToClose(tx, runId, stretch, unexpected !== undefined),
+    const work = await this.#transact("find-unfinished", (tx) =>
+      readWorkToClose(tx, runId, stretch, unexpected !== undefined),
     );
-    for (const sandbox of sandboxes) await this.#destroy(sandbox);
+    if (!work) return;
+
+    const kept: KeptWork[] = [];
+    for (const { id: attemptId, agent, sandbox, branch } of work.attempts) {
+      if (!agent || !sandbox || branch === null) continue;
+      const left = await this.#retry("end-agent", () => this.#outside.endAgent(agent));
+      const { usage, transcript } = left.ok ? left.value : {};
+      if (usage) {
+        await this.#transact("record-left-spend", (tx) =>
+          recordLeftSpend(tx, runId, attemptId, usage),
+        );
+      }
+      const saved = await this.#retry("save-code", () =>
+        this.#outside.saveCode(runId, { attemptId, branch }, sandbox),
+      );
+      kept.push({
+        attemptId,
+        ...(transcript && { transcript }),
+        ...(saved.ok && saved.value !== null && { commit: saved.value }),
+      });
+    }
+    for (const sandbox of work.sandboxes) await this.#destroy(sandbox);
+
     // The server may have died while creating these. Asking again with the same key finds one that
     // exists. If the provider cannot say, its own time limit ends it, and no agent ever ran in it.
+    const unrecorded: SandboxUse[] = [
+      ...work.attempts
+        .filter(({ sandbox }) => !sandbox)
+        .map(({ id, taskId }) => ({
+          purpose: "agent" as const,
+          workId: id,
+          ...(taskId !== null && { taskId }),
+        })),
+      ...work.checks
+        .filter(({ sandbox }) => !sandbox)
+        .map(({ id }) => ({ purpose: "checks" as const, workId: id })),
+    ];
     for (const use of unrecorded) {
       const found = await this.#createSandbox(runId, use, 1);
       if (!found.ok) continue;
@@ -83,7 +122,9 @@ export class RunWorkflow {
         recordFoundSandbox(tx, runId, found.value, use),
       );
     }
-    await this.#transact("close", (tx) => closeUnfinishedWork(tx, runId, stretch, unexpected));
+    await this.#transact("close", (tx) =>
+      closeUnfinishedWork(tx, runId, stretch, kept, unexpected),
+    );
   }
 
   async #build(runId: string): Promise<Next> {
@@ -131,7 +172,7 @@ export class RunWorkflow {
     attempt: StartedAttempt,
     sandbox: SandboxRef,
   ): Promise<AttemptEnd> {
-    const loaded = await this.#step("load-code", () =>
+    const loaded = await this.#retry("load-code", () =>
       this.#outside.loadCode(runId, sandbox, attempt.commit),
     );
     if (!loaded.ok) return failed(loaded.problem);
@@ -153,14 +194,12 @@ export class RunWorkflow {
     attempt: StartedAttempt,
     sandbox: SandboxRef,
   ): Promise<AttemptEnd> {
-    const started = await this.#step("start-agent", () =>
+    const started = await this.#retry("start-agent", () =>
       this.#outside.startAgent(runId, attempt, sandbox),
     );
     if (!started.ok) return failed(started.problem);
     const agent = started.value;
-    if (attempt.messages.length > 0) {
-      await this.#transact("record-messages", (tx) => recordMessagesGiven(tx, runId, attempt));
-    }
+    await this.#transact("record-agent", (tx) => recordAgent(tx, runId, attempt, agent));
 
     const known: AlreadyKnown = { requested: null, messages: [] };
     let seq = 0;
@@ -232,11 +271,11 @@ export class RunWorkflow {
 
     const run = async (): Promise<CheckEnd> => {
       if (requested) return { result: "could_not_run", durationMs: 0 };
-      const loaded = await this.#step("load-code", () =>
+      const loaded = await this.#retry("load-code", () =>
         this.#outside.loadCode(runId, sandbox, check.commit),
       );
       if (!loaded.ok) return couldNotRun(loaded.problem);
-      const command = await this.#step("start-check-command", () =>
+      const command = await this.#retry("start-check-command", () =>
         this.#outside.startCheck(runId, sandbox, check),
       );
       if (!command.ok) return couldNotRun(command.problem);
@@ -289,7 +328,11 @@ export class RunWorkflow {
     );
   }
 
-  /** Tries again after a failure, unless the sandbox is gone. */
+  /**
+   * Tries again after a failure, unless the sandbox is gone. Every call has an idempotency key or
+   * can safely be repeated, and one that failed may still have had its effect: an agent whose start
+   * seemed to fail could be spending.
+   */
   async #retry<T>(name: string, work: () => Promise<T>, tries = TRIES): Promise<Result<T>> {
     for (let failures = 1; ; failures++) {
       const result = await this.#step(name, work);

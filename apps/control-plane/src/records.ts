@@ -1,4 +1,5 @@
 import type {
+  AgentRef,
   AttemptFailure,
   NewRunEvent,
   PauseReason,
@@ -19,15 +20,17 @@ import {
   readWaitingMessages,
   readWork,
   recordRunEvent,
+  saveAgent,
   wasWarned,
   type Money,
   type RunBudget,
   type RunView,
   type Transaction,
+  type UnfinishedWork,
 } from "@artisan/db";
 
 import { plainText } from "./problem.ts";
-import type { SeenEvent } from "./outside.ts";
+import type { LeftByAgent, SeenEvent } from "./outside.ts";
 
 // Each function here is the body of one short transaction. It locks the run first, so what it
 // decides from is still true when it writes. The workflow in run-workflow.ts joins them together.
@@ -212,13 +215,15 @@ export async function recordSandbox(
   return { requested: (await lockRun(tx, runId)).requested !== null };
 }
 
-/** Records that an agent was started with these messages in its instructions. */
-export async function recordMessagesGiven(
+/** Records how to reach a new agent, and that it has the messages in its instructions. */
+export async function recordAgent(
   tx: Transaction,
   runId: string,
   { attemptId, taskId, messages }: StartedAttempt,
+  agent: AgentRef,
 ): Promise<void> {
   await lockRun(tx, runId);
+  await saveAgent(tx, runId, attemptId, agent);
   const waiting = await readWaitingMessages(tx, runId);
   for (const messageId of messages.filter((id) => waiting.includes(id))) {
     await recorder(
@@ -534,30 +539,30 @@ export interface SandboxUse {
   taskId?: string;
 }
 
-export async function readSandboxesToClose(
+/** Returns nothing when there is nothing to close. */
+export async function readWorkToClose(
   tx: Transaction,
   runId: string,
   stretch: number,
   isUnexpected: boolean,
-): Promise<{ sandboxes: SandboxRef[]; unrecorded: SandboxUse[] }> {
+): Promise<UnfinishedWork | null> {
   const run = await lockRun(tx, runId);
-  if (!(await mustClose(tx, run, stretch, isUnexpected))) return { sandboxes: [], unrecorded: [] };
-  const { attempts, checks, sandboxes } = await readUnfinishedWork(tx, runId);
-  return {
-    sandboxes,
-    unrecorded: [
-      ...attempts
-        .filter(({ hasSandbox }) => !hasSandbox)
-        .map(({ id, taskId }) => ({
-          purpose: "agent" as const,
-          workId: id,
-          ...(taskId !== null && { taskId }),
-        })),
-      ...checks
-        .filter(({ hasSandbox }) => !hasSandbox)
-        .map(({ id }) => ({ purpose: "checks" as const, workId: id })),
-    ],
-  };
+  if (!(await mustClose(tx, run, stretch, isUnexpected))) return null;
+  return readUnfinishedWork(tx, runId);
+}
+
+/** Records what an agent spent while no workflow was following it. */
+export async function recordLeftSpend(
+  tx: Transaction,
+  runId: string,
+  attemptId: string,
+  { totalMicroUsd, tokens }: Pick<NonNullable<LeftByAgent["usage"]>, "totalMicroUsd" | "tokens">,
+): Promise<void> {
+  await recorder(
+    tx,
+    runId,
+  )({ type: "spend.recorded", attemptId, payload: { totalMicroUsd, tokens } });
+  await warnAboutSpend(tx, runId);
 }
 
 /** Records a sandbox that was found, and destroyed, only after the server had died creating it. */
@@ -574,6 +579,13 @@ export async function recordFoundSandbox(
   )({ type: "sandbox.ended", payload: { sandboxId: sandbox.id, reason: "finished" } });
 }
 
+/** What could still be saved from an attempt that is being closed. */
+export interface KeptWork {
+  attemptId: string;
+  commit?: string;
+  transcript?: TranscriptRef;
+}
+
 /**
  * Closes whatever the log says is unfinished, after its sandboxes were destroyed. Then it pauses or
  * stops the run if someone asked, or pauses it because of `unexpected`. It does nothing if a person
@@ -583,6 +595,7 @@ export async function closeUnfinishedWork(
   tx: Transaction,
   runId: string,
   stretch: number,
+  kept: KeptWork[],
   unexpected?: string,
 ): Promise<void> {
   const run = await lockRun(tx, runId);
@@ -592,11 +605,17 @@ export async function closeUnfinishedWork(
   const { attempts, checks, sandboxes } = await readUnfinishedWork(tx, runId);
   const message = plainText(unexpected ?? "The work was ended early.", 2000);
   for (const { id, taskId } of attempts) {
+    const { commit, transcript } = kept.find(({ attemptId }) => attemptId === id) ?? {};
     await record({
       type: "attempt.finished",
       ...(taskId !== null && { taskId }),
       attemptId: id,
-      payload: { outcome: "failed", failure: { code: "other", message } },
+      payload: {
+        outcome: "failed",
+        failure: { code: "other", message },
+        ...(commit !== undefined && { commit }),
+        ...(transcript && { transcript }),
+      },
     });
   }
   for (const { id, startedAt } of checks) {

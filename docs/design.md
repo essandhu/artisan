@@ -208,7 +208,7 @@ interface RunEvent {
 
 Stage 1 has 28 event types, defined with their schemas in `packages/core/src/events.ts`. An event with a missing, unknown or invalid field is rejected.
 
-Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, artifact and applied command, in `packages/db/migrations`. The other records arrive with the features that need them.
+Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, artifact and applied command, and for how to reach an agent, in `packages/db/migrations`. The other records arrive with the features that need them.
 
 - **One way to write:** `recordRunEvent` in `packages/db` locks the run, applies the event, updates the tables and adds the event to the log. The caller's transaction commits all of it or none.
 - **Order:** the lock makes writers to one run take turns, so `seq` has no gaps or repeats and times follow the same order.
@@ -285,7 +285,7 @@ Work is saved at the end of every step and every five minutes during long ones. 
 | Failure | How it is noticed | What the harness does |
 | --- | --- | --- |
 | Server restarts | The workflow is unfinished in Postgres | Resumes after the last finished step and reattaches to running commands |
-| Server restarts with changed workflow code | The workflow's version differs | Ends the work and pauses the run, because the saved steps may not match the new code |
+| Server restarts with changed workflow code | The workflow's version differs | Ends the agent, saves its work and pauses the run, because the saved steps may not match the new code |
 | Sandbox dies | No heartbeat for 60 seconds | Starts a new sandbox from the last save and resumes the transcript |
 | Transcript won't resume | The attempt fails with `resume_failed` | Starts a fresh agent with a written handoff of what is done and left |
 | Agent is stuck | The same check fails three times, or 10 minutes pass with no file change or finished command | Pauses the task and asks a person |

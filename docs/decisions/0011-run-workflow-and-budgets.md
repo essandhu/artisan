@@ -8,6 +8,8 @@
 - A failed attempt pauses the run at once. So does a check that fails three times since a person last stepped in.
 - The workflow ends an agent by asking it to stop, then by destroying its sandbox. It keeps trying to destroy the sandbox for as long as it takes, and only then records the pause or stop. `recordRunEvent` also refuses either while an attempt or check is unfinished.
 - Starting an attempt or a check records that a sandbox is about to exist, and gives it its key. If the server dies before it learns of the sandbox, recovery asks for it again with that key and destroys it. If the provider cannot answer, the sandbox's own time limit ends it. No agent runs in a sandbox that is not in the log.
+- Recovery first stops the agent, records what it spent while nobody was following it, and saves its work. The `attempt_agent` table says how to reach it.
+- The next agent gets every message that is not in the transcript it continues, because an agent that crashed may have left no trace of one.
 - Approving, pausing, resuming and stopping are small workflows, because each may have to start another one. Creating and steering a run are plain transactions, so that text a person typed never enters DBOS's tables. A command's key is saved in the same transaction as its effect, so a repeat is recognised even after its workflow was cancelled.
 - The workflow version is a hash of the source files in `apps/control-plane/src`. At startup, a run whose workflow began with other code has its work ended and is paused.
 - `CodeTransfer` in `packages/core` moves commits in and out of a sandbox. Tests use a fake one until task 13.

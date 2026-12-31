@@ -10,7 +10,7 @@ import { useDatabase } from "../../../packages/db/test/test-database.ts";
 import { serveWorld } from "./remote.ts";
 import { useRuns } from "./runs.ts";
 import { SETUP } from "./setup.ts";
-import { agent, endless, finished, usage, World } from "./world.ts";
+import { agent, finished, usage, World } from "./world.ts";
 
 const database = useDatabase();
 // Commands go to a server in another process, so only the functions that read are used here.
@@ -133,7 +133,13 @@ it("continues from the last finished step, wherever the server was killed", asyn
 
 it("pauses a run that began with other code, after ending its work", async () => {
   const world = new World();
-  world.script("updated", { attempts: [endless(), agent(finished())], speed: "normal" });
+  const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
+  const interrupted = agent(
+    usage(1000),
+    [1500, usage(700_000)],
+    [3_600_000, { type: "finished", outcome: "completed", transcript }],
+  );
+  world.script("updated", { attempts: [interrupted, agent(finished())], speed: "normal" });
   world.script("finished", { attempts: [agent(finished())] });
   await draft("updated");
   await draft("finished");
@@ -145,12 +151,23 @@ it("pauses a run that began with other code, after ending its work", async () =>
   await runs.untilEvent("updated", "spend.recorded");
   await kill();
   expect(await runs.status("updated")).toBe("running");
+  // The agent goes on spending while no server is there to see it.
+  await new Promise((resolve) => setTimeout(resolve, 2000));
 
   start(world, { version: "v2" });
   const why = await runs.whyPaused("updated");
   expect(why).toMatchObject({ reason: "internal_error", resumeTo: "running" });
   expect(why.explanation).toContain("different code");
   await expect(world.sandboxes.snapshot(world.sandboxOf("updated"))).rejects.toThrow("gone");
+  // What it spent is counted, and what it did is kept.
+  expect((await runs.find("updated", "spend.recorded")).at(-1)?.payload.totalMicroUsd).toBe(
+    700_000,
+  );
+  expect((await runs.find("updated", "attempt.finished"))[0]?.payload).toMatchObject({
+    outcome: "failed",
+    commit: expect.any(String) as string,
+    transcript,
+  });
   // A run whose work was done has nothing to recover, whether or not its workflow had noticed.
   expect(await runs.status("finished")).toBe("checking");
 
