@@ -126,6 +126,9 @@ export function applyRunEvent(state: RunState | null, event: NewRunEvent): RunSt
 
     case "attempt.started":
       requireStatus("drafting", "running");
+      if (state.status === "drafting" && event.payload.role !== "brief-writer") {
+        reject("only a brief-writer may start before the brief is approved");
+      }
       requireNoRequest();
       return state;
 

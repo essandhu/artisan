@@ -280,12 +280,12 @@ async function applyToTables(client: ClientBase, event: NewRunEvent, at: Date): 
     }
 
     case "attempt.finished": {
-      const { outcome, commit, transcript, question } = event.payload;
+      const { outcome, commit, transcript, question, failure } = event.payload;
       const result = await client.query(
         `update attempt set finished_at = $3, outcome = $4, commit = $5, transcript = $6,
-           question = $7
+           question = $7, failure = $8
          where run_id = $1 and id = $2 and finished_at is null`,
-        [runId, event.attemptId, at, outcome, commit, transcript, question],
+        [runId, event.attemptId, at, outcome, commit, transcript, question, failure],
       );
       requireOne(result, `Run ${runId} has no unfinished attempt ${event.attemptId}`);
       return;

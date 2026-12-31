@@ -149,7 +149,7 @@ interface AgentWork {
 }
 ```
 
-The agent's own events come from inside the sandbox, so the control plane checks each one and then writes the matching run event itself. Each steering message has an id, so a retry cannot deliver it twice.
+The agent's own events come from inside the sandbox, so the control plane checks each one and then writes the matching run event itself. Each steering message has an id, so a retry cannot deliver it twice. An agent that fails says why, with a code that [recovery](#recovery) depends on and a message for people.
 
 The Claude Agent SDK is the first real runner. A fake runner replays recorded runs, so tests use no tokens. A custom agent loop could later sit behind the same interface and be compared with it.
 
@@ -261,6 +261,7 @@ stateDiagram-v2
 | Every state except Pull request open | Stopped | `run.stopped` |
 
 - **Waiting for approval:** in stage 1 a person approves the brief and its limits, and the harness creates one task. From stage 4 the same state also covers the plan.
+- **Before approval:** only a brief-writer can start while the run is drafting, so no code is written until a person approves.
 - **Pausing and stopping:** a person can stop a run in any state until its pull request opens, and pause it while it is drafting, running or checking. The run counts as paused or stopped only once its agent has stopped, so nothing is running or spending. Until then it shows the request, and no new attempt or check starts.
 - **Late requests:** a stop replaces a pause. A pause is dropped if the draft finishes first. Once the harness has begun pushing the branch, it finishes opening the pull request.
 - **Resuming:** a run returns to the state it paused in. A run paused while checking can also go back to running, so the agent can fix a failure or act on a message.
@@ -276,9 +277,9 @@ Work is saved at the end of every step and every five minutes during long ones. 
 | --- | --- | --- |
 | Server restarts | The workflow is unfinished in Postgres | Resumes after the last finished step and reattaches to running commands |
 | Sandbox dies | No heartbeat for 60 seconds | Starts a new sandbox from the last save and resumes the transcript |
-| Transcript won't resume | The runner reports an error | Starts a fresh agent with a written handoff of what is done and left |
+| Transcript won't resume | The attempt fails with `resume_failed` | Starts a fresh agent with a written handoff of what is done and left |
 | Agent is stuck | The same check fails three times, or 10 minutes pass with no file change or finished command | Pauses the task and asks a person |
-| Model API is down | Repeated errors | Retries with growing delays, then pauses the run after 10 minutes |
+| Model API is down | Attempts fail with `model_unavailable` | Retries with growing delays, then pauses the run after 10 minutes |
 
 Any action with an outside effect carries a unique key: creating a sandbox, pushing a branch or opening a pull request. A retry finds the earlier result instead of repeating it.
 
