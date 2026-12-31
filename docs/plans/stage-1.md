@@ -75,6 +75,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 - [ ] **8. Docker sandbox.** Implement the sandbox interface on local Docker, with CPU, memory and time limits. Add it to the list at the top of `packages/sandbox/test/provider.test.ts` ([decision 10](../decisions/0010-fakes-and-recordings.md)).
   - Needs: 4
+  - Also decide on three known gaps in the fake sandbox: `writeFiles` and `cwd` accept a few impossible paths, such as `b.txt/..`; times over about 24 days end at once; and `printenv constructor` prints a value.
   - Done when: it passes the shared suite from task 4, including reattaching to a running command and returning the same sandbox for a repeated create.
 
 - [ ] **9. Egress proxy. Plan first.** Give sandboxes no direct network access. A proxy outside them allows only listed hosts and adds the model key to matching requests. It also measures each attempt's model use, because a cost reported from inside the sandbox can be false.
