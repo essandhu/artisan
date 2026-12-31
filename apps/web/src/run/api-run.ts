@@ -103,7 +103,7 @@ export class ApiRun implements RunSource {
       void this.#follow(this.#following.signal);
       this.#ticking = setInterval(() => {
         // While nothing is heard of the run, its clock must not suggest that it goes on.
-        if (this.#isConnected && !this.#isOver) this.#publish();
+        if (this.#isConnected && !this.#isOver && !this.#isMissing) this.#publish();
       }, TICK_MS);
     } else {
       this.#following?.abort();

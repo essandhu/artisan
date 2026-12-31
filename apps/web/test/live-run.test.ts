@@ -435,6 +435,45 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     expect(await page.getByRole("region", { name: "Activity" }).innerText()).toBe(activity);
   });
 
+  it("takes a double click as one command", async ({ page }) => {
+    await page.goto(await offerRun(2));
+    const problems = async () => (await page.getByRole("alert").allInnerTexts()).join("");
+    // Two clicks before the page can hear of the first one.
+    const twice = (name: string) =>
+      button(page, name).evaluate((element: HTMLElement) => {
+        element.click();
+        setTimeout(() => {
+          element.click();
+        }, 30);
+      });
+    await twice("Approve and start");
+    await headline(page, "Building");
+    expect(await problems()).toBe("");
+    await twice("Pause");
+    await headline(page, "Paused");
+    expect(await problems()).toBe("");
+    await twice("Continue");
+    await headline(page, "Building");
+    expect(await problems()).toBe("");
+    // A later command of the same kind is a new one.
+    await twice("Pause");
+    await headline(page, "Paused");
+    expect(await problems()).toBe("");
+  });
+
+  test("says so when the run on screen is gone", async () => {
+    const page = await (browser as Browser).newPage();
+    page.setDefaultTimeout(20_000);
+    await page.goto(await offerRun(1));
+    await headline(page, "Waiting for approval");
+    await page.route("**/events*", (route) =>
+      route.fulfill({ status: 404, headers: { "access-control-allow-origin": address } }),
+    );
+    wire.cut();
+    await headline(page, "There’s no run here");
+    await page.close();
+  });
+
   // Chromium reports each failed connection as an error in the console, so this has its own page.
   test("catches up after a dropped connection, and misses or repeats nothing", async () => {
     const page = await (browser as Browser).newPage();

@@ -115,6 +115,21 @@ it("does not try again for a run that does not exist", async () => {
   expect(asked).toHaveLength(1);
 });
 
+it("stops its clock when a run that it was showing is gone", async () => {
+  answers = [
+    (res) => {
+      res.write(eventMessage(1), () => res.destroy());
+    },
+    (res) => res.writeHead(404).end(),
+  ];
+  const run = follow();
+  await until(() => run.isMissing);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const { now } = run.getFeed();
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  expect(run.getFeed().now).toBe(now);
+});
+
 it("lets go of its connection while nobody can see the page", async () => {
   let closed = 0;
   answers = [

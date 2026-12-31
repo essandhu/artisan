@@ -8,6 +8,7 @@
 - Browsers open at most six connections to one address, across all tabs. So a page that nobody can see closes its stream, and goes on from the same place when it is looked at again. Any number of runs can be open in tabs, with up to six in view at once.
 - What an agent wrote is placed by `afterSeq` and `part`. Chunks with no action or message between them are shown as one text.
 - A person approves the brief on this page, with the limits that the run was created with. A recording's approval still plays by itself.
+- A command that is sent again before the run has moved keeps its idempotency key, so a double click or a second try after a lost answer takes effect once.
 - Refusals are worded in the web app, from the code that the API gives.
 - `pnpm dev:fake` starts the control plane and its API with a fake agent and fake sandboxes, and prints the address of a run to approve. It uses a database of its own, `artisan_fake`, so that made-up money never counts towards a real month.
 - The browser tests start that same program, and cut its connection through a small proxy.

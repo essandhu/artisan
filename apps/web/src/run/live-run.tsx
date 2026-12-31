@@ -11,8 +11,9 @@ import { RunScreen } from "./run-screen.tsx";
 type Phase = "ready" | "missing" | "unreachable" | "connecting";
 
 const phaseOf = (run: ApiRun): Phase => {
-  if (run.getFeed().events.length > 0) return "ready";
+  // Even if there was something to show before, such as when the database was reset.
   if (run.isMissing) return "missing";
+  if (run.getFeed().events.length > 0) return "ready";
   return run.getFeed().isConnected ? "connecting" : "unreachable";
 };
 

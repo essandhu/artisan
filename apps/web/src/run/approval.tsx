@@ -1,7 +1,6 @@
 "use client";
 
 import { buttonClass } from "../ui/button.ts";
-import { newKey } from "./new-key.ts";
 import styles from "./pause-ask.module.css";
 import type { Send } from "./run-screen.tsx";
 import type { RunView } from "./view.ts";
@@ -25,7 +24,7 @@ export function ApprovalPanel({ view, send }: { view: RunView; send: Send }) {
         type="button"
         className={buttonClass("ask")}
         onClick={() => {
-          void send({ type: "approve", key: newKey(), briefVersion, limits });
+          void send({ type: "approve", briefVersion, limits });
         }}
       >
         Approve and start
