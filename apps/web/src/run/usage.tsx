@@ -3,7 +3,6 @@
 import { useState } from "react";
 
 import { buttonClass } from "../ui/button.ts";
-import { newKey } from "./new-key.ts";
 import { LimitsForm } from "./limits-form.tsx";
 import type { Send } from "./run-screen.tsx";
 import styles from "./usage.module.css";
@@ -47,8 +46,7 @@ export function UsagePanel({ view, send }: { view: RunView; send: Send }) {
           check="changed"
           takesFocus
           onSubmit={(changed) => {
-            const key = newKey();
-            void send({ type: "change_limits", key, limits: changed }).then((isSent) => {
+            void send({ type: "change_limits", limits: changed }).then((isSent) => {
               if (!isSent) return;
               setIsChanging(false);
               setHasSaved(true);

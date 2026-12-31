@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "pnpm --filter @artisan/web dev",
+    "dev:fake": "node apps/control-plane/dev/start-fake.ts",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
     "test": "vitest run",
     "lint": "eslint . --max-warnings 0",

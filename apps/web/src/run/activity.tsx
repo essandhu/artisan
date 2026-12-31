@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 
 import { buttonClass } from "../ui/button.ts";
 import { Icon } from "../ui/icon.tsx";
@@ -107,7 +107,7 @@ function Item({ item }: { item: AttemptItem }) {
   if (item.kind === "text") {
     return (
       <Row at={item.at}>
-        <p>{item.text}</p>
+        <p>{item.text.trim()}</p>
       </Row>
     );
   }
@@ -197,7 +197,7 @@ function MessageForm(props: {
   label: string;
   canSend: boolean;
   text: string;
-  setText: (text: string) => void;
+  setText: Dispatch<SetStateAction<string>>;
   send: Send;
 }) {
   const { canSend, text, setText, send } = props;
@@ -215,7 +215,8 @@ function MessageForm(props: {
     setIsSending(false);
     if (!isSent) return;
     messageId.current = null;
-    setText("");
+    // More may have been typed since, and only what was sent may go.
+    setText((now) => (now.startsWith(text) ? now.slice(text.length).trimStart() : now));
   };
 
   return (

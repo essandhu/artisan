@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo, Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { commandSchemas, type Commands } from "@artisan/core";
+import { apiAddresses, commandSchemas, type ApiAddresses, type Commands } from "@artisan/core";
 import type { FeedItem, FeedPosition } from "@artisan/db";
 import { z } from "zod";
 
@@ -24,14 +24,7 @@ export interface ApiOptions {
   closeGraceMs?: number;
 }
 
-export interface Api {
-  /** Where to send commands. */
-  url: string;
-  /**
-   * Where a browser must stream events from. It is the same server under another name. A browser
-   * opens at most six connections to one name, so open pages would otherwise hold up a stop.
-   */
-  eventsUrl: string;
+export interface Api extends ApiAddresses {
   /** Ends open streams and waits a while for commands under way. Close this before the control plane. */
   close(): Promise<void>;
 }
@@ -263,10 +256,8 @@ export async function startApi(options: ApiOptions): Promise<Api> {
   server.listen(options.port, "127.0.0.1");
   await once(server, "listening");
 
-  const port = String((server.address() as AddressInfo).port);
   return {
-    url: `http://127.0.0.1:${port}`,
-    eventsUrl: `http://localhost:${port}`,
+    ...apiAddresses((server.address() as AddressInfo).port),
     async close() {
       closing.abort();
       for (const socket of unused) socket.destroy();

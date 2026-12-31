@@ -1,12 +1,11 @@
-import type { Limits, RunEvent } from "@artisan/core";
-
-import type { AgentText } from "./view.ts";
+import type { AgentTextChunk, Limits, RunEvent } from "@artisan/core";
 
 /**
  * What a person can ask of a run. The ids are idempotency keys, so sending a command again does
  * nothing more.
  */
 export type RunCommand =
+  | { type: "approve"; key: string; briefVersion: number; limits: Limits }
   | { type: "steer"; messageId: string; text: string }
   | { type: "pause"; key: string }
   | { type: "stop"; key: string }
@@ -15,13 +14,18 @@ export type RunCommand =
 
 export interface RunFeed {
   events: RunEvent[];
-  texts: AgentText[];
+  /** What agents wrote. They are not run events, and the view works without them. */
+  texts: AgentTextChunk[];
   /** The time where the run is, which for a recording is not the time on the wall. */
   now: number;
+  /** False while what is shown may be out of date. */
+  isConnected: boolean;
 }
 
-/** Where the screen gets a run from: a recording now, and the API later. */
+/** Where the screen gets a run from: a recording or the API. */
 export interface RunSource {
+  /** Whether a person can approve the brief here. A recorded approval plays by itself. */
+  readonly takesApproval: boolean;
   /** Returns the same object until something changes. */
   getFeed(): RunFeed;
   subscribe(onChange: () => void): () => void;

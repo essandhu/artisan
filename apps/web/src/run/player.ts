@@ -1,6 +1,7 @@
 import {
   applyRunEvent,
   type ActiveStatus,
+  type AgentTextChunk,
   type Limits,
   type NewRunEvent,
   type RunEvent,
@@ -9,7 +10,7 @@ import {
 import type { Recording } from "@artisan/runner";
 
 import { CommandRefusedError, type RunCommand, type RunFeed, type RunSource } from "./source.ts";
-import { buildRunView, isActive, type AgentText, type Usage } from "./view.ts";
+import { buildRunView, isActive, type Usage } from "./view.ts";
 import { needsOf, whyLimited } from "./words.ts";
 
 type Item = { at: number; order: number } & (
@@ -51,6 +52,8 @@ const itemsOf = (recording: Recording): Item[] => {
  * Everything it adds is a legal run event, so the screen cannot tell it from a real run.
  */
 export class RecordingPlayer implements RunSource {
+  readonly takesApproval = false;
+
   readonly #items: Item[];
   readonly #speed: number;
   readonly #listeners = new Set<() => void>();
@@ -59,7 +62,7 @@ export class RecordingPlayer implements RunSource {
 
   #feed: RunFeed;
   #events: RunEvent[] = [];
-  #texts: AgentText[] = [];
+  #texts: AgentTextChunk[] = [];
   #state: RunState | null = null;
   #next = 0;
   #clock = 0;
@@ -92,7 +95,7 @@ export class RecordingPlayer implements RunSource {
   constructor(recording: Recording, options: { speed?: number } = {}) {
     this.#items = itemsOf(recording);
     this.#speed = options.speed ?? 1;
-    this.#feed = { events: [], texts: [], now: 0 };
+    this.#feed = { events: [], texts: [], now: 0, isConnected: true };
     this.restart();
   }
 
@@ -151,6 +154,9 @@ export class RecordingPlayer implements RunSource {
     const isPlayedOut = this.#next >= this.#items.length;
 
     switch (command.type) {
+      case "approve":
+        throw new CommandRefusedError("A recorded brief is approved by itself.");
+
       case "steer":
         if (state.status !== "running" && state.status !== "paused") {
           throw new CommandRefusedError("The agent can’t get a message right now.");
@@ -300,9 +306,11 @@ export class RecordingPlayer implements RunSource {
     const attemptId = this.#rename(item.attemptId);
     // Words from before a pause belong to an agent that has ended.
     if (this.#attempt?.attemptId !== attemptId) return;
+    const afterSeq = this.#events.length;
+    const part = this.#texts.filter((text) => text.afterSeq === afterSeq).length + 1;
     this.#texts = [
       ...this.#texts,
-      { attemptId, at: new Date(this.#clock).toISOString(), text: item.text },
+      { attemptId, afterSeq, part, at: new Date(this.#clock).toISOString(), text: item.text },
     ];
   };
 
@@ -525,7 +533,12 @@ export class RecordingPlayer implements RunSource {
   }
 
   #publish(): void {
-    this.#feed = { events: this.#events, texts: this.#texts, now: this.#clock };
+    this.#feed = {
+      events: this.#events,
+      texts: this.#texts,
+      now: this.#clock,
+      isConnected: true,
+    };
     for (const listener of this.#listeners) listener();
   }
 }

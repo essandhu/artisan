@@ -77,10 +77,10 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
   - Remove secrets from the text before it is stored, with the shared function in `packages/core`. Remove them before the text is cut into chunks, because a secret split between two chunks would not be recognised.
   - Done when: a client that reconnects gets each chunk exactly once, in order with the events, and a test against real Postgres finds no known secret pattern in the stored text, even when the agent wrote the secret in pieces.
 
-- [ ] **7c. Connect the live run view.** Write a `RunSource` that reads a run from the API and sends it commands, next to the one that plays recordings.
+- [x] **7c. Connect the live run view.** Write a `RunSource` that reads a run from the API and sends it commands, next to the one that plays recordings.
   - Needs: 7a, 7b
-  - Stream events from `eventsUrl` and send commands to `url`, so that open pages cannot hold up a stop. Decide how more than six runs are followed at once ([decision 12](../decisions/0012-api-and-secret-removal.md)).
-  - Connecting it also needs a small program that starts the control plane and `startApi` with the fake agent and sandbox, and offers a brief to approve. Only tests start them today ([decision 12](../decisions/0012-api-and-secret-removal.md)).
+  - Stream events from `eventsUrl` and send commands to `url`, so that open pages cannot hold up a stop. More than six runs can be open, because a hidden page lets go of its stream ([decision 17](../decisions/0017-live-run-from-the-api.md)).
+  - Connecting it also needs a small program that starts the control plane and `startApi` with the fake agent and sandbox, and offers a brief to approve. This is `pnpm dev:fake`.
   - Done when: a fake run on the control plane can be followed and stopped in the browser, with the agent's words, and the page catches up after a dropped connection.
   - The stream sends the agent's words with the event name `text`. Order them by `afterSeq` and `part`, not by time, because two things can happen in one millisecond ([decision 15](../decisions/0015-agent-text.md)).
 
@@ -121,7 +121,7 @@ Each task is one session and one pull request. "Needs" lists the tasks that must
 
 ### Brief to pull request
 
-- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)).
+- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)). It cannot list runs either, so a live run is opened by its address. The live view approves a brief without showing it, and calls the work after the run's id, until the brief has a title.
   - Needs: 7c, 11
   - Done when: each input type produces a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
   - Spends tokens.

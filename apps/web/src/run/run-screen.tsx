@@ -17,21 +17,22 @@ import { Popover } from "../ui/popover.tsx";
 import { Tabs } from "../ui/tabs.tsx";
 import { useKeptFocus } from "../ui/use-kept-focus.ts";
 import { ThemeButton } from "../ui/theme-button.tsx";
-import { newKey } from "./new-key.ts";
+import { CommandKeys, type Ask } from "./command-keys.ts";
+import { ApprovalPanel } from "./approval.tsx";
 import { Activity } from "./activity.tsx";
 import { Chart } from "./chart.tsx";
 import { PauseAskPanel } from "./pause-ask.tsx";
 import { Changes, Checks, Preview } from "./results.tsx";
 import styles from "./run-screen.module.css";
-import { CommandRefusedError, type RunCommand, type RunSource } from "./source.ts";
+import { CommandRefusedError, type RunSource } from "./source.ts";
 import { UsagePanel } from "./usage.tsx";
 import { buildRunView, isActive } from "./view.ts";
 import { detailOf, headlineOf, pauseAskOf } from "./words.ts";
 
 /** Sends a command, and says whether it was accepted. */
-export type Send = (command: RunCommand) => Promise<boolean>;
+export type Send = (ask: Ask) => Promise<boolean>;
 
-/** One run, wherever it comes from: a recording now, and the API later. */
+/** One run, wherever it comes from: a recording or the API. */
 export function RunScreen(props: {
   source: RunSource;
   note?: string;
@@ -48,6 +49,7 @@ export function RunScreen(props: {
     () => source.getFeed(),
   );
   const view = useMemo(() => buildRunView(feed.events, feed.texts, feed.now), [feed]);
+  const [keys] = useState(() => new CommandKeys());
   const [problem, setProblem] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -55,9 +57,10 @@ export function RunScreen(props: {
   }, [takesFocus]);
   useKeptFocus(heading);
 
-  const send: Send = async (command) => {
+  const send: Send = async (ask) => {
     try {
-      await source.send(command);
+      // From the newest events, because the ones on screen can be from before a wait.
+      await source.send(keys.addTo(ask, source.getFeed().events));
       setProblem(null);
       return true;
     } catch (error) {
@@ -70,8 +73,8 @@ export function RunScreen(props: {
     }
   };
   /** Sends each command only if the one before it was accepted. */
-  const sendAll = async (...commands: RunCommand[]) => {
-    for (const command of commands) if (!(await send(command))) return;
+  const sendAll = async (...asks: Ask[]) => {
+    for (const ask of asks) if (!(await send(ask))) return;
   };
 
   const { status, requested, pullRequest } = view;
@@ -114,7 +117,7 @@ export function RunScreen(props: {
                 type="button"
                 className={buttonClass("outline")}
                 onClick={() => {
-                  void send({ type: "pause", key: newKey() });
+                  void send({ type: "pause" });
                 }}
               >
                 <Icon name="pause" />
@@ -144,7 +147,7 @@ export function RunScreen(props: {
                         className={buttonClass("danger")}
                         onClick={() => {
                           close();
-                          void send({ type: "stop", key: newKey() });
+                          void send({ type: "stop" });
                         }}
                       >
                         Stop run
@@ -173,6 +176,14 @@ export function RunScreen(props: {
           {problem}
         </div>
 
+        <p aria-live="polite" className={styles.connection}>
+          {!feed.isConnected &&
+            "Not connected right now, so this may be out of date. The page will catch up by itself."}
+        </p>
+
+        {status === "awaiting_approval" && source.takesApproval && (
+          <ApprovalPanel view={view} send={send} />
+        )}
         {/* A new pause gets a new form, with limits worked out for it. */}
         {ask && (
           <PauseAskPanel key={view.segments.at(-1)?.id} ask={ask} view={view} send={sendAll} />
