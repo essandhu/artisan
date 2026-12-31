@@ -7,13 +7,19 @@ const database = useEmptyDatabase();
 
 it("applies each migration once, even when two servers start together", async () => {
   const results = await Promise.all([migrate(database.pool), migrate(database.pool)]);
-  expect(results.flat()).toEqual(["0001_runs.sql", "0002_attempt_failure.sql", "0003_budgets.sql"]);
+  expect(results.flat()).toEqual([
+    "0001_runs.sql",
+    "0002_attempt_failure.sql",
+    "0003_budgets.sql",
+    "0004_agent_text.sql",
+  ]);
   expect(await migrate(database.pool)).toEqual([]);
 
   const tables = await database.pool.query<{ name: string }>(
     "select table_name as name from information_schema.tables where table_schema = 'public'",
   );
   expect(tables.rows.map((row) => row.name).sort()).toEqual([
+    "agent_text",
     "applied_command",
     "artifact",
     "attempt",

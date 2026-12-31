@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { request } from "node:http";
 import { connect } from "node:net";
 
-import type { RunEvent } from "@artisan/core";
+import type { AgentTextChunk, RunEvent } from "@artisan/core";
 import {
   DEFAULT_LIMITS,
   startApi,
@@ -10,6 +10,7 @@ import {
   type Api,
   type ControlPlane,
 } from "@artisan/control-plane";
+import { readRunFeed } from "@artisan/db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
@@ -53,12 +54,18 @@ const refusal = async (response: Response) => {
   return { status: response.status, code: error.code };
 };
 
+interface FollowOptions {
+  after?: number | string;
+  lastId?: number | string;
+  signal?: AbortSignal;
+}
+
 /** Reads a run's stream as a browser does: only whole messages count. */
-async function* follow(
+async function* followAll(
   runId: string,
-  { after, lastId, signal }: { after?: number; lastId?: number; signal?: AbortSignal } = {},
+  { after, lastId, signal }: FollowOptions = {},
   url = api.eventsUrl,
-): AsyncGenerator<RunEvent> {
+): AsyncGenerator<{ id: string } & ({ event: RunEvent } | { text: AgentTextChunk })> {
   const query = after === undefined ? "" : `?after=${String(after)}`;
   const response = await fetch(`${url}/runs/${runId}/events${query}`, {
     headers: { ...(lastId !== undefined && { "last-event-id": String(lastId) }) },
@@ -81,11 +88,26 @@ async function* follow(
       );
       const data = fields.get("data");
       if (data === undefined) continue;
+      const id = fields.get("id") ?? "";
+      if (fields.get("event") === "text") {
+        const text = JSON.parse(data) as AgentTextChunk;
+        expect(id).toBe(`${String(text.afterSeq)}-${String(text.part)}`);
+        yield { id, text };
+        continue;
+      }
       const event = JSON.parse(data) as RunEvent;
-      expect(fields.get("id")).toBe(String(event.seq));
-      yield event;
+      expect(id).toBe(String(event.seq));
+      yield { id, event };
     }
   }
+}
+
+async function* follow(
+  runId: string,
+  options: FollowOptions = {},
+  url = api.eventsUrl,
+): AsyncGenerator<RunEvent> {
+  for await (const item of followAll(runId, options, url)) if ("event" in item) yield item.event;
 }
 
 describe("commands", () => {
@@ -240,7 +262,7 @@ describe("closing", () => {
     } satisfies RunEvent;
     const endless: ControlPlane = {
       ...plane,
-      readEvents: () => Promise.resolve({ events: [event], isOver: false }),
+      readFeed: () => Promise.resolve({ items: [{ event }], isOver: false }),
     };
     const path = `/runs/${event.runId}/events`;
     expect(await closes(endless, `GET ${path} HTTP/1.1\r\nhost: localhost\r\n\r\n`)).toBeLessThan(
@@ -319,19 +341,24 @@ describe("other websites", () => {
 });
 
 describe("the event stream", () => {
-  it("gives a client that keeps disconnecting mid-run every event exactly once", async () => {
+  it("gives a client that keeps disconnecting everything exactly once, in order", async () => {
     const runId = randomUUID();
     const steps = Array.from({ length: 40 }, (_, i) => [
       [
         i * 20,
         { type: "action_started", actionId: `a${String(i)}`, kind: "edit", summary: "Edit" },
       ],
+      // Two pieces that make one line, and two lines in one piece.
+      [i * 20 + 5, { type: "text", text: `Step ${String(i)} ` }],
       [i * 20 + 10, usage(1000 + i)],
+      [i * 20 + 15, { type: "text", text: "is\ndone.\n" }],
     ]).flat() as Parameters<typeof agent>;
     world.script(runId, { attempts: [agent(...steps, [820, finished()])], speed: "normal" });
     await runs.draft(runId);
 
+    const all: Awaited<ReturnType<typeof readRunFeed>> = [];
     const seen: RunEvent[] = [];
+    let lastId: string | undefined;
     let connections = 0;
     const isDone = () => {
       const last = seen.at(-1);
@@ -348,14 +375,15 @@ describe("the event stream", () => {
           },
           5 + Math.random() * 60,
         );
-        const from = seen.at(-1)?.seq;
         try {
           const options = { after: 0, signal: cut.signal };
-          for await (const event of follow(runId, {
+          for await (const { id, ...item } of followAll(runId, {
             ...options,
-            ...(from !== undefined && { lastId: from }),
+            ...(lastId !== undefined && { lastId }),
           })) {
-            seen.push(event);
+            lastId = id;
+            all.push(item);
+            if ("event" in item) seen.push(item.event);
             if (isDone()) break;
           }
         } catch (error) {
@@ -376,6 +404,12 @@ describe("the event stream", () => {
     expect(log.slice(seen.length).map(({ type }) => type)).toEqual(
       log.length > seen.length ? ["sandbox.ended"] : [],
     );
+    const stored = await readRunFeed(database.pool, runId, { seq: 0, part: 0 });
+    expect(all).toEqual(stored.slice(0, all.length));
+    const words = all.flatMap((item) => ("text" in item ? [item.text.text] : []));
+    expect(words.join("")).toBe(
+      Array.from({ length: 40 }, (_, i) => `Step ${String(i)} is\ndone.\n`).join(""),
+    );
   });
 
   it("starts after the event named in the address, unless the client has seen more", async () => {
@@ -394,7 +428,7 @@ describe("the event stream", () => {
     const get = async (path: string) => refusal(await fetch(`${api.url}/runs/${path}`));
     const unknown = { status: 404, code: "unknown_run" };
     expect(await get(`${randomUUID()}/events`)).toEqual(unknown);
-    for (const after of ["-1", "x", "1.5", "9999999999"]) {
+    for (const after of ["-1", "x", "1.5", "9999999999", "1-", "1-x", "1-9999999999", "1-2-3"]) {
       expect(await get(`${randomUUID()}/events?after=${after}`)).toEqual({
         status: 400,
         code: "invalid_request",
@@ -452,11 +486,11 @@ describe("the event stream", () => {
     // Down for the first reads, and again after the first event was sent.
     const flaky: ControlPlane = {
       ...plane,
-      async readEvents(id, after) {
+      async readFeed(id, after) {
         reads++;
         if (reads < 3 || reads === 4) throw new Error("The database is down");
-        const { events, isOver } = await plane.readEvents(id, after);
-        return { events: events.slice(0, 1), isOver };
+        const { items, isOver } = await plane.readFeed(id, after);
+        return { items: items.slice(0, 1), isOver };
       },
     };
     const other = await startApi({ plane: flaky, userId: "erick", port: 0, pollMs: 10 });

@@ -152,7 +152,7 @@ interface AgentWork {
 }
 ```
 
-The agent's own events come from inside the sandbox, so the control plane checks each one and then writes the matching run event itself. Each steering message has an id, so a retry cannot deliver it twice. An agent that fails says why, with a code that [recovery](#recovery) depends on and a message for people.
+The agent's own events come from inside the sandbox, so the control plane checks each one and then writes the matching run event itself. Each steering message has an id, so a retry cannot deliver it twice. Its text comes in pieces that may split a word, and only an action or its end ends a text. An agent that fails says why, with a code that [recovery](#recovery) depends on and a message for people.
 
 The Claude Agent SDK is the first real runner. A fake runner replays recorded runs at normal or full speed, so tests use no tokens. A recording holds the run's event log and each agent's own events. A custom agent loop could later sit behind the same interface and be compared with it.
 
@@ -209,7 +209,7 @@ interface RunEvent {
 
 Stage 1 has 28 event types, defined with their schemas in `packages/core/src/events.ts`. An event with a missing, unknown or invalid field is rejected.
 
-Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, artifact and applied command, in `packages/db/migrations`. The other records arrive with the features that need them.
+Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, artifact, applied command and agent text, in `packages/db/migrations`. The other records arrive with the features that need them.
 
 - **One way to write:** `recordRunEvent` in `packages/db` locks the run, applies the event, updates the tables and adds the event to the log. The caller's transaction commits all of it or none.
 - **Order:** the lock makes writers to one run take turns, so `seq` has no gaps or repeats and times follow the same order.
@@ -217,9 +217,9 @@ Stage 1 has tables for repo, run, brief, task, attempt, check result, event, mon
 - **State changes:** only an event can change a run's state, through `applyRunEvent` in `packages/core`. A replay therefore always reaches the stored state.
 - **Authority:** each type names who may record it. Approving, editing, steering, resuming, stopping and raising limits need a user, so hidden instructions cannot approve a run.
 - **Money:** amounts are whole millionths of a dollar. An attempt's cost is recorded as a running total, so a repeated report cannot count twice.
-- **Live updates:** the browser streams a run's events from the first one and builds the current state from them. After a dropped connection it asks for what it missed, by the last `seq` it has.
+- **Live updates:** the browser streams a run's events from the first one and builds the current state from them. After a dropped connection it asks for what it missed, by the id of the last thing it has.
 - **Replay:** the timeline applies the same events in order, so a recorded run plays in the browser with no backend.
-- **Agent text:** streamed words are grouped into short chunks and stored apart from the main log. Full transcripts go to object storage.
+- **Agent text:** streamed words are grouped into short chunks of whole lines, and stored apart from the main log. Each has a fixed place among the events ([decision 15](decisions/0015-agent-text.md)). Full transcripts go to object storage.
 - **Privacy:** known secret patterns are removed before anything is stored, inside the functions that store it. What DBOS keeps is cleaned before it gets there.
 
 ### API
@@ -234,7 +234,7 @@ The control plane serves its commands and events over HTTP, on localhost only un
 | `POST /runs/{id}/pause`, `/resume`, `/stop` | Asks the run to pause, resume or stop |
 | `POST /runs/{id}/limits` | Changes the run's limits |
 | `POST /month-limit` | Changes the limit for all runs together |
-| `GET /runs/{id}/events` | Streams events after the last `seq` seen, and ends when the run is over |
+| `GET /runs/{id}/events` | Streams events, and what agents write, after the last id seen. Ends when the run is over |
 
 Each command carries an `Idempotency-Key` header, so sending it again after a lost answer is safe. A refusal has a code for the web app and a message for people.
 

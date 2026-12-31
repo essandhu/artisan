@@ -1,4 +1,4 @@
-import type { ActiveStatus, Limits, RunEvent, RunInput } from "@artisan/core";
+import type { ActiveStatus, Limits, RunInput } from "@artisan/core";
 import {
   inTransaction,
   joinTransaction,
@@ -10,7 +10,7 @@ import {
   readMessage,
   readMonthBudget,
   readRun,
-  readRunEvents,
+  readRunFeed,
   readUnfinishedWork,
   readWaitingMessages,
   recordRunEvent,
@@ -18,6 +18,8 @@ import {
   repoExists,
   setMonthLimit,
   runExists,
+  type FeedItem,
+  type FeedPosition,
   type RunView,
   type Transaction,
 } from "@artisan/db";
@@ -100,8 +102,11 @@ export interface ControlPlane {
     change: { runId: string; userId: string; limits: Limits },
   ): Promise<void>;
   changeMonthLimit(key: string, change: { userId: string; microUsd: number }): Promise<void>;
-  /** Returns a run's events after `afterSeq`, in order, and whether any more can follow them. */
-  readEvents(runId: string, afterSeq: number): Promise<{ events: RunEvent[]; isOver: boolean }>;
+  /**
+   * Returns a run's events and what its agents wrote, in order, from after this position. Also says
+   * whether any more can follow.
+   */
+  readFeed(runId: string, after: FeedPosition): Promise<{ items: FeedItem[]; isOver: boolean }>;
   shutdown(): Promise<void>;
 }
 
@@ -384,15 +389,15 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
     resumeRun: command("resume", resume),
     changeLimits: command("change-limits", changeLimits),
     changeMonthLimit: command("change-month-limit", changeMonthLimit),
-    async readEvents(runId, afterSeq) {
-      // Before the events, so that a run which is over by then has all of them in the log.
+    async readFeed(runId, after) {
+      // Before the feed, so that a run which is over by then has everything in it.
       const { status } = await readRun(pool, runId);
       let isOver = status === "stopped" || status === "pull_request_open";
       if (isOver) {
         const { attempts, checks, sandboxes } = await readUnfinishedWork(pool, runId);
         isOver = attempts.length + checks.length + sandboxes.length === 0;
       }
-      return { events: await readRunEvents(pool, runId, afterSeq), isOver };
+      return { items: await readRunFeed(pool, runId, after), isOver };
     },
     async shutdown() {
       await DBOS.shutdown();

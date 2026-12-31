@@ -1,4 +1,4 @@
-import { hasSecret, removeSecrets, removeSecretsFromJson } from "@artisan/core";
+import { hasSecret, removeSecrets, removeSecretsFromJson, SecretStream } from "@artisan/core";
 import { describe, expect, it } from "vitest";
 
 import { everySecret, MARK, secrets } from "./secrets.ts";
@@ -343,5 +343,103 @@ describe("removing secrets", () => {
     removeSecrets(`TOKEN=${text}`);
     removeSecrets(`Cookie: ${text}`);
     expect(performance.now() - begunAt).toBeLessThan(2000);
+  });
+});
+
+describe("removing secrets from text that arrives in pieces", () => {
+  const inPieces = (pieces: Iterable<string>) => {
+    const stream = new SecretStream();
+    return [...pieces].map((piece) => stream.add(piece)).join("") + stream.end();
+  };
+  /** Any part of a secret in the examples. */
+  const PART = /LEAK|EAK7|aB3|3dE|dE5/;
+
+  it.each(Object.entries(secrets))("finds %s wherever it is split", (_, [around, secret]) => {
+    const text = `Before.\n${around.replace("@@", secret)}\nAfter.`;
+    const whole = removeSecrets(text);
+    for (let at = 0; at <= text.length; at++) {
+      expect(inPieces([text.slice(0, at), text.slice(at)])).toBe(whole);
+    }
+    expect(inPieces(text)).toBe(whole);
+  });
+
+  it("finds every kind in one text that comes a few characters at a time", () => {
+    for (const size of [1, 7, 100]) {
+      const pieces = everySecret.match(new RegExp(`[^]{1,${String(size)}}`, "g")) ?? [];
+      expect(inPieces(pieces)).not.toMatch(PART);
+    }
+  });
+
+  it("returns each line once it is whole, and holds a key until its end", () => {
+    const stream = new SecretStream();
+    expect(stream.add("One line")).toBe("");
+    expect(stream.add(" here\nand ano")).toBe("One line here\n");
+    expect(stream.add(`ther\n${BEGIN}\n${"A".repeat(64)}\n`)).toBe("and another\n");
+    expect(stream.add(`${"B".repeat(64)}\n`)).toBe("");
+    expect(stream.add(`${BEGIN.replace("BEGIN", "END")}\nMore`)).toBe("[removed]\n");
+    expect(stream.end()).toBe("More");
+    // What comes next is another text.
+    expect(stream.add("Next\n")).toBe("Next\n");
+  });
+
+  it("recognises a value by a name that was returned before it", () => {
+    const text = `machine example.com\nlogin erick\npassword\n${MARK}hunter\n`;
+    expect(removeSecrets(text)).not.toContain(MARK);
+    expect(inPieces(text.split(/(?<=\n)/))).toBe(removeSecrets(text));
+  });
+
+  it("does not wait for ever for a line or key to end, and still leaves no part of a secret", () => {
+    const [, token = ""] = secrets["a GitHub token"] ?? [];
+    // Wherever the long line is cut, one of these is there.
+    const line = `${token} `.repeat(3000);
+    const key = `${BEGIN}\n${`${MARK}${"aB3dE5".repeat(9)}\n`.repeat(1000)}`;
+    for (const [text, size] of [
+      [line, 999],
+      [key, 999],
+      [`x ${"a".repeat(50_000)}`, 7],
+    ] as const) {
+      const stream = new SecretStream();
+      let most = 0;
+      let added = 0;
+      let returned = "";
+      for (const piece of text.match(new RegExp(`[^]{1,${String(size)}}`, "g")) ?? []) {
+        added += piece.length;
+        const more = stream.add(piece);
+        returned += more;
+        if (more) most = Math.max(most, added);
+      }
+      expect(most).toBeGreaterThan(0);
+      expect(returned + stream.end()).toBe(removeSecrets(text));
+    }
+  });
+
+  it("never cuts a character in two", () => {
+    for (const before of ["", "a"]) {
+      const text = before + "\u{1F600}".repeat(20_000);
+      const stream = new SecretStream();
+      const parts = [stream.add(text), stream.end()];
+      expect(parts[0]).not.toBe("");
+      expect(parts.every((part) => part.isWellFormed())).toBe(true);
+      expect(parts.join("")).toBe(text);
+    }
+  });
+
+  it("leaves out the word that a text was cut off in, which may be half a secret", () => {
+    const cutOff = (text: string) => {
+      const stream = new SecretStream();
+      return stream.add(text) + stream.end({ isCutOff: true });
+    };
+    const [, token = ""] = secrets["a GitHub token"] ?? [];
+    expect(cutOff(`One.\nUse ${token.slice(0, 20)}`)).toBe("One.\nUse ");
+    expect(cutOff("One.\nDB_PASSWORD=Xk9f!")).toBe("One.\n");
+    expect(cutOff("One.\nTwo.")).toBe("One.\nTwo.");
+    expect(cutOff("One.\n")).toBe("One.\n");
+  });
+
+  it("is quick on many short lines", () => {
+    const stream = new SecretStream();
+    const begunAt = performance.now();
+    for (let i = 0; i < 1000; i++) stream.add("password_ = some words\n");
+    expect(performance.now() - begunAt).toBeLessThan(5000);
   });
 });

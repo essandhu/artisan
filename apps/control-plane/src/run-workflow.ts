@@ -164,9 +164,13 @@ export class RunWorkflow {
     );
     const agent = found.ok ? found.value : null;
     if (!agent) return undefined;
-    const left = await this.#retry("end-agent", () => this.#outside.endAgent(agent), {
-      limitMs: Infinity,
-    });
+    const left = await this.#retry(
+      "end-agent",
+      () => this.#outside.endAgent(runId, attemptId, agent),
+      {
+        limitMs: Infinity,
+      },
+    );
     if (!left.ok) return {};
     await this.#transact("record-left", (tx) => recordLeft(tx, runId, attemptId, left.value));
     const { transcript } = left.value;
@@ -299,13 +303,13 @@ export class RunWorkflow {
       if (stop && batch.now >= stop.deadline) {
         // The server may have been away since it asked the agent to stop. So this reads whatever is
         // left, and then destroying the sandbox ends the agent for certain.
+        const { attemptId } = attempt;
         const left = await this.#retry(
           "read-left",
-          () => this.#outside.readLeft(agent, this.#options.stopGraceMs / 3),
+          () => this.#outside.readLeft(runId, attemptId, agent, this.#options.stopGraceMs / 3),
           { limitMs: Infinity },
         );
         if (left.ok) {
-          const { attemptId } = attempt;
           await this.#transact("record-left", (tx) => recordLeft(tx, runId, attemptId, left.value));
           if (left.value.finished) return toAttemptEnd(left.value.finished, stop.reason);
         }

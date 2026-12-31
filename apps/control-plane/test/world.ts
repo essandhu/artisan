@@ -59,6 +59,8 @@ interface Script {
   whileLoading?: () => Promise<void>;
   /** How many times in a row its agents' events cannot be read. */
   brokenReads?: number;
+  /** After this many events, the first connection to each of its agents is lost. */
+  breaksAfter?: number;
   /** How many times in a row its agents cannot be looked up. */
   brokenFinds?: number;
   /** Whether every answer to starting its agents is lost, though they do start. */
@@ -82,6 +84,7 @@ export class World implements AgentRunner {
   readonly #runners = new Map<string, FakeAgentRunner>();
   readonly #deaf = new Set<string>();
   readonly #brokenReads = new Map<string, number>();
+  readonly #breaksAfter = new Map<string, number>();
   readonly #failsOnce = new Set<string>();
   readonly #hangs = new Set<string>();
   readonly #reports = new Map<string, AgentEvent[]>();
@@ -146,6 +149,7 @@ export class World implements AgentRunner {
     const ref = await runner.start({ ...work, limits: script?.obeys ?? work.limits });
     if (script?.losesMessages) this.#deaf.add(ref.id);
     if (script?.brokenReads) this.#brokenReads.set(ref.id, script.brokenReads);
+    if (script?.breaksAfter) this.#breaksAfter.set(ref.id, script.breaksAfter);
     if (script?.failsFirstCalls) {
       this.#failsOnce.add(`steer ${ref.id}`).add(`stop ${ref.id}`);
     }
@@ -176,7 +180,14 @@ export class World implements AgentRunner {
     }
     const reports = this.#reports.get(ref.id);
     if (reports) yield* reports.filter((event) => event.seq > afterSeq);
-    else yield* this.#find(ref).events(ref, afterSeq);
+    else {
+      const breaksAfter = this.#breaksAfter.get(ref.id);
+      this.#breaksAfter.delete(ref.id);
+      for await (const event of this.#find(ref).events(ref, afterSeq)) {
+        yield event;
+        if (event.seq === breaksAfter) throw new Error("The connection was lost");
+      }
+    }
   }
 
   steer(ref: AgentRef, message: SteerMessage): Promise<void> {

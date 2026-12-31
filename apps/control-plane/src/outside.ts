@@ -18,6 +18,7 @@ import {
   type TranscriptRef,
 } from "@artisan/core";
 import {
+  countAgentText,
   readApprovedBrief,
   readArtifact,
   readHandoff,
@@ -29,6 +30,7 @@ import {
   type Queryable,
 } from "@artisan/db";
 
+import { AgentWords, type WordChunk } from "./agent-words.ts";
 import { withLimit } from "./problem.ts";
 import { Reader } from "./reader.ts";
 import { logId, type StartedAttempt, type StartedCheck } from "./records.ts";
@@ -56,11 +58,13 @@ export interface Timing {
   followMs: number;
 }
 
-export type SeenEvent = {
-  event: Exclude<AgentEvent, { type: "text" | "finished" }>;
-  /** How long a finished action took, if its start was seen. The agent does not say. */
-  durationMs?: number;
-};
+export type SeenEvent =
+  | {
+      event: Exclude<AgentEvent, { type: "text" | "finished" }>;
+      /** How long a finished action took, if its start was seen. The agent does not say. */
+      durationMs?: number;
+    }
+  | { words: WordChunk };
 
 export interface AgentBatch {
   events: SeenEvent[];
@@ -91,6 +95,8 @@ export interface LeftByAgent {
   confirmed: string[];
   /** How it ended, if it did. */
   finished?: Extract<AgentEvent, { type: "finished" }>;
+  /** What it wrote that was not stored yet. */
+  words: WordChunk[];
 }
 
 const MAX_BATCH = 100;
@@ -211,20 +217,30 @@ export class Outside {
   }
 
   /** Ends an agent that no workflow is following any more, and returns what it left. */
-  async endAgent(agent: AgentRef): Promise<LeftByAgent> {
+  async endAgent(runId: string, attemptId: string, agent: AgentRef): Promise<LeftByAgent> {
     // What it spent is worth reading even if it will not stop.
     await this.stopAgent(agent, "stop").catch(() => undefined);
-    return this.readLeft(agent, this.#options.timing.stopGraceMs);
+    return this.readLeft(runId, attemptId, agent, this.#options.timing.stopGraceMs);
   }
 
   /** Reads all of an agent's events again, waiting no longer than this for it to finish. */
-  async readLeft(agent: AgentRef, waitMs: number): Promise<LeftByAgent> {
+  async readLeft(
+    runId: string,
+    attemptId: string,
+    agent: AgentRef,
+    waitMs: number,
+  ): Promise<LeftByAgent> {
+    const stored = await countAgentText(this.#database, runId, attemptId);
     const until = Date.now() + waitMs;
     const stream = new AgentStream(this.#options.runner.events(agent, 0), 0);
-    const left: LeftByAgent = { confirmed: [] };
+    const left: LeftByAgent = { confirmed: [], words: [] };
+    const keep = (words: WordChunk[]) => {
+      left.words.push(...words.filter(({ number }) => number > stored));
+    };
     try {
       while (Date.now() < until) {
         const event = await stream.next(until - Date.now());
+        if (event) keep(stream.words.read(event));
         // Each report is a total, so the last one is enough.
         if (event?.type === "usage") left.usage = event;
         if (event?.type === "steer_received") left.confirmed.push(event.messageId);
@@ -239,6 +255,7 @@ export class Outside {
     } finally {
       stream.reader.close();
     }
+    if (!left.finished) keep(stream.words.cutOff());
     return left;
   }
 
@@ -322,6 +339,8 @@ export class Outside {
 
       if (event) {
         firstAt ??= now;
+        // An event that completes some of the agent's text comes after it.
+        events.push(...stream.words.read(event).map((words) => ({ words })));
         if (event.type === "finished") return end(event);
         const seen = stream.see(event, now);
         if (seen) events.push(seen);
@@ -345,7 +364,7 @@ export class Outside {
     const open = this.#agents.get(agent.id);
     if (open?.seq === afterSeq) return open;
     this.#closeAgent(agent);
-    const stream = new AgentStream(this.#options.runner.events(agent, afterSeq), afterSeq);
+    const stream = new AgentStream(this.#options.runner.events(agent, 0), afterSeq);
     this.#agents.set(agent.id, stream);
     return stream;
   }
@@ -436,10 +455,16 @@ export class Outside {
   }
 }
 
-/** Reads one agent's events in order, and measures how long its actions take. */
+/**
+ * Reads one agent's events in order, and measures how long its actions take. It must be given all of
+ * the agent's events, because text that is not stored yet may have begun in an old one. It returns
+ * only those after `seq`.
+ */
 class AgentStream {
   readonly reader: Reader<AgentEvent>;
+  readonly words = new AgentWords();
   seq: number;
+  #lastRead = 0;
   /** Why nothing more can be read, once everything before it has been. */
   failure: { error: unknown } | undefined;
   readonly #startedAt = new Map<string, number>();
@@ -451,17 +476,27 @@ class AgentStream {
 
   /** Returns nothing if `ms` pass first. */
   async next(ms: number): Promise<AgentEvent | undefined> {
-    const item = await this.reader.next(ms);
-    if (!item) return undefined;
-    if (item.done) throw new Error("The agent's events ended before it finished");
-    // Here, because DBOS keeps what is read from an agent before any of it becomes a run event.
-    const event = agentEventSchema.parse(removeSecretsFromJson(item.value));
-    if (event.seq !== this.seq + 1) throw new Error("The agent's events are out of order");
-    this.seq = event.seq;
-    return event;
+    const until = Date.now() + ms;
+    for (;;) {
+      const item = await this.reader.next(until - Date.now());
+      if (!item) return undefined;
+      if (item.done) throw new Error("The agent's events ended before it finished");
+      // Here, because DBOS keeps what is read from an agent before any of it becomes a run event.
+      // Text is left as it is for `words`, which could not recognise a secret with a part removed.
+      const isText = (item.value as { type?: unknown } | null)?.type === "text";
+      const event = agentEventSchema.parse(isText ? item.value : removeSecretsFromJson(item.value));
+      if (event.seq !== this.#lastRead + 1) throw new Error("The agent's events are out of order");
+      this.#lastRead = event.seq;
+      if (event.seq > this.seq) {
+        this.seq = event.seq;
+        return event;
+      }
+      // What it completes was stored with the batch that this event was in.
+      this.words.read(event);
+    }
   }
 
-  /** Leaves out the agent's text, which is not a run event. */
+  /** Leaves out the agent's text, which `words` takes care of. */
   see(event: Exclude<AgentEvent, { type: "finished" }>, now: number): SeenEvent | undefined {
     if (event.type === "text") return undefined;
     if (event.type === "action_started") this.#startedAt.set(event.actionId, now);

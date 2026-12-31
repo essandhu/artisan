@@ -1,5 +1,11 @@
 import { DEFAULT_LIMITS, startControlPlane, type ControlPlane } from "@artisan/control-plane";
-import { inTransaction, readArtifact, readRunBudget, recordRunEvent } from "@artisan/db";
+import {
+  inTransaction,
+  readArtifact,
+  readRunBudget,
+  readRunFeed,
+  recordRunEvent,
+} from "@artisan/db";
 import { recordings } from "@artisan/runner";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -65,6 +71,42 @@ describe("a run", () => {
         .map(({ type, payload }) => ({ type, ...payload, durationMs: undefined }));
     const recorded = recordings.succeeds.run.filter((event) => event.attemptId === "attempt-2");
     expect(actions(await runs.events("succeeds"))).toEqual(actions(recorded));
+    // Its words are apart from the log, in the same places.
+    const feed = await readRunFeed(database.pool, "succeeds", { seq: 0, part: 0 });
+    const order = feed.flatMap((item) => {
+      if ("text" in item) return [item.text.text];
+      return item.event.type === "agent.action_started" ? [item.event.payload.summary] : [];
+    });
+    expect(order).toEqual(
+      succeeding[0]?.timeline.flatMap(({ event }) => {
+        if (event.type === "text") return [event.text];
+        return event.type === "action_started" ? [event.summary] : [];
+      }),
+    );
+  });
+
+  it("keeps an agent's words once each when reading them fails half way", async () => {
+    world.script("words-cut", {
+      attempts: [
+        agent(
+          { type: "text", text: "First line\nand the st" },
+          usage(1000),
+          [300, { type: "text", text: "art of another" }],
+          [400, { type: "text", text: "\nLast" }],
+          [500, finished()],
+        ),
+      ],
+      speed: "normal",
+      breaksAfter: 2,
+    });
+    await runs.begin("words-cut");
+    await runs.untilPassed("words-cut");
+    const feed = await readRunFeed(database.pool, "words-cut", { seq: 0, part: 0 });
+    expect(feed.flatMap((item) => ("text" in item ? [item.text.text] : []))).toEqual([
+      "First line\n",
+      "and the start of another\n",
+      "Last",
+    ]);
   });
 
   it("gives a failed check's output to the next agent, then checks its work", async () => {

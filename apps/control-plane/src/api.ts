@@ -4,6 +4,7 @@ import type { AddressInfo, Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { commandSchemas, type Commands } from "@artisan/core";
+import type { FeedItem, FeedPosition } from "@artisan/db";
 import { z } from "zod";
 
 import type { ControlPlane } from "./control-plane.ts";
@@ -160,10 +161,13 @@ export async function startApi(options: ApiOptions): Promise<Api> {
   }
 
   /**
-   * Sends every event after the last one the client has, and then each new one. `seq` is the id of
-   * each, and a browser sends back the last id it saw when it connects again. No event can turn up
-   * late with a lower `seq`, because writers to a run take turns, so reading on from there neither
-   * misses nor repeats one.
+   * Sends every event after the last one the client has, and then each new one, with what agents
+   * wrote in its place among them. The id of each is its position, and a browser sends back the last
+   * id it saw when it connects again. Nothing can turn up late at an earlier position, because
+   * writers to a run take turns, so reading on from there neither misses nor repeats anything.
+   *
+   * What agents wrote has the event name `text`, so that a client which wants only the run's events
+   * gets no others.
    *
    * While events cannot be read, the stream stays open and keeps trying. A browser gives up for good
    * on an answer other than 200, so ending the stream or refusing it could stop the live view.
@@ -183,21 +187,21 @@ export async function startApi(options: ApiOptions): Promise<Api> {
     });
     const signal = AbortSignal.any([gone.signal, closing.signal]);
     // The header is newer than the address, which stays the same when a browser reconnects.
-    let seq = readSeq(req.headers["last-event-id"] ?? after ?? "0");
+    let position = readPosition(req.headers["last-event-id"] ?? after ?? "0");
     let failures = 0;
     const read = async () => {
       try {
-        const found = await plane.readEvents(runId, seq);
+        const found = await plane.readFeed(runId, position);
         failures = 0;
         return found;
       } catch (error) {
         if (isRefusal(error)) throw error;
         if (failures++ === 0) logError(error);
-        return { events: [], isOver: false };
+        return { items: [], isOver: false };
       }
     };
-    let { events, isOver } = await read();
-    if (isOver && events.length === 0) {
+    let { items, isOver } = await read();
+    if (isOver && items.length === 0) {
       res.writeHead(204).end();
       return;
     }
@@ -210,12 +214,12 @@ export async function startApi(options: ApiOptions): Promise<Api> {
     let sentAt = Date.now();
     try {
       for (;;) {
-        for (const event of events) {
+        for (const item of items) {
           signal.throwIfAborted();
-          seq = event.seq;
+          position = positionOf(item);
           sentAt = Date.now();
           // A slow client is waited for, so that its events do not pile up in memory.
-          if (!res.write(`id: ${String(seq)}\ndata: ${JSON.stringify(event)}\n\n`)) {
+          if (!res.write(toMessage(item))) {
             await once(res, "drain", { signal });
           }
         }
@@ -226,7 +230,7 @@ export async function startApi(options: ApiOptions): Promise<Api> {
         }
         const wait = Math.min(MAX_RETRY_MS, pollMs * 2 ** Math.min(failures, 10));
         await delay(Math.max(pollMs, wait), undefined, { signal });
-        ({ events, isOver } = await read());
+        ({ items, isOver } = await read());
       }
     } catch (error) {
       // If the run turned out not to exist, the client connects again and is told so.
@@ -298,11 +302,27 @@ function refuseOtherSites(req: IncomingMessage, res: ServerResponse, origins: st
 }
 
 const keySchema = z.uuid();
-const seqSchema = z
+/** `12` is right after event 12, and `12-3` is after the third chunk of text that follows it. */
+const positionSchema = z
   .string()
-  .regex(/^\d{1,10}$/)
-  .transform(Number)
-  .pipe(z.int32());
+  .regex(/^\d{1,10}(-\d{1,10})?$/)
+  .transform((id) => {
+    const [seq, part = 0] = id.split("-").map(Number);
+    return { seq, part };
+  })
+  .pipe(z.object({ seq: z.int32(), part: z.int32() }));
+
+const positionOf = (item: FeedItem): FeedPosition =>
+  "event" in item
+    ? { seq: item.event.seq, part: 0 }
+    : { seq: item.text.afterSeq, part: item.text.part };
+
+function toMessage(item: FeedItem): string {
+  const { seq, part } = positionOf(item);
+  return "event" in item
+    ? `id: ${String(seq)}\ndata: ${JSON.stringify(item.event)}\n\n`
+    : `id: ${String(seq)}-${String(part)}\nevent: text\ndata: ${JSON.stringify(item.text)}\n\n`;
+}
 
 function parse<T extends z.ZodType>(schema: T, value: unknown, what: string): z.infer<T> {
   const parsed = schema.safeParse(value);
@@ -317,7 +337,8 @@ function parse<T extends z.ZodType>(schema: T, value: unknown, what: string): z.
 const readKey = (req: IncomingMessage): string =>
   parse(keySchema, req.headers["idempotency-key"], "The Idempotency-Key header");
 const readRunId = (id: string): string => parse(keySchema, id, "The run's id");
-const readSeq = (seq: unknown): number => parse(seqSchema, seq, "The last event seen");
+const readPosition = (id: unknown): FeedPosition =>
+  parse(positionSchema, id, "The last event seen");
 
 async function readBody<T extends z.ZodType>(req: IncomingMessage, schema: T): Promise<z.infer<T>> {
   const chunks: Buffer[] = [];
