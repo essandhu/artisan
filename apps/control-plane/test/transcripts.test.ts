@@ -56,6 +56,50 @@ it("keeps none that holds a secret, because it could not be used with the secret
   expect(await load("run-2/attempt-2", "attempt-1-transcript")).toBeNull();
 });
 
+/** What the Agent SDK keeps when an agent opens a PDF. This one looks like a secret by chance. */
+const opened = (size: number) => {
+  const pdf = ["JVBERi0xLjQK/AKIA", "QWERTYUIOPASDFGH/", "aB3d".repeat(size / 4), "=="].join("");
+  const source = { type: "base64", media_type: "application/pdf", data: pdf };
+  const content = [{ type: "document", source }];
+  const toolUseResult = { type: "pdf", file: { filePath: "/tmp/a.pdf", base64: pdf } };
+  return JSON.stringify({ message: { role: "user", content }, toolUseResult });
+};
+
+it("keeps one with large files in it, which can look like secrets by chance", async () => {
+  const text = `${opened(8_000_000)}\n${opened(400)}\n`;
+  const ref = await transcripts().save("run-2/attempt-5", bytes(text));
+  expect((await load("run-2/attempt-6", ref?.id ?? "")) === text).toBe(true);
+});
+
+it("keeps one with any kind of image in it", async () => {
+  const starts = {
+    png: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00],
+    jpeg: [0xff, 0xd8, 0xff],
+    gif: [...Buffer.from("GIF89a")],
+    webp: [...Buffer.from("RIFF\xff\xff\xff\x00WEBP", "latin1")],
+  };
+  for (const [kind, start] of Object.entries(starts)) {
+    const data = `${Buffer.from(start).toString("base64")}/AKIAQWERTYUIOPASDFGH/aB3`;
+    const line = JSON.stringify({ source: { type: "base64", data }, file: { base64: data } });
+    const ref = await transcripts().save(`run-2/attempt-${kind}`, bytes(line));
+    expect([kind, ref?.id]).toEqual([kind, `attempt-${kind}-transcript`]);
+  }
+});
+
+it("still finds a secret beside a file, or where only the name says that there is one", async () => {
+  for (const [id, text] of [
+    ["attempt-7", `${opened(400)}\n${JSON.stringify({ text: everySecret })}`],
+    ["attempt-8", JSON.stringify({ data: everySecret })],
+    ["attempt-9", JSON.stringify({ data: `JVBERi0 ${everySecret}` })],
+  ] as const) {
+    expect([id, await transcripts().save(`run-2/${id}`, bytes(text))]).toEqual([id, null]);
+  }
+});
+
+it("keeps none with more text than it can look through in a few seconds", async () => {
+  expect(await transcripts().save("run-2/attempt-10", bytes("a b ".repeat(2_500_001)))).toBeNull();
+});
+
 it("lets everything else go on while it looks through a long one", async () => {
   const line = `${JSON.stringify({ text: "const total = items.map((item) => item.price);" })}\n`;
   let turns = 0;

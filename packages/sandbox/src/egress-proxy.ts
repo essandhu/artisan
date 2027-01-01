@@ -63,7 +63,7 @@ const ARRIVAL_MS = 60_000;
 const DISCARD_MS = 5000;
 /** The API's own status for having too much to do. */
 const OVERLOADED = 529;
-/** How long the API may take to count a prompt. */
+/** How long the API may take to count a prompt, once it has all of it. */
 const COUNT_MS = 30_000;
 /** How long an answer that nobody waits for may take to begin. */
 const BEGIN_MS = 60_000;
@@ -87,6 +87,8 @@ export interface EgressProxyOptions {
   outside?: { lookup?: LookupFunction; port?: number; ca?: string };
   /** How long a request to a model may take to arrive. */
   arrivalMs?: number;
+  /** How long the API may take to count a prompt, once it has all of it. */
+  countMs?: number;
   /** How long an answer that nobody waits for may take to begin. */
   beginMs?: number;
 }
@@ -110,6 +112,7 @@ export class EgressProxy {
   /** From all sandboxes together. */
   readonly #waiting = { bytes: 0 };
   readonly #arrivalMs: number;
+  readonly #countMs: number;
   readonly #beginMs: number;
 
   constructor({
@@ -118,9 +121,11 @@ export class EgressProxy {
     lookups,
     outside = {},
     arrivalMs = ARRIVAL_MS,
+    countMs = COUNT_MS,
     beginMs = BEGIN_MS,
   }: EgressProxyOptions = {}) {
     this.#arrivalMs = arrivalMs;
+    this.#countMs = countMs;
     this.#beginMs = beginMs;
     if (!ledger && Object.keys(credentials).length > 0) {
       throw new Error("The egress proxy needs a ledger to use a credential");
@@ -371,7 +376,7 @@ export class EgressProxy {
       path: path + query,
       ...{ isCount, chargedTo, waiting },
     }).catch((error: unknown) => {
-      if (response.headersSent) response.destroy();
+      if (response.headersSent || response.destroyed) response.destroy();
       else if (error instanceof RefusedRequest) refuse(400, error.message);
       else if (error instanceof NotNow) refuse(error.status, error.message);
       else refuse(503, "The egress proxy could not note what this request may cost");
@@ -416,7 +421,7 @@ export class EgressProxy {
     const ledger = isCount ? undefined : this.#ledger;
     const { body, isStream, ...priced } = ledger
       ? await this.#admit(ledger, id, checked, chargedTo, (body) =>
-          this.#count(credential, secret, headers, body),
+          this.#count(response, credential, secret, headers, body),
         )
       : checked;
     const end = (cost: Cost) => {
@@ -556,8 +561,9 @@ export class EgressProxy {
     }
   }
 
-  /** Has the API count a prompt, which costs nothing. */
+  /** Has the API count a prompt, which costs nothing, for as long as someone waits for `response`. */
   #count(
+    response: ServerResponse,
     credential: Credential,
     secret: string,
     headers: IncomingHttpHeaders,
@@ -567,13 +573,17 @@ export class EgressProxy {
     return new Promise((resolve, reject) => {
       const path = "/v1/messages/count_tokens?beta=true";
       const outgoing = this.#ask(credential, secret, path, headers, body);
-      const timer = setTimeout(() => outgoing.destroy(), COUNT_MS);
+      limitTime(outgoing, Buffer.byteLength(body), this.#countMs);
+      // Sending a large one can take minutes, and it stays in memory until then.
+      const abandon = () => outgoing.destroy();
+      response.on("close", abandon);
+      if (response.destroyed) abandon();
       let hasAnswer = false;
       outgoing.on("error", () => {
         reject(failed());
       });
       outgoing.on("close", () => {
-        clearTimeout(timer);
+        response.off("close", abandon);
         // The end of an answer may still wait to be read.
         if (!hasAnswer) reject(failed());
       });
@@ -638,6 +648,27 @@ export class EgressProxy {
       request.off("data", add);
     }
   }
+}
+
+/** Slower than most home connections, in bytes for each millisecond. This is 1 Mbit/s. */
+const SLOWEST = 125;
+
+/**
+ * Ends a request that takes too long. `maxMs` is for the answer, and begins once all of the request
+ * is on its way. Sending gets as long again, and more for a large one, which can take minutes.
+ */
+export function limitTime(request: ClientRequest, bytes: number, maxMs: number): void {
+  const giveUp = () => {
+    request.destroy(new Error("It took too long"));
+  };
+  let timer = setTimeout(giveUp, maxMs + bytes / SLOWEST);
+  request.on("finish", () => {
+    clearTimeout(timer);
+    if (!request.closed) timer = setTimeout(giveUp, maxMs);
+  });
+  request.on("close", () => {
+    clearTimeout(timer);
+  });
 }
 
 /** Also makes sure that the secret is removed from whatever is stored, before it is first used. */

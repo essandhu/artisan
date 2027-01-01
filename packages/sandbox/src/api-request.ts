@@ -3,7 +3,7 @@ import type { LookupFunction } from "node:net";
 import { buffer } from "node:stream/consumers";
 
 import type { Credential } from "./credentials.ts";
-import { secretOf } from "./egress-proxy.ts";
+import { limitTime, secretOf } from "./egress-proxy.ts";
 
 /** Tests use these to put a server of their own in place of the API. */
 export interface ApiAt {
@@ -11,9 +11,6 @@ export interface ApiAt {
   port?: number;
   ca?: string;
 }
-
-/** Slower than most home connections, in bytes for each millisecond. This is 1 Mbit/s. */
-const SLOWEST = 125;
 
 /** Without a status, nobody knows how far the API got. */
 export interface ApiAnswer {
@@ -23,8 +20,7 @@ export interface ApiAnswer {
 
 /**
  * Sends a request of the harness's own to the model's API. Fails only if nothing was sent. `maxMs` is
- * for the answer, and begins once all of the request is on its way. Sending gets as long again, and
- * more for a large one, which can take minutes.
+ * for the answer, and sending has a limit of its own.
  */
 export async function askApi(
   path: string,
@@ -47,16 +43,8 @@ export async function askApi(
       ...(lookup && { lookup }),
       ...(ca !== undefined && { ca }),
     });
-    const giveUp = () => {
-      request.destroy(new Error("It took too long"));
-    };
-    let timer = setTimeout(giveUp, maxMs + Buffer.byteLength(body) / SLOWEST);
-    request.on("finish", () => {
-      clearTimeout(timer);
-      timer = setTimeout(giveUp, maxMs);
-    });
+    limitTime(request, Buffer.byteLength(body), maxMs);
     const fail = (error: Error) => {
-      clearTimeout(timer);
       if (wasReached) resolve({ status: undefined, body: "" });
       else reject(error);
     };
@@ -66,7 +54,6 @@ export async function askApi(
     request.on("error", fail);
     request.on("response", (response) => {
       buffer(response).then((content) => {
-        clearTimeout(timer);
         resolve({ status: response.statusCode, body: content.toString("utf8") });
       }, fail);
     });

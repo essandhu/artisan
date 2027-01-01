@@ -6,6 +6,7 @@ import https from "node:https";
 import { createServer, type AddressInfo, type LookupFunction } from "node:net";
 import { duplexPair, Readable, type Duplex } from "node:stream";
 import { text } from "node:stream/consumers";
+import { setTimeout as delay } from "node:timers/promises";
 import { connect as connectTls } from "node:tls";
 
 import { removeSecrets, type Lookups, type SandboxSpec } from "@artisan/core";
@@ -38,8 +39,15 @@ let answer = (_request: IncomingMessage, response: http.ServerResponse) => {
   response.end("answered");
 };
 const { key, cert } = await makeCertificate(["registry.example.com", "api.anthropic.com"]);
+/** How long it leaves a request to count a prompt unread, as a slow connection would. */
+let unreadMs = 0;
 const outside = https.createServer({ key, cert }, (request, response) => {
-  void text(request).then(
+  const wait = request.url?.includes("count_tokens") ? unreadMs : 0;
+  const read = async () => {
+    if (wait > 0) await delay(wait);
+    return text(request);
+  };
+  void read().then(
     (body) => {
       asked.push({ request, body });
       answer(request, response);
@@ -87,6 +95,7 @@ afterEach(() => {
   ledger.leftMicroUsd = Infinity;
   vi.restoreAllMocks();
   answer = usualAnswer;
+  unreadMs = 0;
 });
 
 /** Lays a wire as a sandbox would have, and returns what opens a connection through it. */
@@ -510,6 +519,52 @@ it("sends a request that fits once the API has counted its prompt", async () => 
   expect(asked[0]?.body).not.toContain("max_tokens");
   expect((await cost()).max).toBe(Math.ceil((21_000 * 2.5 + 1000 * 10) * 1.1));
   expect(ledger.refused).toEqual([]);
+});
+
+/** A proxy that gives the API one second to count a prompt. */
+const impatientToCount = () =>
+  new EgressProxy({
+    credentials: { model: anthropicKey(KEY) },
+    ...{ ledger, countMs: 1000 },
+    outside: { lookup: toOutside, port: (outside.address() as AddressInfo).port, ca: cert },
+  });
+/** More than the system takes off the proxy's hands while the API does not read. */
+const LARGE = LONG.replace("aaa", "a".repeat(15_000_000));
+
+it("leaves time to send a large request over a slow connection when it is counted", async () => {
+  counts(1000);
+  unreadMs = 1500;
+  ledger.leftMicroUsd = 100_000;
+  const { status } = await send(sandbox(network(), impatientToCount()), messages, LARGE);
+  expect(status).toBe(200);
+  expect(askedFor()).toEqual(["/v1/messages/count_tokens", "/v1/messages"]);
+});
+
+it("gives up on a count that the API has all of and does not answer", async () => {
+  answer = () => undefined;
+  ledger.leftMicroUsd = 100_000;
+  const { status } = await send(sandbox(network(), impatientToCount()), messages, LONG);
+  expect(status).toBe(529);
+  expect(askedFor()).toEqual(["/v1/messages/count_tokens"]);
+});
+
+it("stops sending a request to be counted when nobody waits for it any more", async () => {
+  ledger.leftMicroUsd = 100_000;
+  unreadMs = 60_000;
+  const arrived = once(outside, "request") as Promise<[IncomingMessage]>;
+  const request = http.request({ createConnection: sandbox(), ...messages });
+  request.on("error", () => undefined).end(LARGE);
+  const [counted] = await arrived;
+  const ended = new Promise((resolve) => {
+    counted.on("error", () => undefined).on("close", resolve);
+  });
+  request.destroy();
+  // Time for the proxy to notice, before the API reads the rest.
+  await delay(100);
+  counted.resume();
+  await ended;
+  expect(counted.complete).toBe(false);
+  expect(ledger.requests.size).toBe(0);
 });
 
 it("does not send a request that still does not fit once it is counted, and notes it", async () => {
