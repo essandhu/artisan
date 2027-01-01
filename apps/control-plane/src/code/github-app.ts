@@ -30,6 +30,11 @@ const CLOCK_SECONDS = 60;
 const SPARE_MS = 15 * 60_000;
 const ANSWER_MS = 30_000;
 
+/** GitHub or its settings say no. Asking again does not help until a person changes something. */
+export class GitHubRefusal extends Error {
+  override readonly name = "GitHubRefusal";
+}
+
 const tokenSchema = z.object({ token: z.string(), expires_at: z.iso.datetime({ offset: true }) });
 const problemSchema = z.object({
   message: z.string(),
@@ -117,7 +122,7 @@ export class GitHubApp {
     const jwt = this.#jwt();
     const found = await this.#send(jwt, "GET", `/repos/${nameOf(repo)}/installation`);
     if (found.status === 404) {
-      throw new Error(
+      throw new GitHubRefusal(
         `The GitHub App is not installed on ${nameOf(repo)}. Install it there first.`,
       );
     }
@@ -186,10 +191,14 @@ function parsed(text: string): unknown {
 export function accepted({ status, body }: GitHubAnswer): unknown {
   if (status >= 200 && status < 300) return body;
   if (status >= 300 && status < 400) {
-    throw new Error("The repo has moved on GitHub. Change its name in the repo's settings.");
+    throw new GitHubRefusal(
+      "The repo has moved on GitHub. Change its name in the repo's settings.",
+    );
   }
   const { data } = problemSchema.safeParse(body);
   const reasons = [data?.message, ...(data?.errors ?? []).map(({ message }) => message)];
   const why = plainText(reasons.filter(Boolean).join(". "), 500);
-  throw new Error(`GitHub refused with ${String(status)}: ${why}`);
+  const message = `GitHub refused with ${String(status)}: ${why}`;
+  // A token can end early, and the next try gets a new one.
+  throw status === 401 ? new Error(message) : new GitHubRefusal(message);
 }

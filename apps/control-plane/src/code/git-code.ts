@@ -48,8 +48,13 @@ const DEFAULT_LIMITS: CodeLimits = {
 /** The names of the changed files come before their content. */
 const MAX_HEADER_BYTES = 5_000_000;
 const TIDY_MS = 10 * 60_000;
-/** Files that GitHub Actions runs, which the harness may not push. */
-export const WORKFLOWS = ".github/workflows";
+/** The workflows and actions that GitHub Actions runs, which the harness may not push. */
+export const ACTIONS_FILES = [
+  ".github/workflows",
+  ".github/actions",
+  // A repo can keep an action of its own in any folder.
+  ...[":(glob)**/action.yml", ":(glob)**/action.yaml"],
+];
 const AUTHOR = "Artisan <artisan@artisan.invalid>";
 
 let script: string | undefined;
@@ -184,9 +189,8 @@ export class GitCode implements CodeTransfer {
    * GitHub may refuse a branch with such a change anywhere in its history.
    */
   async #beforeUndone(copy: RepoCopy, made: string, base: string): Promise<string> {
-    const wanted = await copy.entryOf(made, WORKFLOWS);
     let commit = base;
-    while ((await copy.entryOf(commit, WORKFLOWS)) !== wanted) {
+    while (await copy.isChanged(commit, made, ACTIONS_FILES)) {
       // What came before the harness's own commits is the repo's, so the change is not an undo.
       if ((await copy.find(madeHere(commit))) === undefined) return base;
       commit = await copy.parentOf(commit);

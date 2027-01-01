@@ -184,6 +184,9 @@ describe("a push", () => {
       edit(".github/workflows/ci.yml", "on: pull_request\n"),
       edit(".github/workflows/new.yml", "on: push\n"),
       { path: ".github/workflows/ci.yml", mode: null } as const,
+      edit(".github/actions/setup/index.js", "steal()\n"),
+      edit("action.yml", "runs:\n"),
+      edit("tools/setup/action.yaml", "runs:\n"),
     ]) {
       const first = await work(commit, change);
       const last = await work(first, edit("a.txt", "a\n"));
@@ -334,6 +337,31 @@ describe("a pull request", () => {
     };
     expect(await open()).toEqual(opened);
     expect(github.pulls).toHaveLength(1);
+  });
+
+  it("says at once what a person has to put right at GitHub", async () => {
+    const answers: [asked: string, status: number, body: object][] = [
+      ["POST /repos/acme/app/pulls", 403, { message: "Resource not accessible" }],
+      ["POST /repos/acme/app/pulls", 422, { message: "No commits between main and it" }],
+      [`GET /repos/acme/app/git/ref/heads/${BRANCH}`, 301, { message: "Moved Permanently" }],
+    ];
+    for (const [wanted, status, body] of answers) {
+      github.intercept = (asked, _, res) => {
+        if (asked !== wanted) return false;
+        res.writeHead(status).end(JSON.stringify(body));
+        return true;
+      };
+      await expect(open()).rejects.toMatchObject({
+        ...{ code: "refused", message: expect.stringMatching(/then resume\.$/) as string },
+      });
+    }
+    github.intercept = () => false;
+    github.isInstalled = false;
+    app.forgetToken({ id: "repo-1", owner: "acme", name: "app", defaultBranch: "main" }, "write");
+    const next = { ...pushed(commit), idempotencyKey: "another" };
+    await expect(integrator.push(next)).rejects.toMatchObject({
+      ...{ code: "refused", message: expect.stringContaining("not installed") as string },
+    });
   });
 
   it("is not opened again once a person has closed it", async () => {

@@ -4,8 +4,8 @@ import { IntegratorError, type Integrator, type PullRequest, type PushedWork } f
 import { readRepo, type Queryable, type RepoView } from "@artisan/db";
 import { z } from "zod";
 
-import { gitHubUrl, WORKFLOWS, type GitCode } from "./git-code.ts";
-import { accepted, authorizationOf, type GitHubApp } from "./github-app.ts";
+import { ACTIONS_FILES, gitHubUrl, type GitCode } from "./git-code.ts";
+import { accepted, authorizationOf, GitHubRefusal, type GitHubApp } from "./github-app.ts";
 import { reachingGitHub } from "./reaching-github.ts";
 import type { RepoCopy } from "./repo-copies.ts";
 
@@ -20,8 +20,8 @@ export interface GitHubIntegratorOptions {
   lookAgainMs?: number;
 }
 
-/** Shorter than all the tries of a run together, so that no push is under way once it has paused. */
-const PUSH_MS = 5 * 60_000;
+/** A person who stops the run may have to wait this long. */
+const PUSH_MS = 3 * 60_000;
 /** What GitHub says when it will not take a push, however often it is tried. */
 const REFUSED = /refusing to allow|protected branch|rule violations|hook declined|\bGH\d{3}\b/i;
 
@@ -127,13 +127,13 @@ export class GitHubIntegrator implements Integrator {
     // In each commit, because GitHub may look at all of them.
     const listed = await copy.run([
       ...["log", "--format=", "-z", "--name-only", "--no-renames", "--full-history"],
-      ...[`${base}..${commit}`, "--", WORKFLOWS],
+      ...[`${base}..${commit}`, "--", ...ACTIONS_FILES],
     ]);
     const files = [...new Set(listed.toString().split("\0").filter(Boolean))];
     if (files.length > 0) {
       throw new IntegratorError(
         "refused",
-        `This work changes files that control GitHub Actions, which Artisan may not push: ${files.slice(0, 10).join(", ")}. Tell the agent to undo that and to describe the change instead, then resume.`,
+        `This work changes files that GitHub Actions runs, which Artisan may not push: ${files.slice(0, 10).join(", ")}. Tell the agent to undo that and to describe the change instead, then resume.`,
       );
     }
 
@@ -201,7 +201,11 @@ export class GitHubIntegrator implements Integrator {
   async #once<T>(key: string, work: () => Promise<T>): Promise<T> {
     const running = this.#running.get(key) as Promise<T> | undefined;
     if (running) return running;
-    const started = work();
+    const started = work().catch((error: unknown) => {
+      if (!(error instanceof GitHubRefusal)) throw error;
+      const message = `${error.message} Put that right, then resume.`;
+      throw new IntegratorError("refused", message, { cause: error });
+    });
     this.#running.set(key, started);
     try {
       return await started;

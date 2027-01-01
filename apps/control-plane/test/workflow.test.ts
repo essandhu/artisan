@@ -1063,6 +1063,25 @@ describe("the pull request", () => {
     }
   });
 
+  it("is waited for when it is slow, so that nothing arrives after the run has ended", async () => {
+    let [begun, ended] = [0, 0];
+    const slowly = async () => {
+      begun++;
+      // Longer than other calls may take.
+      await new Promise((resolve) => setTimeout(resolve, TIMING.callMs + 300));
+      ended++;
+      throw new IntegratorError("refused", "No.");
+    };
+    world.script("slow-push", { attempts: [works()], whilePushing: slowly });
+    world.script("slow-open", { attempts: [works()], afterOpening: slowly });
+    for (const runId of ["slow-push", "slow-open"]) {
+      await runs.begin(runId);
+      await runs.whyPaused(runId);
+      expect([begun, ended]).toEqual([1, 1]);
+      [begun, ended] = [0, 0];
+    }
+  });
+
   it("gives way to a request that came before the push", async () => {
     const asks = { pause: "paused", stop: "stopped" } as const;
     for (const request of ["pause", "stop"] as const) {

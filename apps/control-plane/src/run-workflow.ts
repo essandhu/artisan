@@ -372,11 +372,19 @@ export class RunWorkflow {
     };
     const pauseFrom = ({ reason, message }: Problem) => ({ pause: pauseFor(reason, message) });
 
-    const pushed = await this.#retry("push-branch", () => this.#outside.pushBranch(runId, work));
+    // Each ends by itself. Not waiting for that would let code arrive after the run had stopped.
+    const toItsEnd = { limitMs: Infinity };
+    const pushed = await this.#retry(
+      "push-branch",
+      () => this.#outside.pushBranch(runId, work),
+      toItsEnd,
+    );
     if (!pushed.ok) return finish(pauseFrom(pushed.problem));
     await this.#transact("record-push", (tx) => recordPush(tx, runId, work));
-    const opened = await this.#retry("open-pull-request", () =>
-      this.#outside.openPullRequest(runId, work),
+    const opened = await this.#retry(
+      "open-pull-request",
+      () => this.#outside.openPullRequest(runId, work),
+      toItsEnd,
     );
     return finish(opened.ok ? { pullRequest: opened.value } : pauseFrom(opened.problem));
   }

@@ -199,9 +199,10 @@ export class RepoCopy {
     return (await this.run(["rev-parse", "--verify", `${commit}^`])).toString().trim();
   }
 
-  /** Says what a commit has at a path, as one line that is the same only for the same content. */
-  async entryOf(commit: string, path: string): Promise<string> {
-    return (await this.run(["ls-tree", commit, "--", path])).toString();
+  /** Whether two commits differ in any of these files or folders. */
+  async isChanged(commit: string, other: string, paths: string[]): Promise<boolean> {
+    const args = ["diff-tree", "-r", "--name-only", "--no-renames", commit, other, "--", ...paths];
+    return (await this.run(args)).length > 0;
   }
 
   async treeOf(commit: string): Promise<string> {

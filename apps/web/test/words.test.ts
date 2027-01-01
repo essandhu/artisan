@@ -169,6 +169,22 @@ describe("a paused run", () => {
     });
   });
 
+  it("asks for no more when an agent changed nothing after the check had passed", () => {
+    const view = at(succeeds, "10:02:13");
+    const last = view.segments.findLast((segment) => segment.kind === "attempt");
+    if (last?.kind !== "attempt") throw new Error("The recording has no attempt");
+    const limits = { ...view.usage.limits, sandboxes: view.usage.sandboxes };
+    const askAfter = (commit: string | null) =>
+      pauseAskOf({
+        ...{ ...view, status: "paused", usage: { ...view.usage, limits } },
+        segments: [...view.segments, { ...last, id: "answers", commit }],
+        pause: { reason: "pull_request_blocked", explanation: "Why.", resumeTo: "checking" },
+      });
+    expect(askAfter(null)?.limits).toBeNull();
+    // New work still needs a check, and so a sandbox.
+    expect(askAfter("f".repeat(40))?.shortfall.sandboxes).toBe(true);
+  });
+
   it("says what is left when only the pull request is missing", () => {
     const view = at(succeeds, "10:02:13");
     const titleFor = (reason: PauseReason) =>

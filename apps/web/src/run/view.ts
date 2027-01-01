@@ -48,6 +48,8 @@ export interface Attempt extends Span {
   role: AgentRole;
   phase: "brief" | "build" | "fix";
   outcome: AttemptOutcome | null;
+  /** The work that it saved, if it changed anything. */
+  commit: string | null;
   items: AttemptItem[];
 }
 
@@ -123,11 +125,26 @@ export function workAhead(view: RunView): "agent" | "check" | "push" {
   if (messages.some((message) => !message.isDelivered)) return "agent";
   const last = view.segments.findLast((segment) => segment.kind !== "wait");
   if (view.pause?.resumeTo === "checking") {
-    return last?.kind === "check" && last.result === "passed" ? "push" : "check";
+    return hasPassed(view) ? "push" : "check";
   }
   const isBuilt =
     last?.kind === "attempt" && last.role !== "brief-writer" && last.outcome === "completed";
-  return isBuilt ? "check" : "agent";
+  if (!isBuilt) return "agent";
+  return hasPassed(view) ? "push" : "check";
+}
+
+/** Whether the newest work has passed its check. An agent may have run since and changed nothing. */
+function hasPassed(view: RunView): boolean {
+  const newest = view.segments.findLast(
+    (segment) => segment.kind === "attempt" && segment.commit !== null,
+  );
+  const check = checksOf(view).findLast(
+    ({ result, commit }) =>
+      (result === "passed" || result === "failed") &&
+      newest?.kind === "attempt" &&
+      commit === newest.commit,
+  );
+  return check?.result === "passed";
 }
 
 const titleOf = (input: RunInput | undefined): string => {
@@ -267,6 +284,7 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
           to: now,
           isOpen: true,
           outcome: null,
+          commit: null,
           items: [],
         };
         attempts.set(attempt.id, attempt);
@@ -276,7 +294,8 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
       case "attempt.finished": {
         const attempt = attempts.get(event.attemptId);
         if (!attempt) break;
-        Object.assign(attempt, { to: at, isOpen: false, outcome: event.payload.outcome });
+        const { outcome, commit = null } = event.payload;
+        Object.assign(attempt, { to: at, isOpen: false, outcome, commit });
         if (event.payload.workedMs !== undefined) worked.set(attempt.id, event.payload.workedMs);
         for (const item of attempt.items) {
           if (item.kind === "action" && item.isRunning) {

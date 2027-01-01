@@ -2,7 +2,8 @@
  * Takes a run's checked work to the repo it is for. Nothing else in the harness can push code.
  *
  * Both calls look at what is already there, so a retry finds the branch or the pull request of an
- * earlier try, also one whose answer was lost.
+ * earlier try, also one whose answer was lost. Both must end by themselves within minutes, and leave
+ * nothing under way, because the run waits for that before it pauses or stops.
  */
 export interface Integrator {
   /** Puts a commit on the run's own branch. Never overwrites a change that someone else made. */
