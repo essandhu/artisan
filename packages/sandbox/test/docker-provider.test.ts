@@ -425,9 +425,10 @@ it("keeps following a command while it cannot reach what watches over it", async
   expect((await reading).exit).toEqual({ kind: "exit", code: 7, reason: "exited" });
 });
 
-/** An image whose Node first runs this code in each supervisor, with `fs`, `net` and `noMemory`. */
+/** An image whose Node first runs this code in each supervisor, with these imports and `noMemory`. */
 async function imageWithFaults(code: string) {
-  const faults = `import fs from "node:fs";
+  const faults = `import childProcess from "node:child_process";
+    import fs from "node:fs";
     import net from "node:net";
     import { syncBuiltinESMExports } from "node:module";
     const noMemory = () => Object.assign(new Error("No memory"), { code: "ENOMEM" });
@@ -481,6 +482,40 @@ it("says how a command ended if what watched over it failed just before", async 
   const { exit } = await follow(await running);
   expect(exit).toEqual({ kind: "exit", code: null, reason: "killed" });
   expect(await processes(ref)).not.toContain("sleep 1234");
+});
+
+it.each([
+  ["while it runs", "setTimeout(lose, 300)"],
+  // The last read fails, just after the program has ended.
+  [
+    "as it ends",
+    `const { push } = child.stdout;
+    child.stdout.push = (data) => {
+      if (data !== null) return push.call(child.stdout, data);
+      setTimeout(lose, 300);
+      return false;
+    }`,
+  ],
+])("does not say that a command ended by itself if its output was lost %s", async (_, when) => {
+  const source = await imageWithFaults(`
+    const { spawn } = childProcess;
+    childProcess.spawn = (...args) => {
+      const child = spawn(...args);
+      const lose = () => child.stdout.destroy(noMemory());
+      ${when};
+      return child;
+    };`);
+  const ref = await create({ source });
+  const end = async (script: string) => (await run(ref, "sh", "-c", script)).exit;
+  const killed = { kind: "exit", code: null, reason: "killed" };
+  expect(await end("sleep 0.8; exit 0")).toEqual(killed);
+  expect(await end("sleep 0.8; echo lost; exit 0")).toEqual(killed);
+  // This cannot pass for a success, and says that memory may have run out.
+  expect(await end("sleep 0.8; kill -KILL $$")).toEqual({
+    kind: "exit",
+    code: 137,
+    reason: "exited",
+  });
 });
 
 it("gives the exit code a shell would when a signal ends a program", async () => {

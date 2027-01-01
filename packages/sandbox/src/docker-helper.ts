@@ -59,6 +59,8 @@ const HEADER_BYTES = 5;
 const CHUNK_BYTES = 64 * 1024;
 /** The longest time a timer can hold, about 24 days. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
+/** What a shell gives for a program that SIGKILL ended, as the system does when memory runs out. */
+const KILLED_CODE = 128 + system.signals.SIGKILL;
 
 /** Starts the program without a shell reading its arguments. */
 const START = `cd -P "$1" || exit 126
@@ -377,14 +379,14 @@ async function supervise(id: string) {
     readFileSync(`${folder}/command`, "utf8"),
   ) as StoredCommand;
   const log = openSync(`${folder}/log`, "a");
-  let isFull = false;
+  /** Output with a gap would mislead, so nothing more is kept after one. */
+  let hasGap = false;
   const record = (kind: number) => (data: Uint8Array) => {
-    if (isFull) return;
+    if (hasGap) return;
     try {
       writeAll(log, frame(kind, data));
     } catch {
-      // Output with a gap would mislead, so nothing more is kept.
-      isFull = true;
+      hasGap = true;
       void end({ code: null, reason: "killed" });
     }
   };
@@ -400,7 +402,10 @@ async function supervise(id: string) {
       // The last output may still be on its way. A process that got away could hold it open.
       await Promise.race([closed, delay(1000)]);
       rmSync(`${folder}/spare`, { force: true });
-      recordExit(id, exit);
+      // With a gap, the code could pass for the result of a command whose output is whole. Only the
+      // system's own kill is still told, which says that memory may have run out.
+      const isMisleading = hasGap && exit.reason === "exited" && exit.code !== KILLED_CODE;
+      recordExit(id, isMisleading ? { code: null, reason: "killed" } : exit);
     } finally {
       // Whatever went wrong, this must still end, so that a reader finds out and can try.
       process.exit();
@@ -408,9 +413,10 @@ async function supervise(id: string) {
   };
   // Without this process nothing would keep the command to its time. If the cause is that memory ran
   // out, the system may have just ended the command, so that gets a moment to be noticed first.
-  process.on("uncaughtException", () => {
+  const endSoon = () => {
     setTimeout(() => void end({ code: null, reason: "killed" }), 1000);
-  });
+  };
+  process.on("uncaughtException", endSoon);
   const fail = (error: unknown) => {
     record(STDERR)(Buffer.from(`${String(error)}\n`));
     return end({ code: 126, reason: "exited" });
@@ -449,6 +455,12 @@ async function supervise(id: string) {
   closed = new Promise((resolve) => running.on("close", resolve));
   child.stdout?.on("data", record(STDOUT));
   child.stderr?.on("data", record(STDERR));
+  for (const stream of [child.stdout, child.stderr]) {
+    stream?.on("error", () => {
+      hasGap = true;
+      endSoon();
+    });
+  }
   child.on("error", (error) => void fail(error));
   child.on("exit", (code, signal) => {
     // The same number that a shell gives.
@@ -465,7 +477,7 @@ async function supervise(id: string) {
   setInterval(() => {
     if (countFreeProcesses() >= MIN_FREE_PROCESSES || isEnding) return;
     record(STDERR)(Buffer.from("The sandbox ran out of processes, so its commands were ended\n"));
-    void end({ code: 128 + system.signals.SIGKILL, reason: "exited" });
+    void end({ code: KILLED_CODE, reason: "exited" });
   }, 250);
   setTimeout(
     () => void end({ code: null, reason: "timed_out" }),
