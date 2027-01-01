@@ -12,13 +12,20 @@ export interface ApiAt {
   ca?: string;
 }
 
+/** Slower than most home connections, in bytes for each millisecond. This is 1 Mbit/s. */
+const SLOWEST = 125;
+
 /** Without a status, nobody knows how far the API got. */
 export interface ApiAnswer {
   status: number | undefined;
   body: string;
 }
 
-/** Sends a request of the harness's own to the model's API. Fails only if nothing was sent. */
+/**
+ * Sends a request of the harness's own to the model's API. Fails only if nothing was sent. `maxMs` is
+ * for the answer, and begins once all of the request is on its way. Sending gets as long again, and
+ * more for a large one, which can take minutes.
+ */
 export async function askApi(
   path: string,
   body: string,
@@ -40,9 +47,14 @@ export async function askApi(
       ...(lookup && { lookup }),
       ...(ca !== undefined && { ca }),
     });
-    const timer = setTimeout(() => {
+    const giveUp = () => {
       request.destroy(new Error("It took too long"));
-    }, maxMs);
+    };
+    let timer = setTimeout(giveUp, maxMs + Buffer.byteLength(body) / SLOWEST);
+    request.on("finish", () => {
+      clearTimeout(timer);
+      timer = setTimeout(giveUp, maxMs);
+    });
     const fail = (error: Error) => {
       clearTimeout(timer);
       if (wasReached) resolve({ status: undefined, body: "" });

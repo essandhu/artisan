@@ -63,6 +63,7 @@ const answerSchema = z.object({
   stop_reason: z.string(),
   content: z.array(z.object({ type: z.string(), text: z.string().optional() })),
 });
+const errorSchema = z.object({ error: z.object({ message: z.string() }) });
 const countSchema = z.object({ input_tokens: z.int().nonnegative() });
 
 export interface ClaudeBriefWriterOptions {
@@ -111,7 +112,8 @@ export class ClaudeBriefWriter implements BriefWriter {
     const count = countSchema.safeParse(parse(body));
     if (status !== 200 || !count.success) {
       console.error(`The API answered a count with ${String(status)}:`, removeSecrets(body));
-      if (hasMedia && (status === 400 || status === 413)) return not("unreadable", UNREADABLE);
+      const problem = problemWith(status, body, hasMedia);
+      if (problem) return not(problem.why, problem.reason);
       return isRefusal(status)
         ? not("unusable", `The Claude API refused the request (${String(status)}).`)
         : not("unavailable", "The Claude API could not count the tokens of the request.");
@@ -147,7 +149,8 @@ export class ClaudeBriefWriter implements BriefWriter {
     if (status === undefined) return failed("Claude took too long, or was cut off.", most);
     if (status !== 200) {
       console.error(`The API answered a draft with ${String(status)}:`, removeSecrets(body));
-      if (hasMedia && (status === 400 || status === 413)) return failed(UNREADABLE, free);
+      const problem = problemWith(status, body, hasMedia);
+      if (problem) return failed(problem.reason, free);
       if (isRefusal(status)) {
         return failed(`The Claude API refused the request (${String(status)}).`, free);
       }
@@ -204,6 +207,18 @@ export class ClaudeBriefWriter implements BriefWriter {
 }
 
 const textBlock = (value: object) => ({ type: "text", text: `${toLine(value)}\n` });
+
+/** What is wrong with the sources, if the API refused a request because of them. */
+function problemWith(status: number | undefined, body: string, hasMedia: boolean) {
+  const message = errorSchema.safeParse(parse(body)).data?.error.message ?? "";
+  if (status === 413 || (status === 400 && /too long/i.test(message))) {
+    return { why: "too_large", reason: "What this run was given is too long for Claude." } as const;
+  }
+  if (status === 400 && hasMedia && /image|pdf|document/i.test(message)) {
+    return { why: "unreadable", reason: UNREADABLE } as const;
+  }
+  return undefined;
+}
 
 /** Whether the API would say the same again, such as about a key that is not valid. */
 const isRefusal = (status = 0) => status >= 400 && status < 500 && status !== 429 && status !== 408;

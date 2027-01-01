@@ -4,6 +4,7 @@ import { createServer, type ServerResponse } from "node:http";
 import https from "node:https";
 import type { AddressInfo, LookupFunction } from "node:net";
 import { text } from "node:stream/consumers";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { numbered, removeSecrets, type BriefDraft } from "@artisan/core";
 import { anthropicKey, ClaudeBriefWriter } from "@artisan/sandbox";
@@ -20,16 +21,21 @@ type Answer = (response: ServerResponse) => void;
 let counts: Answer;
 let answers: Answer;
 const { key, cert } = await makeCertificate(["api.anthropic.com"]);
+/** How long it leaves a draft's request unread, as a slow connection would. */
+let unreadMs = 0;
 const api = https.createServer({ key, cert }, (request, response) => {
-  void text(request).then((body) => {
-    const path = request.url ?? "";
-    asked.push({
-      path,
-      key: request.headers["x-api-key"],
-      body: JSON.parse(body) as Record<string, unknown>,
+  const wait = request.url === "/v1/messages" ? unreadMs : 0;
+  void delay(wait)
+    .then(() => text(request))
+    .then((body) => {
+      const path = request.url ?? "";
+      asked.push({
+        path,
+        key: request.headers["x-api-key"],
+        body: JSON.parse(body) as Record<string, unknown>,
+      });
+      (path.endsWith("count_tokens") ? counts : answers)(response);
     });
-    (path.endsWith("count_tokens") ? counts : answers)(response);
-  });
 });
 const portOfApi = () => (api.address() as AddressInfo).port;
 const lookup: LookupFunction = (_host, { all }, callback) => {
@@ -63,6 +69,7 @@ beforeAll(() => once(api.listen(0, "127.0.0.1"), "listening"));
 beforeEach(() => {
   // It says there what went wrong.
   vi.spyOn(console, "error").mockImplementation(() => undefined);
+  unreadMs = 0;
   counts = json({ input_tokens: 1200 });
   answers = says(JSON.stringify(DRAFT));
 });
@@ -159,6 +166,30 @@ it("says that an image or a PDF may be damaged when the API refuses it", async (
     ...{ outcome: "failed", isPassing: false, cost: { microUsd: 0 } },
     reason: expect.stringContaining("damaged") as string,
   });
+});
+
+it.each([
+  ["prompt is too long: 1000001 tokens > 1000000 maximum", 400, "too_large"],
+  ["Request exceeds the maximum size", 413, "too_large"],
+  ["messages.0.content.1.image.source.base64: invalid base64 data", 400, "unreadable"],
+  ["The PDF specified is password protected.", 400, "unreadable"],
+  ["output_config.effort: not supported", 400, "unusable"],
+])("goes by what the API says is wrong: %s", async (message, status, why) => {
+  counts = json({ error: { message } }, status);
+  expect(await writer().prepare(MEDIA)).toMatchObject({ isReady: false, why });
+});
+
+it("leaves time to send a large request over a slow connection", async () => {
+  const bytes = Buffer.alloc(15_000_000);
+  const large = numbered([
+    {
+      ...{ source: { kind: "image", label: "large.png" }, trust: "outside" },
+      content: { type: "image", mediaType: "image/png", bytes },
+    },
+  ]);
+  unreadMs = 1500;
+  const prepared = await ready(writer({ maxMs: 1000 }), large);
+  expect((await prepared.send()).outcome).toBe("drafted");
 });
 
 it("knows the most that a request can cost before it is sent, and sends none by itself", async () => {
