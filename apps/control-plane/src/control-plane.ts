@@ -6,6 +6,7 @@ import {
   type Limits,
   type PreviewElement,
   type RunInput,
+  type UploadInput,
 } from "@artisan/core";
 import {
   inTransaction,
@@ -28,6 +29,7 @@ import {
   refuseSecretIds,
   repoExists,
   saveBrief,
+  saveUpload,
   StaleBriefError,
   setMonthLimit,
   runExists,
@@ -40,7 +42,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { NodePostgresDataSource } from "@dbos-inc/node-pg-datasource";
 import { Pool } from "pg";
 
-import { requireSupported } from "./inputs.ts";
+import { checkInputs, inputKindOf, keepInputs, toUpload } from "./inputs.ts";
 import { Outside, type OutsideOptions, type Timing } from "./outside.ts";
 import { Previews, type OpenPreview } from "./previews.ts";
 import { dollars, LEAST_ATTEMPT_MICRO_USD, system } from "./records.ts";
@@ -81,6 +83,11 @@ export class UnknownRepoError extends Error {
  * same command sent again with the same key does nothing. One that was refused can be sent again.
  */
 export interface ControlPlane {
+  /**
+   * Keeps an image or a file for a day, and returns the input to create a run with. Its id is the
+   * upload's idempotency key. Its kind is found from its content.
+   */
+  upload(upload: { id: string; name: string; content: Uint8Array }): Promise<UploadInput>;
   /** The run's id is its idempotency key. Drafting its brief starts at once. */
   createRun(run: {
     runId: string;
@@ -381,15 +388,19 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
   }
 
   return {
+    async upload({ id, name, content }) {
+      const { mediaType } = await saveUpload(pool, await toUpload(id, name, content));
+      return { kind: inputKindOf(mediaType), artifact: { id, mediaType } };
+    },
     // These store text that a person typed, so they do not go through DBOS.
     async createRun({ runId, userId, repoId, inputs, limits = DEFAULT_LIMITS }) {
-      requireSupported(inputs);
       await inTransaction(pool, async (tx) => {
         await lockMonth(tx);
         if (await runExists(tx, runId)) return;
         if (!(await repoExists(tx, repoId))) {
           throw new UnknownRepoError("There is no repo with this id");
         }
+        await checkInputs(tx, repoId, inputs);
         const month = await readMonthBudget(tx);
         if (moneyLeft(month) < LEAST_ATTEMPT_MICRO_USD) {
           throw new MonthLimitError(
@@ -403,6 +414,7 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
           actor: user(userId),
           payload: { repoId, inputs, limits },
         });
+        await keepInputs(tx, runId, inputs);
       });
       // Also when the run exists already, because the server may have stopped right here. A worker
       // that has been started is not started again.

@@ -32,6 +32,11 @@ export type BriefSource = z.infer<typeof briefSourceSchema>;
 const originSchema = z.discriminatedUnion("kind", [
   /** These words stand in that source. That says nothing about whether the item follows from them. */
   z.strictObject({ kind: z.literal("quoted"), source: sourceId, quote: text(MAX_QUOTE) }),
+  /** The model says that it is from this image or PDF, which the harness cannot read. */
+  z.strictObject({
+    ...{ kind: z.literal("unchecked"), source: sourceId },
+    quote: z.exactOptional(text(MAX_QUOTE)),
+  }),
   /** The model wrote it, and named no words that could be found. */
   z.strictObject({ kind: z.literal("suggested") }),
   /** A person wrote or changed it in the brief. */
@@ -115,7 +120,11 @@ function originOf(
   sources: NumberedMaterial[],
 ): BriefOrigin {
   const source = sources.find((one) => one.id === id);
-  if (source?.content.type !== "text") return { kind: "suggested" };
+  if (!source) return { kind: "suggested" };
+  if (source.content.type !== "text") {
+    const words = cut(simple(quote), MAX_QUOTE);
+    return { kind: "unchecked", source: id, ...(words !== "" && { quote: words }) };
+  }
   const [all, words] = [simple(source.content.text), simple(quote)];
   const isTelling = words.length >= LEAST_QUOTE || (words !== "" && words === all);
   if (!isTelling || !all.includes(words)) return { kind: "suggested" };
@@ -124,7 +133,7 @@ function originOf(
 
 /**
  * Makes a brief of what a model drafted, without known kinds of secret. Each item is marked with the
- * source that it quotes, if the quote is really there. Returns null if there is no goal in it.
+ * source that it quotes, if the quote is really there or cannot be checked. Returns null if there is no goal in it.
  */
 export function toBrief(given: BriefDraft, sources: NumberedMaterial[]): Brief | null {
   const draft = briefDraftSchema.parse(removeSecretsFromJson(given));
@@ -195,7 +204,12 @@ export type PreparedDraft =
       /** Call it once. Never fails, because what it cost has to be known. Ends by itself. */
       send(): Promise<Drafting>;
     }
-  | { isReady: false; why: "too_large" | "unusable" | "unavailable"; reason: string };
+  | {
+      isReady: false;
+      /** `unreadable` means that something is wrong with an image or a PDF. */
+      why: "too_large" | "unreadable" | "unusable" | "unavailable";
+      reason: string;
+    };
 
 /** Drafts briefs. It gets the material and nothing else of the run, and has no tools. */
 export interface BriefWriter {

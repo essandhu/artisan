@@ -1,4 +1,17 @@
-import type { BriefDraft, BriefWriter, NumberedMaterial, PreparedDraft } from "@artisan/core";
+import {
+  InputError,
+  type BriefDraft,
+  type BriefWriter,
+  type InputSource,
+  type NumberedMaterial,
+  type PreparedDraft,
+} from "@artisan/core";
+
+/** For programs that do not reach GitHub. */
+export const noIssues: InputSource<"github-issue"> = {
+  kind: "github-issue",
+  load: () => Promise.reject(new InputError("unusable", "This program cannot read issues.")),
+};
 
 /** Makes a brief of what was typed, as it stands. It asks no model, so it costs nothing. */
 export class PlainBriefWriter implements BriefWriter {
@@ -25,8 +38,9 @@ export class PlainBriefWriter implements BriefWriter {
 /** The first line becomes the title. */
 export function plainDraft(sources: NumberedMaterial[]): BriefDraft {
   const [first] = sources;
-  const text = first?.content.type === "text" ? first.content.text : "";
-  const quote = text.slice(0, 1000);
+  const content = first?.content;
+  const text = content?.type === "text" ? content.text : (first?.source.label ?? "");
+  const quote = content?.type === "text" ? text.slice(0, 1000) : "";
   return {
     title: text.split("\n")[0] ?? "",
     goal: { text, source: first?.id ?? "", quote },

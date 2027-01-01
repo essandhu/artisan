@@ -160,15 +160,19 @@ Task 12 was split into four parts on January 1, 2027, which are done in order. H
   - Done when: a typed request becomes a brief that can be edited and approved, and a restart during drafting neither loses the run nor hides a cost.
   - Tested with a pretend API and a fake writer. No real model has drafted a brief yet, which `pnpm try:brief` in 12b is for.
 
-- [ ] **12b. Images, files and GitHub issues.** Draft from PNG, JPEG, WebP and GIF images, and from PDF and plain text files, of up to 5 MB each. Draft from an issue of the run's own repo, with its title, text and comments, but without its pictures. Mark quotes from images and PDFs as not checked. Put the originals in the agent's sandbox, outside the repo. Add `pnpm try:brief`.
+- [x] **12b. Images, files and GitHub issues.** Draft from PNG, JPEG, WebP and GIF images, and from PDF and plain text files, of up to 5 MB each. Draft from an issue of the run's own repo, with its title, text and comments, but without its pictures. Mark quotes from images and PDFs as not checked. Put the originals in the agent's sandbox, outside the repo. Add `pnpm try:brief`.
   - Needs: 12a
   - Done when: each kind of input gives a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
-  - For private repos, the GitHub App needs permission to read issues.
+  - Built, and tested with a pretend API, a pretend GitHub and a writer that obeys a hidden instruction ([decision 29](../decisions/0029-images-files-and-issues.md)). No real model has read an image or a PDF for it yet.
+  - For private repos, the GitHub App needs read access to issues. The user has to add that to the app on GitHub, and accept it where the app is installed. Public repos work without it.
+  - Also fixed three small findings from the review of 12a: characters that start a new line in some programs are now written as codes in the draft's request, a key given as plain text is now removed from whatever is stored, and the recorded time of a draft is no longer less than it can take.
+  - Nothing outside the tests makes a `GitHubIssues` yet. The program that task 15 uses needs one.
   - Spends tokens: the trial drafts from a text, a screenshot, a two-page PDF and an issue with a hidden instruction, once each with Haiku 5.5 and Sonnet 5.6. It is estimated at $0.25 and would stop at $0.50. The user has not approved this yet, so ask before running it.
 
 - [ ] **12c. Screens for a brief. Plan first.** Start a run, and read, edit and approve its brief, with the mouse or the keyboard. The live view approves a brief without showing it so far. Agree a mockup before starting.
   - Needs: 12b
-  - Done when: the whole path from an idea to an approved brief works in the browser, by mouse and by keyboard, and shows where each item is from.
+  - Done when: the whole path from an idea to an approved brief works in the browser, by mouse and by keyboard, and shows where each item is from, also where that could not be checked.
+  - Where images and PDFs are added, the screen says that secrets in them cannot be found and removed.
 
 - [ ] **12d. Screens for repos and runs.** Add a repo, change its settings, and list runs, which so far open only by their address.
   - Needs: 12c

@@ -34,6 +34,7 @@ beforeAll(async () => {
     code: world.code,
     integrator: world.integrator,
     briefWriter: world.briefWriter,
+    issues: world.issues,
     timing: TIMING,
   });
   api = await startApi({ plane, userId: "erick", port: 0 });
@@ -386,15 +387,5 @@ describe("a brief through the API", () => {
       [old, { goal: "From before" }],
     );
     expect(await refusal(await read(old))).toEqual([409, "old_brief"]);
-  });
-
-  it("starts only from typed text so far", async () => {
-    const image = { kind: "image", artifact: { id: "a", mediaType: "image/png" } };
-    const inputs = [{ kind: "text", text: "Like this" }, image];
-    const refused = await send("/runs", { repoId: "repo-1", inputs });
-    expect([await refusal(refused), (await send("/runs", { repoId: "repo-1" })).status]).toEqual([
-      [400, "unsupported_input"],
-      400,
-    ]);
   });
 });

@@ -16,6 +16,7 @@ import {
   type CodeTransfer,
   type CredentialRef,
   type ExecRef,
+  type InputSource,
   type Integrator,
   type ModelLedger,
   type OutputChunk,
@@ -38,7 +39,6 @@ import {
   readArtifact,
   readAttemptSpending,
   readHandoff,
-  readInputs,
   readMessage,
   readModelUse,
   readRun,
@@ -51,7 +51,7 @@ import {
 import { toAgent } from "./agent-message.ts";
 import { AgentWords, type WordChunk } from "./agent-words.ts";
 import { briefText, sourcesText } from "./brief-text.ts";
-import { toSources } from "./inputs.ts";
+import { RunInputs, toFiles } from "./inputs.ts";
 import { plainText, UnavailableError, withLimit, type Problem } from "./problem.ts";
 import { Reader } from "./reader.ts";
 import {
@@ -68,6 +68,8 @@ export interface OutsideOptions {
   code: CodeTransfer;
   integrator: Integrator;
   briefWriter: BriefWriter;
+  /** Reads the GitHub issues that runs start from. */
+  issues: InputSource<"github-issue">;
   /** The model of the agents that do the work. */
   model: string;
   /** What each new sandbox is made from. */
@@ -197,6 +199,7 @@ export class Outside {
   readonly #options: OutsideOptions;
   readonly #database: Queryable;
   readonly #ledger: ModelLedger;
+  readonly #inputs: RunInputs;
   /** Requests to a model from before this belong to a harness that is gone, and never end. */
   readonly #begunAt = new Date();
   /** Open streams of agents' events, by attempt, so that each batch need not start a new one. */
@@ -210,6 +213,7 @@ export class Outside {
     this.#options = options;
     this.#database = database;
     this.#ledger = ledger;
+    this.#inputs = new RunInputs(database, options.issues);
   }
 
   get briefWriter(): BriefWriter {
@@ -236,17 +240,17 @@ export class Outside {
     const isRequested = async () => (await readRun(this.#database, runId)).requested !== null;
     // Also before counting, because this may be another try after a long wait.
     if (await isRequested()) return { outcome: "interrupted" };
-    const sources = toSources(await readInputs(this.#database, runId));
+    const sources = await this.#inputs.read(runId);
     const { briefWriter } = this.#options;
     const prepared = await briefWriter.prepare(sources);
     if (!prepared.isReady) {
       if (prepared.why === "unavailable") throw new UnavailableError(prepared.reason);
-      return prepared.why === "too_large"
-        ? failed(
-            `${prepared.reason} Stop this run, and start another with less.`,
-            "inputs_unusable",
-          )
-        : failed(prepared.reason);
+      if (prepared.why === "unusable") return failed(prepared.reason);
+      const less = prepared.why === "too_large" ? "with less" : "without it";
+      return failed(
+        `${prepared.reason} Stop this run, and start another ${less}.`,
+        "inputs_unusable",
+      );
     }
     if (await isRequested()) return { outcome: "interrupted" };
     const { maxMicroUsd } = prepared;
@@ -343,6 +347,12 @@ export class Outside {
     });
   }
 
+  /** Puts the images and files that a run was given in an agent's sandbox, outside the repo. */
+  async addOriginals(runId: string, sandbox: SandboxRef): Promise<void> {
+    const files = toFiles(await this.#inputs.read(runId));
+    if (files.length > 0) await this.#options.sandboxes.writeFiles(sandbox, files);
+  }
+
   async saveCode(
     runId: string,
     { attemptId, branch }: Pick<StartedAttempt, "attemptId" | "branch">,
@@ -382,10 +392,7 @@ export class Outside {
   }
 
   async #task(runId: string, approved: Brief): Promise<string> {
-    const brief = [
-      briefText(approved),
-      sourcesText(toSources(await readInputs(this.#database, runId))),
-    ].join("\n\n");
+    const brief = [briefText(approved), sourcesText(await this.#inputs.read(runId))].join("\n\n");
     // An agent sent to fix a check may have been cut off, and left work that no check has seen.
     const { commit, lastCheck } = await readWork(this.#database, runId);
     if (lastCheck?.result !== "failed") return `Do what this brief asks.\n\n${brief}`;

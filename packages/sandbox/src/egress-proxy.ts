@@ -642,7 +642,10 @@ export class EgressProxy {
 
 /** Also makes sure that the secret is removed from whatever is stored, before it is first used. */
 export async function secretOf({ value }: Credential): Promise<string> {
-  if (typeof value === "string") return value;
+  if (typeof value === "string") {
+    holdSecrets([value]);
+    return value;
+  }
   try {
     const secret = await value();
     holdSecrets([secret]);

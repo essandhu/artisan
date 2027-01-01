@@ -49,6 +49,7 @@ beforeAll(async () => {
     code,
     integrator: world.integrator,
     briefWriter: world.briefWriter,
+    issues: world.issues,
     timing: { ...TIMING, callMs: 60_000 },
   });
   api = await startApi({ plane, userId: "erick", port: 0 });
