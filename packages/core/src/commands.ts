@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { activeStatusSchema } from "./events.ts";
 import { runInputSchema } from "./input.ts";
+import { previewElementSchema } from "./preview-element.ts";
 import { id, limitsSchema, microUsd, positive, text } from "./values.ts";
 
 export const DEFAULT_API_PORT = 4000;
@@ -45,7 +46,11 @@ export const commandSchemas = {
     briefVersion: positive,
     limits: limitsSchema,
   }),
-  messages: z.strictObject({ text: text(20_000) }),
+  messages: z.strictObject({
+    text: text(20_000),
+    /** What it is about, when it was written on the preview. */
+    element: z.exactOptional(previewElementSchema),
+  }),
   pause: z.strictObject({}),
   stop: z.strictObject({}),
   resume: z.strictObject({ to: z.exactOptional(activeStatusSchema) }),

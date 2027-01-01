@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 
 import {
+  SANDBOX_HOME as HOME,
   SandboxError,
   type Command,
   type ExecRef,
@@ -18,8 +19,6 @@ import { FakeCommand } from "./fake-command.ts";
 import { standardPrograms, type FakeProgram } from "./fake-programs.ts";
 import { requireFilePaths } from "./paths.ts";
 import { limitTimer } from "./timer.ts";
-
-const HOME = "/workspace";
 
 /** Absolute paths and contents. The contents are never changed in place, only replaced. */
 type Files = Map<string, Uint8Array>;

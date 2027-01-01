@@ -51,7 +51,8 @@ export interface GitOptions {
 const WATCH_MS = 100;
 
 function environment({ authorization }: GitOptions): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
+  // Next.js adds a field to this type that is always there, and the web app's tests use this too.
+  const env = {} as NodeJS.ProcessEnv;
   for (const [name, value] of Object.entries(process.env)) {
     if (PASSED_ON.includes(name.toUpperCase())) env[name] = value;
   }

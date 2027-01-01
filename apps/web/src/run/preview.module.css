@@ -24,14 +24,57 @@
   display: block;
   width: 100%;
   height: 100%;
-  margin: 0 auto;
   border: 0;
   background: #fff;
   color-scheme: light;
 }
 
-.frame[data-phone="true"] {
+.screen {
+  position: relative;
+  height: 100%;
+  margin: 0 auto;
+}
+
+.screen[data-phone="true"] {
   max-width: 390px;
+}
+
+/* Takes every click while a person picks an element, so that the app gets none. */
+.layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.outline {
+  position: absolute;
+  border: 2px solid #2a3fb0;
+  border-radius: 3px;
+  background: rgb(42 63 176 / 12%);
+  outline: 1px solid #fff;
+  pointer-events: none;
+}
+
+.outline[data-picked="true"] {
+  background: none;
+}
+
+.pointed {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  padding: 6px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
 }
 
 .tools {
@@ -39,7 +82,7 @@
   align-items: center;
 }
 
-.tools button {
+.tools button:not([data-wide]) {
   width: 44px;
   padding: 0;
 }
@@ -56,7 +99,15 @@
   }
 
   /* A window made narrow at full size still needs the way back. */
-  .tools:not([data-full="true"]) {
+  .tools:not([data-full="true"]) button:not([data-wide]) {
     display: none;
+  }
+
+  /* Only its icon fits beside the tabs. Screen readers still read the word. */
+  .tools [data-wide] {
+    width: 44px;
+    padding: 0;
+    gap: 0;
+    font-size: 0;
   }
 }

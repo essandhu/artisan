@@ -26,11 +26,13 @@ const start = (
     version?: string;
     approve?: string;
     pause?: string;
+    stopGraceMs?: number;
     beforeReply?: (name: string) => void;
   } = {},
 ) => {
-  const { version = "v1", approve = "", pause = "", beforeReply } = options;
-  server = spawn(process.execPath, [script, database.url, version, approve, pause], {
+  const { version = "v1", approve = "", pause = "", stopGraceMs = "", beforeReply } = options;
+  const args = [database.url, version, approve, pause, String(stopGraceMs)];
+  server = spawn(process.execPath, [script, ...args], {
     stdio: ["ignore", "ignore", "inherit", "ipc"],
     serialization: "advanced",
   });
@@ -567,7 +569,10 @@ it("counts what an agent spent if the server restarts while stopping it", async 
     speed: "normal",
   });
   await draft("stopping");
+  // A third of this is for reading what is left, and a busy computer needs more than the usual time.
+  const stopGraceMs = 1500;
   const dying = start(world, {
+    stopGraceMs,
     approve: "stopping",
     beforeReply: (call) => {
       if (call === "stop") dying.kill("SIGKILL");
@@ -585,9 +590,9 @@ it("counts what an agent spent if the server restarts while stopping it", async 
   );
   await once(dying, "exit");
   // Longer than an agent gets to stop.
-  await new Promise((resolve) => setTimeout(resolve, 2000));
+  await new Promise((resolve) => setTimeout(resolve, stopGraceMs + 500));
 
-  start(world);
+  start(world, { stopGraceMs });
   await runs.whyPaused("stopping");
   expect((await readRunBudget(database.pool, "stopping")).spentMicroUsd).toBe(400_000);
   const [ended] = await runs.find("stopping", "attempt.finished");

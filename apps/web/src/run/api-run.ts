@@ -245,8 +245,10 @@ function toRequest(command: RunCommand): Request {
       const { briefVersion, limits } = command;
       return { name: "approve", body: { briefVersion, limits } };
     }
-    case "steer":
-      return { name: "messages", body: { text: command.text } };
+    case "steer": {
+      const { text, element } = command;
+      return { name: "messages", body: { text, ...(element && { element }) } };
+    }
     case "change_limits":
       return { name: "limits", body: { limits: command.limits } };
     case "pause":

@@ -1,4 +1,10 @@
-import { LEAST_ATTEMPT, type ActionKind, type Limits, type PauseReason } from "@artisan/core";
+import {
+  LEAST_ATTEMPT,
+  type ActionKind,
+  type Limits,
+  type PauseReason,
+  type PreviewElement,
+} from "@artisan/core";
 
 import {
   actionsOf,
@@ -314,4 +320,14 @@ export function problemWith(
   }
   if (short.sandboxes) return `Enter at least ${String(usage.sandboxes + 1)} sandboxes.`;
   return null;
+}
+
+/** An element as a person would point at it, such as `button “Download CSV”`. */
+export const nameElement = ({ tag, text }: PreviewElement): string =>
+  text === undefined ? tag : `${tag} “${text.length > 60 ? `${text.slice(0, 59)}…` : text}”`;
+
+/** Where the element is in the code. Null when the app does not say. */
+export function placeElement({ component, file, line }: PreviewElement): string | null {
+  const where = line === undefined ? file : `${String(file)}:${String(line)}`;
+  return [component, where].filter((part) => part !== undefined).join(" in ") || null;
 }

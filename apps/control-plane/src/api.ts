@@ -91,8 +91,8 @@ export async function startApi(options: ApiOptions): Promise<Api> {
       await plane.approveRun(`${runId}/${key}`, { runId, userId, briefVersion, limits });
     },
     async messages(runId, key, req) {
-      const { text } = await readBody(req, commandSchemas.messages);
-      await plane.steerRun({ runId, userId, messageId: key, text });
+      const message = await readBody(req, commandSchemas.messages);
+      await plane.steerRun({ runId, userId, messageId: key, ...message });
     },
     async pause(runId, key, req) {
       await readBody(req, commandSchemas.pause);

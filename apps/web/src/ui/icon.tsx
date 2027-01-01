@@ -6,6 +6,7 @@ const PATHS = {
   more: "M6 3.5 10.5 8 6 12.5",
   replay: "M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5",
   theme: "M8 2.5a5.5 5.5 0 1 0 0 11zM8 2.5a5.5 5.5 0 0 1 0 11",
+  comment: "M2.5 3h11v8H7.5L4.5 13.5V11h-2z",
   phone: "M5 2h6v12H5zM7.5 12h1",
   fullSize: "M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9",
   pullRequest:

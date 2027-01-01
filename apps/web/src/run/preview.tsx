@@ -1,10 +1,11 @@
 "use client";
 
-import type { PreviewState } from "@artisan/core";
-import { useRef } from "react";
+import type { PreviewElement, PreviewState } from "@artisan/core";
+import { useRef, type ReactNode, type RefObject } from "react";
 
 import { buttonClass } from "../ui/button.ts";
 import { Icon } from "../ui/icon.tsx";
+import { PickLayer } from "./pick-layer.tsx";
 import styles from "./preview.module.css";
 import { useGuardedFrame } from "./use-guarded-frame.ts";
 
@@ -32,8 +33,14 @@ export function canKeepIn(): boolean {
  * The app that the agent is changing. An agent wrote this page, so it is on another site than this
  * one, and may not open windows, leave its frame or start downloads.
  */
-export function Preview(props: { preview: PreviewState | null; empty: string; isPhone: boolean }) {
-  const { preview, empty, isPhone } = props;
+export function Preview(props: {
+  preview: PreviewState | null;
+  empty: string;
+  isPhone: boolean;
+  /** Given while a person picks an element to comment on. */
+  pick: Pick | null;
+}) {
+  const { preview, empty, ...rest } = props;
   if (preview?.state !== "ready") return <p className={styles.empty}>{wordsFor(preview, empty)}</p>;
   if (!canKeepIn()) {
     return (
@@ -43,37 +50,55 @@ export function Preview(props: { preview: PreviewState | null; empty: string; is
       </p>
     );
   }
-  return <App url={preview.url} isPhone={isPhone} />;
+  return <App url={preview.url} {...rest} />;
 }
 
-function App({ url, isPhone }: { url: string; isPhone: boolean }) {
+interface Pick {
+  isPicked: boolean;
+  button: RefObject<HTMLButtonElement | null>;
+  onPick: (element: PreviewElement) => void;
+  onLeave: () => void;
+}
+
+function App({ url, isPhone, pick }: { url: string; isPhone: boolean; pick: Pick | null }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const { loads, isCovered, onPointerEnter, onPointerLeave, onCoverClick } = useGuardedFrame(frame);
   return (
     <div className={styles.stage}>
-      <iframe
-        key={loads}
-        ref={frame}
-        onPointerEnter={onPointerEnter}
-        onPointerLeave={onPointerLeave}
-        title="App preview"
-        src={url}
-        className={styles.frame}
-        data-phone={isPhone}
-        // Its own origin, which is not ours, because development servers do not work without one.
-        sandbox="allow-scripts allow-same-origin allow-forms"
-        referrerPolicy="no-referrer"
-      />
-      {/* Only for the pointer, because the Tab key goes past it into the frame. */}
-      {isCovered && <div className={styles.cover} aria-hidden onClick={onCoverClick} />}
+      <div className={styles.screen} data-phone={isPhone}>
+        <iframe
+          key={loads}
+          ref={frame}
+          onPointerEnter={onPointerEnter}
+          onPointerLeave={onPointerLeave}
+          title="App preview"
+          src={url}
+          className={styles.frame}
+          // The Tab key would lead past the layer and into the page.
+          tabIndex={pick ? -1 : undefined}
+          // Its own origin, which is not ours, because development servers do not work without one.
+          sandbox="allow-scripts allow-same-origin allow-forms"
+          referrerPolicy="no-referrer"
+        />
+        {/* Only for the pointer, because the Tab key goes past it into the frame. */}
+        {isCovered && <div className={styles.cover} aria-hidden onClick={onCoverClick} />}
+        {/* A page that was loaded again has nothing marked in it. */}
+        {pick && <PickLayer key={loads} frame={frame} url={url} {...pick} />}
+      </div>
     </div>
   );
 }
 
-export function PreviewTools(props: { size: PreviewSize; onChange: (size: PreviewSize) => void }) {
+export function PreviewTools(props: {
+  size: PreviewSize;
+  onChange: (size: PreviewSize) => void;
+  /** More tools, before these. */
+  children?: ReactNode;
+}) {
   const { size, onChange } = props;
   return (
     <div className={styles.tools} data-full={size.isFull}>
+      {props.children}
       <button
         type="button"
         className={buttonClass("quiet")}
