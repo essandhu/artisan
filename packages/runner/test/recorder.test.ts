@@ -1,5 +1,11 @@
 import type { AgentEvent, AgentWork } from "@artisan/core";
-import { FakeAgentRunner, findPrivate, RecordingRunner, recordings } from "@artisan/runner";
+import {
+  FakeAgentRunner,
+  findPrivate,
+  RecordingRunner,
+  recordings,
+  type Recording,
+} from "@artisan/runner";
 import { expect, it } from "vitest";
 
 import { everySecret } from "../../core/test/secrets.ts";
@@ -53,14 +59,14 @@ it("finds private content, also where the pieces of a text meet", () => {
   expect(findPrivate(recordings.fails, ["nobody"])).toEqual([]);
   const [first] = attempts;
   if (!first) throw new Error("There is no attempt");
-  const pieces = (...texts: string[]) => ({
+  const pieces = (...texts: string[]): Recording => ({
     ...recordings.fails,
     attempts: [
       {
         ...first,
         timeline: texts.map((text, i) => ({
           atMs: i,
-          event: { type: "text" as const, seq: i + 1, text },
+          event: { type: "text", seq: i + 1, text },
         })),
       },
     ],
@@ -72,5 +78,17 @@ it("finds private content, also where the pieces of a text meet", () => {
   const [secret] = everySecret.split("\n");
   const cut = pieces((secret ?? "").slice(0, 20), (secret ?? "").slice(20));
   expect(findPrivate(cut, [])).toEqual(["a secret, which is not shown here"]);
+  // These events can come while the agent is in the middle of a word.
+  const usage: AgentEvent = {
+    ...{ type: "usage", seq: 3, totalMicroUsd: 1 },
+    tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+  };
+  for (const [recording, name] of [
+    [cut, "a secret, which is not shown here"],
+    [pieces("by da", "na/x"), "dana"],
+  ] as const) {
+    recording.attempts[0]?.timeline.splice(1, 0, { atMs: 0, event: usage });
+    expect(findPrivate(recording, ["dana"])).toEqual([name]);
+  }
   expect(findPrivate(pieces("noreply@anthropic.com, a@example.com"), [])).toEqual([]);
 });

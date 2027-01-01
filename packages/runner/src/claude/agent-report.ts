@@ -112,7 +112,7 @@ export class AgentReport {
   #cameInPieces = false;
   readonly #seenActions = new Set<string>();
   readonly #openActions = new Set<string>();
-  #questions: string[] = [];
+  readonly #questions: string[] = [];
   #usd = 0;
   readonly #tokens: TokenCounts = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   #last: Result | undefined;
@@ -155,8 +155,7 @@ export class AgentReport {
         this.#last = item;
         return [...this.#endLine(), ...this.#addUsage(item)];
       case "received":
-        // It may be the answer, and the agent goes on with it either way.
-        this.#questions = [];
+        // It cannot answer a question, because people see those only once the agent has ended.
         return [{ type: "steer_received", messageId: clean(item.messageId) }];
       case "end":
         return this.#end(this.#howItEnded(item));

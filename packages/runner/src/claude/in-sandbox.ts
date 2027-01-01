@@ -53,12 +53,17 @@ interface Sdk {
   query: (call: {
     prompt: AsyncIterable<UserMessage>;
     options: Record<string, unknown>;
-  }) => AsyncIterable<SdkMessage> & { interrupt(): Promise<unknown>; close(): void };
+  }) => AsyncIterable<SdkMessage> & {
+    interrupt(how: { cancelQueued: true }): Promise<unknown>;
+    close(): void;
+  };
   tool: (...parts: unknown[]) => unknown;
   createSdkMcpServer: (server: { name: string; tools: unknown[] }) => unknown;
 }
 
 const POLL_MS = 200;
+/** Node runs a longer timer at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 /** How long the agent gets to stop, or to end once it is done. */
 const END_MS = 8000;
 /** How long a message may wait for a turn of its own after the last one ended. */
@@ -179,36 +184,58 @@ async function work(job: Job) {
   });
   mkdirSync(join(folder, "home"), { recursive: true });
 
+  /**
+   * By itself, an interrupt ends only the turn that is going on, and a message that waits then gets
+   * one. The SDK's types leave out `cancelQueued`, so a test checks that it still works.
+   */
+  const interrupt = () => {
+    unsent.length = 0;
+    agent.interrupt({ cancelQueued: true }).catch(() => undefined);
+  };
+  /** The SDK still gives the agent about two seconds to write the last of its transcript. */
+  const close = () => {
+    isOver = true;
+    wake();
+    interrupt();
+    agent.close();
+  };
   /** Lets the agent finish by itself, and ends it if it does not. */
   const finish = () => {
     if (isOver) return;
     isOver = true;
     wake();
-    setTimeout(() => {
-      agent.close();
-    }, END_MS);
+    setTimeout(close, END_MS);
   };
+  let endedAt: number | undefined;
   const stop = (reason: StopReason) => {
     if (isOver || end.stopped) return;
     end.stopped = reason;
-    agent.interrupt().catch(() => undefined);
-    setTimeout(finish, END_MS);
+    // Between two turns there is none to end, and so nothing to wait for.
+    if (endedAt !== undefined) {
+      close();
+      return;
+    }
+    interrupt();
+    setTimeout(close, END_MS);
   };
   const seen = new Set<string>();
   const readInbox = () => {
     for (const { id, text, stop: reason } of newLetters(seen)) {
       if (reason) stop(reason);
+      else if (end.stopped) continue;
       else if (id !== undefined && text !== undefined) send(text, id);
     }
   };
-  let endedAt: number | undefined;
   const watch = setInterval(() => {
     readInbox();
     if (endedAt !== undefined && Date.now() - endedAt > NEXT_TURN_MS) finish();
   }, POLL_MS);
-  const limit = setTimeout(() => {
-    stop("limit_reached");
-  }, job.minutes * 60_000);
+  const limit = setTimeout(
+    () => {
+      stop("limit_reached");
+    },
+    Math.min(job.minutes * 60_000, MAX_TIMER_MS),
+  );
 
   try {
     for await (const message of agent) {
@@ -223,7 +250,8 @@ async function work(job: Job) {
       if (message.type !== "result") continue;
       // One that came in the meantime gets a turn of its own.
       readInbox();
-      if (message.is_error || end.stopped || waiting.size === 0) finish();
+      if (message.is_error || end.stopped) close();
+      else if (waiting.size === 0) finish();
       else endedAt = Date.now();
     }
   } finally {

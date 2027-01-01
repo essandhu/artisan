@@ -131,7 +131,7 @@ it("adds up what each turn cost", () => {
   ]);
 });
 
-it("ends with a question when the agent asked one, unless a message came after it", () => {
+it("ends with a question when the agent asked one, also if a message came after it", () => {
   const ask = (question: string) => uses("q", "mcp__artisan__ask_person", { question });
   expect(read(ask("Which colour?"), answers("q"), result(), end())).toEqual([
     { type: "finished", outcome: "needs_input", question: "Which colour?" },
@@ -142,7 +142,8 @@ it("ends with a question when the agent asked one, unless a message came after i
   const received = { type: "received", messageId: "m1" };
   expect(read(ask("Which colour?"), received, result(), end())).toEqual([
     { type: "steer_received", messageId: "m1" },
-    { type: "finished", outcome: "completed" },
+    // Nobody has seen the question before the agent ends, so the message cannot be the answer.
+    { type: "finished", outcome: "needs_input", question: "Which colour?" },
   ]);
   expect(outcome(ask(""), result(), end())).toMatchObject({ outcome: "completed" });
 });

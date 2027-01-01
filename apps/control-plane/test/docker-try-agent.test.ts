@@ -3,10 +3,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import type { NewRunEvent, RunEventType } from "@artisan/core";
+import {
+  inTransaction,
+  migrate,
+  readMonthBudget,
+  readRun,
+  recordRunEvent,
+  saveBrief,
+} from "@artisan/db";
 import { recordingSchema } from "@artisan/runner";
 import { anthropicKey } from "@artisan/sandbox";
 import { expect, it, vi } from "vitest";
 
+import { examples } from "../../../packages/core/test/examples.ts";
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
 import { PretendApi, runs, says } from "../../../packages/runner/test/pretend-api.ts";
 import { docker } from "../../../packages/sandbox/test/docker.ts";
@@ -20,6 +30,38 @@ vi.setConfig({ testTimeout: 120_000, hookTimeout: 400_000 });
 const database = useDatabase();
 const KEY = "not-real-0123456789abcdef";
 
+/** A run from two months ago that was cut off in the middle, and had spent this much. */
+async function leaveUnfinished(microUsd: number) {
+  const { pool } = database;
+  await migrate(pool);
+  await pool.query(
+    `insert into repo (id, owner, name, default_branch, check_command)
+     values ('trial', 'acme', 'trial', 'main', 'true')`,
+  );
+  const runId = "cut-off";
+  const record = (type: RunEventType, payload = {}) =>
+    inTransaction(pool, (tx) =>
+      recordRunEvent(tx, {
+        ...{ ...examples[type], runId },
+        payload: { ...examples[type].payload, ...payload },
+      } as NewRunEvent),
+    );
+  await record("run.created", { repoId: "trial" });
+  await inTransaction(pool, (tx) => saveBrief(tx, runId, { goal: "Old work" }));
+  await record("run.brief_ready", { briefVersion: 1 });
+  await record("run.approved", { briefVersion: 1 });
+  await record("task.created");
+  await record("attempt.started");
+  await pool.query("update attempt set started_at = started_at - interval '62 days'");
+  await pool.query(
+    `insert into model_request
+       (id, run_id, attempt_id, model, max_micro_usd, micro_usd, started_at, ended_at)
+     select 'old', run_id, id, model, $1, $1, started_at, started_at from attempt`,
+    [microUsd],
+  );
+  return runId;
+}
+
 it("fixes a bug, and ends another run at its limit", async () => {
   const image = fileURLToPath(new URL("../../../packages/runner/image", import.meta.url));
   await docker("build", "--quiet", "--tag", "artisan-agent", image);
@@ -30,6 +72,7 @@ it("fixes a bug, and ends another run at its limit", async () => {
   const api = await PretendApi.start();
   const folder = await mkdtemp(join(tmpdir(), "trial-results-"));
   const said: string[] = [];
+  const old = await leaveUnfinished(900_000);
   try {
     api.answers = [
       [says("I will fix the total."), runs("t1", "echo right > total.txt && sh check.sh")],
@@ -49,7 +92,7 @@ it("fixes a bug, and ends another run at its limit", async () => {
           ...{ checkCommand: "sh check.sh", allowedHosts: [] },
         },
         ...{ url: origin.url, credential: anthropicKey(KEY), outside: api.outside },
-        monthMicroUsd: 1_000_000,
+        totalMicroUsd: 1_000_000,
         say: (line) => {
           said.push(line);
           if (line.startsWith("\nlimit"))
@@ -57,6 +100,11 @@ it("fixes a bug, and ends another run at its limit", async () => {
         },
       },
     );
+
+    // What was left from last time is stopped, and what it cost still counts.
+    expect(said[0]).toContain("Stopping a run");
+    expect((await readRun(database.pool, old)).status).toBe("stopped");
+    expect((await readMonthBudget(database.pool)).limitMicroUsd).toBe(100_000);
 
     expect(results[0]).toMatchObject({ status: "pull_request_open", private: [] });
     expect(results[0]?.attempts).toEqual([

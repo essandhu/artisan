@@ -239,6 +239,29 @@ it.each([
   },
 );
 
+it("does nothing more for a message that still waits when it is stopped", async () => {
+  api.answers = [[runs("t1", "sleep 50")], [runs("t2", "touch late.txt")]];
+  const { work, ref } = await start();
+  const events = await follow(ref, async ({ type }) => {
+    if (type !== "action_started") return;
+    await runner().steer(ref, { id: "m1", text: "Use blue" });
+    // Long enough for the SDK to have it.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await runner().stop(ref, "stop");
+  });
+  expect(events.at(-1)).toMatchObject({ outcome: "interrupted", transcript: {} });
+  expect(api.requests).toHaveLength(1);
+  // The transcript is whole, up to the action that was cut off.
+  const kept = Buffer.from(transcripts.saved.get(`of ${work.idempotencyKey}`) ?? []).toString();
+  expect(kept).toMatch(/"tool_result"[^]*\n$/);
+});
+
+it("works for a person who gives it more minutes than a timer can count", async () => {
+  api.answers = [[says("Done.")]];
+  const { ref } = await start({ limits: { microUsd: 1_000_000, minutes: 999_999 } });
+  expect((await follow(ref)).at(-1)).toMatchObject({ outcome: "completed" });
+});
+
 it("ends as at its limit when its time is up", async () => {
   api.answers = [[runs("t1", "sleep 50")]];
   const { ref } = await start({ limits: { microUsd: 1_000_000, minutes: 0.1 } });

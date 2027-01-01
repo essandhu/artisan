@@ -55,3 +55,13 @@ it("keeps none that holds a secret, because it could not be used with the secret
   expect(await transcripts().save("run-2/attempt-1", bytes(`x ${everySecret}`))).toBeNull();
   expect(await load("run-2/attempt-2", "attempt-1-transcript")).toBeNull();
 });
+
+it("lets everything else go on while it looks through a long one", async () => {
+  const line = `${JSON.stringify({ text: "const total = items.map((item) => item.price);" })}\n`;
+  let turns = 0;
+  const timer = setInterval(() => turns++, 1);
+  const ref = await transcripts().save("run-2/attempt-3", bytes(line.repeat(15_000)));
+  clearInterval(timer);
+  expect(turns).toBeGreaterThan(10);
+  expect(await load("run-2/attempt-4", ref?.id ?? "")).toHaveLength(line.length * 15_000);
+});

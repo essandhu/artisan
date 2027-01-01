@@ -265,7 +265,10 @@ export async function readMessage(
 
 /** What the next agent has to go on. */
 export interface Handoff {
-  /** Continues the newest transcript, unless that one could not be resumed. */
+  /**
+   * Continues the newest transcript, unless that one could not be resumed, or a later agent changed
+   * the code or asked something and has no transcript. One that left nothing is passed over.
+   */
   transcript: TranscriptRef | null;
   /** What people wrote that is not in that transcript, oldest first. */
   messages: { id: string; text: string; isDelivered: boolean }[];
@@ -277,7 +280,8 @@ export async function readHandoff(database: Queryable, runId: string): Promise<H
        started_at
      from attempt
      where run_id = $1 and task_id is not null
-       and (transcript is not null or failure->>'code' = 'resume_failed')
+       and (transcript is not null or commit is not null or failure->>'code' = 'resume_failed'
+         or outcome in ('completed', 'needs_input'))
      order by started_at desc limit 1`,
     [runId],
   );
@@ -474,23 +478,29 @@ export async function noteCommand(transaction: Transaction, key: string): Promis
  *
  * `keepLast` keeps only that many bytes from the end. Leave the cutting to this: give it more than
  * that where there is more, because it cannot recognise a secret whose start is already gone.
+ *
+ * `isChecked` says that the caller has looked through all of it and found no secret. Use it only for
+ * content so long that doing that here would hold up everything else.
  */
 export async function saveArtifact(
   database: Queryable,
   runId: string,
-  artifact: { id: string; mediaType: string; content: Uint8Array; keepLast?: number },
+  artifact: {
+    id: string;
+    mediaType: string;
+    content: Uint8Array;
+    keepLast?: number;
+    isChecked?: boolean;
+  },
 ): Promise<void> {
+  const { id, mediaType, content, keepLast, isChecked = false } = artifact;
   // In latin1 every byte is one character and back, so content that is not text stays as it is.
-  const text = Buffer.from(artifact.content).toString("latin1");
+  const cleaned = () =>
+    Buffer.from(removeSecrets(Buffer.from(content).toString("latin1"), keepLast), "latin1");
   await database.query(
     `insert into artifact (run_id, id, media_type, content) values ($1, $2, $3, $4)
      on conflict (run_id, id) do nothing`,
-    [
-      runId,
-      artifact.id,
-      artifact.mediaType,
-      Buffer.from(removeSecrets(text, artifact.keepLast), "latin1"),
-    ],
+    [runId, id, mediaType, isChecked ? Buffer.from(content) : cleaned()],
   );
 }
 

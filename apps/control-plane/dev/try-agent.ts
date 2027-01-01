@@ -14,8 +14,8 @@ const MODEL = "claude-haiku-5-5";
 const IMAGE = "artisan-agent";
 const REPO = { owner: "essandhu", name: "artisan-sample-app", defaultBranch: "main" };
 const FOLDER = "trial-results";
-/** What was agreed for all trials together. */
-const MONTH = 1_000_000;
+/** What was agreed for all trials together, however long they take. */
+const TOTAL = 1_000_000;
 /** The planted bug, and then a larger task with a limit that is too low for it. */
 const TRIALS = [
   { name: "fix", issue: 1, limitMicroUsd: 400_000 },
@@ -48,7 +48,7 @@ try {
     })),
   );
   const results = await tryAgent(trials, {
-    ...{ credential, folder: FOLDER, model: MODEL, image: IMAGE, monthMicroUsd: MONTH },
+    ...{ credential, folder: FOLDER, model: MODEL, image: IMAGE, totalMicroUsd: TOTAL },
     databaseUrl: await ownDatabase(databaseUrl(), "trial"),
     repo: {
       ...REPO,

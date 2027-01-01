@@ -128,7 +128,7 @@ export function findPrivate({ title, run, attempts }: Recording, own: string[]):
   const texts = [title, ...stringsIn(run)];
   for (const { timeline } of attempts) {
     // Put together first, because a piece of text can end in the middle of a word.
-    texts.push(timeline.map(({ event }) => (event.type === "text" ? event.text : "\n")).join(""));
+    texts.push(timeline.map(({ event }) => textOrEnd(event)).join(""));
     texts.push(...stringsIn(timeline.filter(({ event }) => event.type !== "text")));
   }
   const found = new Set<string>();
@@ -143,6 +143,14 @@ export function findPrivate({ title, run, attempts }: Recording, own: string[]):
   }
   return [...found];
 }
+
+/** Only these end what an agent writes. The others can come in the middle of a word. */
+const textOrEnd = (event: AgentEvent): string =>
+  event.type === "text"
+    ? event.text
+    : event.type === "action_started" || event.type === "finished"
+      ? "\n"
+      : "";
 
 function stringsIn(value: unknown): string[] {
   if (typeof value === "string") return [value];

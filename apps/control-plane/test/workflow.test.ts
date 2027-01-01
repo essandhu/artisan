@@ -36,6 +36,7 @@ afterAll(() => plane.shutdown());
 const runs = useRuns(database.pool, () => plane);
 
 const succeeding = recordings.succeeds.attempts.filter(({ role }) => role === "implementer");
+const OVERLOADED = { code: "model_unavailable", message: "Overloaded" } as const;
 const works = () => agent(usage(1000), finished());
 /** Never ends by itself. */
 const hangs = () => new Promise<number>(() => undefined);
@@ -970,6 +971,37 @@ describe("a run pauses and says why", () => {
       undefined,
     ]);
   });
+
+  it.each([
+    ["asked a question", { outcome: "needs_input", question: "Which?" }, false, false],
+    ["changed the code", { outcome: "failed", failure: OVERLOADED }, true, false],
+    ["left nothing behind", { outcome: "failed", failure: OVERLOADED }, false, true],
+  ] as const)(
+    "goes on from the newest transcript unless a later agent without one %s",
+    async (what, end, isChanged, goesOnFromOlder) => {
+      const runId = what.replaceAll(" ", "-");
+      const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
+      world.script(runId, {
+        attempts: [
+          agent({ type: "finished", outcome: "needs_input", question: "How?", transcript }),
+          agent({ type: "finished", ...end }),
+          works(),
+        ],
+        changes: [true, isChanged, true],
+      });
+      await runs.begin(runId);
+      await runs.whyPaused(runId);
+      await runs.resume(runId);
+      await runs.untilEvent(runId, "run.paused", 2);
+      await runs.resume(runId);
+      await runs.untilOpen(runId);
+      expect(world.workOf(runId).map((work) => work.resumeFrom)).toEqual([
+        undefined,
+        transcript,
+        goesOnFromOlder ? transcript : undefined,
+      ]);
+    },
+  );
 
   it("starts fresh after a transcript could not be resumed", async () => {
     const transcript = { id: "transcript-1", mediaType: "application/jsonl" };

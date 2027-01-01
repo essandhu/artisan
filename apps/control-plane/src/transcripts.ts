@@ -1,4 +1,4 @@
-import { removeSecrets, type TranscriptRef, type TranscriptStore } from "@artisan/core";
+import { hasSecretInLong, type TranscriptRef, type TranscriptStore } from "@artisan/core";
 import { readArtifact, saveArtifact, type Queryable } from "@artisan/db";
 
 const MEDIA_TYPE = "application/jsonl";
@@ -27,9 +27,10 @@ export class RunTranscripts implements TranscriptStore {
     // The API refuses a transcript that was changed, so one that holds a secret is not kept at all.
     // The next agent then starts afresh, with the brief, the code and every message.
     const text = Buffer.from(content).toString("latin1");
-    if (removeSecrets(text) !== text) return null;
+    if (await hasSecretInLong(text)) return null;
     const id = idOf(attemptId);
-    await saveArtifact(this.#database, runId, { id, mediaType: MEDIA_TYPE, content });
+    const artifact = { id, mediaType: MEDIA_TYPE, content, isChecked: true };
+    await saveArtifact(this.#database, runId, artifact);
     return { id, mediaType: MEDIA_TYPE };
   }
 

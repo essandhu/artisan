@@ -45,8 +45,8 @@ export interface TrialOptions {
   outside?: EgressProxyOptions["outside"];
   model: string;
   image: string;
-  /** What all trials together may cost in a month. */
-  monthMicroUsd: number;
+  /** What all trials that this database has ever seen may cost together. */
+  totalMicroUsd: number;
   /** Where recordings and changes are written. */
   folder: string;
   say: (line: string) => void;
@@ -116,6 +116,8 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
        on conflict (id) do update set check_command = $5, allowed_hosts = $6`,
       [REPO_ID, repo.owner, repo.name, repo.defaultBranch, repo.checkCommand, repo.allowedHosts],
     );
+    const total = await leftInAll(pool, options.totalMicroUsd);
+    const leftovers = await stopLeftovers(pool);
     const plane = await startControlPlane({
       ...{ databaseUrl, runner, sandboxes, code, integrator, model },
       sandbox: {
@@ -129,8 +131,11 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
       checkNetwork: { allowedHosts: repo.allowedHosts },
     });
     try {
-      const month = { userId, microUsd: options.monthMicroUsd };
-      await plane.changeMonthLimit(`trials-${String(options.monthMicroUsd)}`, month);
+      await plane.changeMonthLimit(randomUUID(), { userId, microUsd: total });
+      for (const runId of leftovers) {
+        say("\nStopping a run that was not finished last time.");
+        await follow(pool, runId, say, () => Promise.resolve());
+      }
       const results: TrialResult[] = [];
       for (const { name, issue, limitMicroUsd } of trials) {
         if (signal?.aborted) break;
@@ -185,6 +190,39 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
     await pool.end();
     await rm(copies, { recursive: true, force: true, maxRetries: 5 });
   }
+}
+
+/** The control plane limits only a calendar month, so this takes off what earlier ones cost. */
+async function leftInAll(pool: Pool, totalMicroUsd: number): Promise<number> {
+  const { rows } = await pool.query<{ spent: number }>(
+    `select coalesce(sum(coalesce(micro_usd, max_micro_usd)), 0)::float8 as spent
+     from model_request request
+     join attempt on attempt.run_id = request.run_id and attempt.id = request.attempt_id
+     where attempt.started_at < date_trunc('month', clock_timestamp(), 'UTC')`,
+  );
+  const left = totalMicroUsd - (rows[0]?.spent ?? 0);
+  if (left <= 0) throw new Error(`All trials together have cost ${dollars(totalMicroUsd)} by now.`);
+  return left;
+}
+
+/**
+ * The control plane goes on with unfinished runs as soon as it starts, and nobody asked for that
+ * here. So this asks for them to stop before it does, and returns those that still have to end.
+ */
+function stopLeftovers(pool: Pool): Promise<string[]> {
+  return inTransaction(pool, async (tx) => {
+    const { rows } = await tx.query<{ id: string; status: string; requested: string | null }>(
+      "select id, status, requested from run where status in ('awaiting_approval', 'running', 'checking')",
+    );
+    for (const { id, status, requested } of rows) {
+      if (requested === "stop") continue;
+      await recordRunEvent(tx, {
+        type: status === "awaiting_approval" ? "run.stopped" : "run.stop_requested",
+        ...{ version: 1, runId: id, actor: { kind: "user", id: userId }, payload: {} },
+      });
+    }
+    return rows.filter(({ status }) => status !== "awaiting_approval").map(({ id }) => id);
+  });
 }
 
 /** Says what happens in a run until it ends or waits for a person. */

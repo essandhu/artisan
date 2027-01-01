@@ -1,6 +1,7 @@
 import {
   hasSecret,
   holdSecrets,
+  hasSecretInLong,
   removeSecrets,
   removeSecretsFromJson,
   SecretStream,
@@ -406,6 +407,17 @@ describe("removing secrets from text that arrives in pieces", () => {
     const returned = inPieces(text.split(/(?<=\n)/));
     expect(returned).not.toContain(MARK);
     expect(returned).toMatch(/\nMore\n$/);
+  });
+
+  it("finds a secret anywhere in a long text, and none where there is none", async () => {
+    const plain = `${"const total = sum(items); ".repeat(1400)}\n`;
+    expect(await hasSecretInLong(plain)).toBe(false);
+    expect(await hasSecretInLong("")).toBe(false);
+    for (const [name, [around, secret]] of Object.entries(secrets)) {
+      // Where two pieces of the text meet.
+      const text = `${plain.slice(0, 31_990)}\n${around.replace("@@", secret)}\n${plain}`;
+      expect([name, await hasSecretInLong(text)]).toEqual([name, true]);
+    }
   });
 
   it("does not wait for ever for a line or key to end, and still leaves no part of a secret", () => {
