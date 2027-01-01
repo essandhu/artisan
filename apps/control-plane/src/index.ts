@@ -11,3 +11,4 @@ export {
   type ControlPlaneOptions,
 } from "./control-plane.ts";
 export type { Timing } from "./outside.ts";
+export { RunTranscripts } from "./transcripts.ts";

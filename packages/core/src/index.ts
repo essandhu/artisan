@@ -10,11 +10,13 @@ export * from "./sandbox.ts";
 export * from "./secrets.ts";
 export {
   artifactRefSchema,
+  fileChangeSchema,
   LEAST_ATTEMPT,
   limitsSchema,
   repoPathSchema,
   tokenCountsSchema,
   type ArtifactRef,
+  type FileChange,
   type Limits,
   type TokenCounts,
   type TranscriptRef,

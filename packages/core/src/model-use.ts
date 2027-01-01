@@ -44,3 +44,12 @@ export interface ModelLedger {
   /** `tokens` is left out when they are not known, and the cost is then the most it could be. */
   end(id: string, cost: { microUsd: number; tokens?: TokenCounts }): Promise<void>;
 }
+
+const inDollars = (microUsd: number) => `$${(microUsd / 1_000_000).toFixed(4)}`;
+
+/** The answer to a request that does not fit. An agent's runner recognises it by these words. */
+export const limitRefusal = (maxMicroUsd: number, leftMicroUsd: number): string =>
+  `This request could cost up to ${inDollars(maxMicroUsd)}, and the attempt has ${inDollars(leftMicroUsd)} left`;
+
+export const isLimitRefusal = (text: string): boolean =>
+  /This request could cost up to \$[\d.]+, and the attempt has \$[\d.-]+ left/.test(text);

@@ -30,6 +30,13 @@ export const repoPathSchema = text(4096).refine(
   "must be a plain path inside the repo",
 );
 
+/** What became of one file of the repo. */
+export const fileChangeSchema = z.strictObject({
+  path: repoPathSchema,
+  change: z.enum(["added", "modified", "deleted"]),
+});
+export type FileChange = z.infer<typeof fileChangeSchema>;
+
 /** Points to content kept in object storage, such as a log, an image or a transcript. */
 export const artifactRefSchema = z.strictObject({ id, mediaType: text(200) });
 export type ArtifactRef = z.infer<typeof artifactRefSchema>;

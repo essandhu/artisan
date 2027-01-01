@@ -26,6 +26,17 @@ export interface AgentRunner {
   stop(ref: AgentRef, reason: StopReason): Promise<void>;
 }
 
+/** Keeps what agents said and did outside their sandboxes, so that a later agent can go on from it. */
+export interface TranscriptStore {
+  /**
+   * Keeps the transcript of the agent with this idempotency key, and returns where it is. The first
+   * one saved for a key stays. Returns null if it cannot be kept.
+   */
+  save(idempotencyKey: string, content: Uint8Array): Promise<TranscriptRef | null>;
+  /** Returns null unless this agent may go on from that transcript, which has to be of its own run. */
+  load(idempotencyKey: string, ref: TranscriptRef): Promise<Uint8Array | null>;
+}
+
 export const agentRoleSchema = z.enum([
   "brief-writer",
   "planner",

@@ -36,6 +36,7 @@ afterAll(() => plane.shutdown());
 const runs = useRuns(database.pool, () => plane);
 
 const succeeding = recordings.succeeds.attempts.filter(({ role }) => role === "implementer");
+const OVERLOADED = { code: "model_unavailable", message: "Overloaded" } as const;
 const works = () => agent(usage(1000), finished());
 /** Never ends by itself. */
 const hangs = () => new Promise<number>(() => undefined);
@@ -63,6 +64,7 @@ describe("a run", () => {
         "task.created",
         "attempt.started",
         "sandbox.created",
+        "file.changed",
         "attempt.finished",
         "sandbox.ended",
         "run.checks_started",
@@ -145,10 +147,13 @@ describe("a run", () => {
     ]);
   });
 
-  it("gives credentials to the sandboxes of agents, and never to those of checks", async () => {
+  it("gives credentials and the repo's hosts to the sandboxes of agents, and not to those of checks", async () => {
     const create = vi.spyOn(world.sandboxes, "create");
     world.script("networks", { attempts: [works()] });
-    await runs.begin("networks");
+    await runs.draft("networks");
+    const hosts = ["docs.example.com", "agents.example.com"];
+    await database.pool.query("update repo set allowed_hosts = $1 where id = 'networks'", [hosts]);
+    await runs.approve("networks");
     await runs.untilOpen("networks");
     const specs = create.mock.calls.map(([spec]) => spec);
     create.mockRestore();
@@ -156,7 +161,10 @@ describe("a run", () => {
       .filter(({ idempotencyKey }) => idempotencyKey.startsWith("networks/"))
       .map(({ network }) => network);
     expect(networks).toEqual([
-      paidBy("networks", "attempt-1"),
+      {
+        ...paidBy("networks", "attempt-1"),
+        allowedHosts: ["agents.example.com", "docs.example.com"],
+      },
       { ...SETUP.checkNetwork, injectedCredentials: [] },
     ]);
   });
@@ -420,8 +428,9 @@ describe("a pause", () => {
       reason: "requested",
       resumeTo: "running",
     });
-    expect((await runs.types("pauses")).slice(-4)).toEqual([
+    expect((await runs.types("pauses")).slice(-5)).toEqual([
       "run.pause_requested",
+      "file.changed",
       "attempt.finished",
       "sandbox.ended",
       "run.paused",
@@ -962,6 +971,37 @@ describe("a run pauses and says why", () => {
       undefined,
     ]);
   });
+
+  it.each([
+    ["asked a question", { outcome: "needs_input", question: "Which?" }, false, false],
+    ["changed the code", { outcome: "failed", failure: OVERLOADED }, true, false],
+    ["left nothing behind", { outcome: "failed", failure: OVERLOADED }, false, true],
+  ] as const)(
+    "goes on from the newest transcript unless a later agent without one %s",
+    async (what, end, isChanged, goesOnFromOlder) => {
+      const runId = what.replaceAll(" ", "-");
+      const transcript = { id: "transcript-1", mediaType: "application/jsonl" };
+      world.script(runId, {
+        attempts: [
+          agent({ type: "finished", outcome: "needs_input", question: "How?", transcript }),
+          agent({ type: "finished", ...end }),
+          works(),
+        ],
+        changes: [true, isChanged, true],
+      });
+      await runs.begin(runId);
+      await runs.whyPaused(runId);
+      await runs.resume(runId);
+      await runs.untilEvent(runId, "run.paused", 2);
+      await runs.resume(runId);
+      await runs.untilOpen(runId);
+      expect(world.workOf(runId).map((work) => work.resumeFrom)).toEqual([
+        undefined,
+        transcript,
+        goesOnFromOlder ? transcript : undefined,
+      ]);
+    },
+  );
 
   it("starts fresh after a transcript could not be resumed", async () => {
     const transcript = { id: "transcript-1", mediaType: "application/jsonl" };

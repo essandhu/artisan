@@ -1,4 +1,5 @@
 import type { SandboxRef } from "./sandbox.ts";
+import type { FileChange } from "./values.ts";
 
 /**
  * Moves a run's code in and out of sandboxes, so that commits outlive the sandbox they were made
@@ -16,10 +17,16 @@ export interface CodeTransfer {
   ): Promise<void>;
   /**
    * Keeps the agent's work outside the sandbox and returns its commit, or null when nothing has
-   * changed since the code was loaded. A retry with the same key returns the same commit.
+   * changed since the code was loaded. A retry with the same key returns the same commit. The files
+   * are those that differ from what was loaded, as the harness itself finds.
    */
   save(
     sandbox: SandboxRef,
     work: { idempotencyKey: string; repoId: string; branch: string },
-  ): Promise<string | null>;
+  ): Promise<SavedCode | null>;
+}
+
+export interface SavedCode {
+  commit: string;
+  files: FileChange[];
 }

@@ -129,7 +129,7 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
     - Slow setup used up the agent's own time, so a run could keep pausing without getting anywhere. Now only the time in which the agent was followed counts. Its sandbox still ends at a fixed time, so the agent is stopped ten minutes before that, to save its work ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670744)).
     - Time when the server was down could count as work after a later deploy. The time followed so far is now saved ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661646)).
 
-- [ ] **11c. Claude agent.** Run the Claude Agent SDK inside the sandbox behind the runner interface, with steering, stopping and questions to the person. Before recording or resuming a transcript that a sandbox names, check that it belongs to that attempt, or store it from the control plane and assign its id there. Save real runs as recordings.
+- [x] **11c. Claude agent.** Run the Claude Agent SDK inside the sandbox behind the runner interface, with steering, stopping and questions to the person. Before recording or resuming a transcript that a sandbox names, check that it belongs to that attempt, or store it from the control plane and assign its id there. Save real runs as recordings.
   - Needs: 10, 11a, 11b, 13a
   - Done when: it fixes the planted bug using a cheap model, the recorded cost is compared with the design's estimate, and a transcript from another run is refused.
   - Also record `file.changed`, which nothing does yet. The harness finds the changed files itself.
@@ -138,7 +138,8 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
   - Give the control plane an `EgressProxy` with the real credential and `modelLedger`. Nothing outside the tests makes one yet.
   - Keep web search and web fetch off, and helper agents too. Let each repo's settings list its own documentation and package sites, which the agent's sandbox can then reach as allowed hosts ([decision 21](../decisions/0021-web-lookup.md)).
   - End each of the agent's messages with a new line, and report an action only after all of the text before it ([decision 15](../decisions/0015-agent-text.md)).
-  - Spends tokens: up to $1 in all on Claude Haiku 5.5, agreed. The user runs it on their own computer, in a Claude workspace of its own with a spending limit. Say so before each run.
+  - Built, and tested with the real SDK in Docker and a pretend model ([decision 25](../decisions/0025-claude-agent.md)). In a real run with `pnpm try:agent`, Claude Haiku 5.5 fixed the planted bug for $0.004, less than half of the estimate. That run is the `realFix` recording. A second run was meant to reach its limit of $0.05, but finished a small feature for $0.019. So no real model has been stopped at a limit yet, only the pretend one. That trial now gets one minute instead.
+  - Spends tokens: up to $1 in all on Claude Haiku 5.5, agreed, of which $0.023 is spent. The user runs it on their own computer or in GitHub Codespaces, in a Claude workspace of its own with a spending limit. Say so before each run.
 
 - [ ] **11d. Controlled web lookup. Plan first.** Let the agent ask a question about something outside the repo, such as how a library works. A separate reader, which cannot see the repo, looks it up and returns a short answer with its sources ([decision 21](../decisions/0021-web-lookup.md)).
   - Needs: 11c
@@ -158,13 +159,12 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
 - [x] **13a. Move code in and out of sandboxes. Plan first.** Implement `CodeTransfer` from `packages/core` with git: download a repo into a copy that the harness keeps, load a commit from it into a sandbox, and save an agent's files as a commit of the harness's own ([decision 23](../decisions/0023-code-transfer.md)).
   - Needs: 9a, 10
   - Done when: work saved from one Docker sandbox loads unchanged into another, a retry gives the same commit, and a test for each safeguard in the decision passes.
-  - Nothing outside the tests makes a `GitCode` yet. The program that task 11c adds for real runs is the first to need one.
 
 - [x] **13b. Open pull requests.** Once the checks have passed, push a branch and open a pull request, ready for review, through a GitHub App ([decision 24](../decisions/0024-integrator.md)). The approach was agreed with 13a. The run workflow now goes on to the end.
   - Needs: 13a
   - Done when: failing checks block the pull request, a retry finds the existing one instead of opening another, and a push to main is refused.
   - At the end, the user creates the app, adds a rule on the sample app's `main`, and runs `pnpm try:github`, which opens a small real pull request, tries again, and confirms the rule. It uses no model. Tried on January 1, 2027 (UTC), on Windows: it opened one pull request, found the same one again, and found the rule on main.
-  - Nothing outside the tests and that command makes a `GitHubApp` or a `GitHubIntegrator` yet. The program that task 11c adds for real runs needs both.
+  - Nothing outside the tests and that command makes a `GitHubApp` or a `GitHubIntegrator` yet. The program that task 15 uses needs both. `pnpm try:agent` from task 11c opens no pull request.
 
 - [x] **14. App preview.** Show the sandbox's running app inside the live view, in a sandboxed frame on a separate origin.
   - Needs: 7a, 8

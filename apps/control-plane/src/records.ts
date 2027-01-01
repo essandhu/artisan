@@ -2,6 +2,7 @@ import {
   hasSecret,
   LEAST_ATTEMPT,
   type AttemptFailure,
+  type FileChange,
   type NewRunEvent,
   type PauseReason,
   type PullRequest,
@@ -435,7 +436,7 @@ export type AttemptEnd = (
   | { outcome: "completed" | "limit_reached" | "interrupted" }
   | { outcome: "needs_input"; question: string }
   | { outcome: "failed"; failure: AttemptFailure; pause: Pause }
-) & { transcript?: TranscriptRef; commit?: string };
+) & { transcript?: TranscriptRef; commit?: string; files?: FileChange[] };
 
 export interface EndedSandbox {
   id: string;
@@ -451,6 +452,18 @@ const payloadOf = (end: AttemptEnd, workedMs: number) => ({
   workedMs,
 });
 
+async function recordAttemptEnd(
+  tx: Transaction,
+  runId: string,
+  where: { taskId?: string; attemptId: string },
+  end: AttemptEnd,
+  workedMs: number,
+): Promise<void> {
+  const record = recorder(tx, runId);
+  for (const payload of end.files ?? []) await record({ type: "file.changed", ...where, payload });
+  await record({ type: "attempt.finished", ...where, payload: payloadOf(end, workedMs) });
+}
+
 /** Records the end of an attempt with whatever follows from it, and whether to carry on. */
 export async function finishBuild(
   tx: Transaction,
@@ -464,15 +477,12 @@ export async function finishBuild(
   await lockRun(tx, runId);
   await recordMeasured(tx, runId, { attemptId, taskId });
   await warnAboutSpend(tx, runId);
-  const record = recorder(tx, runId);
-  await record({
-    type: "attempt.finished",
-    taskId,
-    attemptId,
-    payload: payloadOf(end, workedMs),
-  });
+  await recordAttemptEnd(tx, runId, { taskId, attemptId }, end, workedMs);
   if (sandbox) {
-    await record({
+    await recorder(
+      tx,
+      runId,
+    )({
       type: "sandbox.ended",
       taskId,
       payload: { sandboxId: sandbox.id, reason: sandbox.reason },
@@ -775,6 +785,7 @@ export interface KeptWork {
   attemptId: string;
   workedMs: number;
   commit?: string;
+  files?: FileChange[];
   transcript?: TranscriptRef;
   /** How its agent ended, if it did so by itself. */
   end?: AttemptEnd;
@@ -804,7 +815,7 @@ export async function closeUnfinishedWork(
   if (attempts.length > 0) await warnAboutSpend(tx, runId);
   const unexplained: Pause = { reason: "internal_error", explanation: message };
   const ends = attempts.map(({ id, taskId }) => {
-    const { end, commit, transcript, workedMs } = kept.find(
+    const { end, commit, files, transcript, workedMs } = kept.find(
       ({ attemptId }) => attemptId === id,
     ) ?? { workedMs: 0 };
     return {
@@ -815,17 +826,14 @@ export async function closeUnfinishedWork(
           pause: unexplained,
         }),
         ...(commit !== undefined && { commit }),
+        ...(files && { files }),
         ...(transcript && { transcript }),
       },
     };
   });
   for (const { id, taskId, workedMs, end } of ends) {
-    await record({
-      type: "attempt.finished",
-      ...(taskId !== null && { taskId }),
-      attemptId: id,
-      payload: payloadOf(end, workedMs),
-    });
+    const where = { ...(taskId !== null && { taskId }), attemptId: id };
+    await recordAttemptEnd(tx, runId, where, end, workedMs);
   }
   for (const { id } of checks) {
     // Nobody knows how long it ran before the server stopped, so none of it is held against the run.

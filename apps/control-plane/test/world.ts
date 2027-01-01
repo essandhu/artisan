@@ -131,7 +131,8 @@ export class World implements AgentRunner {
         throw new Error("The code store is down");
       }
       if (this.#scripts.get(runId)?.changes?.[index] === false) return null;
-      return createHash("sha1").update(idempotencyKey).digest("hex");
+      const commit = createHash("sha1").update(idempotencyKey).digest("hex");
+      return { commit, files: [{ path: `${attempt}.txt`, change: "added" }] };
     },
   };
 

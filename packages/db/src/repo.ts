@@ -7,6 +7,15 @@ export interface RepoView {
   defaultBranch: string;
 }
 
+/** The sites that an agent may reach while it works for a run, as its repo's settings list them. */
+export async function readAllowedHosts(database: Queryable, runId: string): Promise<string[]> {
+  const { rows } = await database.query<{ hosts: string[] }>(
+    "select allowed_hosts as hosts from repo join run on run.repo_id = repo.id where run.id = $1",
+    [runId],
+  );
+  return rows[0]?.hosts ?? [];
+}
+
 export async function readRepo(database: Queryable, repoId: string): Promise<RepoView> {
   const { rows } = await database.query<RepoView>(
     `select id, owner, name, default_branch as "defaultBranch" from repo where id = $1`,

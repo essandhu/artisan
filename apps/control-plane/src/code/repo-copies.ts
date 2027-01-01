@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { fileChangeSchema, type FileChange } from "@artisan/core";
+
 import type { Change } from "./changes.ts";
 import { git, type GitOptions } from "./git.ts";
 
@@ -203,6 +205,19 @@ export class RepoCopy {
   async isChanged(commit: string, other: string, paths: string[]): Promise<boolean> {
     const args = ["diff-tree", "-r", "--name-only", "--no-renames", commit, other, "--", ...paths];
     return (await this.run(args)).length > 0;
+  }
+
+  /** What differs between two commits. Leaves out a name that is not valid text. */
+  async changedFiles(before: string, after: string): Promise<FileChange[]> {
+    const args = ["diff-tree", "-r", "--name-status", "--no-renames", "-z", before, after];
+    const parts = (await this.run(args)).toString().split("\0");
+    const files: FileChange[] = [];
+    for (let i = 0; i + 1 < parts.length; i += 2) {
+      const change = ({ A: "added", D: "deleted" } as const)[parts[i] ?? ""] ?? "modified";
+      const file = fileChangeSchema.safeParse({ path: parts[i + 1], change });
+      if (file.success && !file.data.path.includes("\ufffd")) files.push(file.data);
+    }
+    return files;
   }
 
   async treeOf(commit: string): Promise<string> {

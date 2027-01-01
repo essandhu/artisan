@@ -176,7 +176,10 @@ export function fakeWorld(attempt: RecordedAttempt, speed: number) {
       return load;
     },
     save: (_, { idempotencyKey }) =>
-      Promise.resolve(createHash("sha1").update(idempotencyKey).digest("hex")),
+      Promise.resolve({
+        commit: createHash("sha1").update(idempotencyKey).digest("hex"),
+        files: [{ path: PAGE, change: "modified" }],
+      }),
   };
   let pullRequests = 0;
   // Nothing leaves this machine, so the link leads nowhere real.

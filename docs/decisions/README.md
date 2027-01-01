@@ -28,5 +28,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [22](0022-attempt-limits.md) | Refuse a request to the model unless the most it could cost fits in the attempt's limit |
 | [23](0023-code-transfer.md) | Keep a bare copy of each repo in the harness, and make commits from plain files |
 | [24](0024-integrator.md) | Push checked work to a branch of its own through a GitHub App, and never by force |
+| [25](0025-claude-agent.md) | Run the Claude agent as one command in its sandbox, and keep its transcript outside |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.
