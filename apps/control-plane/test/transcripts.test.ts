@@ -1,4 +1,5 @@
 import { RunTranscripts } from "@artisan/control-plane";
+import { holdSecrets } from "@artisan/core";
 import { inTransaction, recordRunEvent, saveArtifact } from "@artisan/db";
 import { beforeAll, expect, it } from "vitest";
 
@@ -94,6 +95,14 @@ it("still finds a secret beside a file, or where only the name says that there i
   ] as const) {
     expect([id, await transcripts().save(`run-2/${id}`, bytes(text))]).toEqual([id, null]);
   }
+});
+
+it("finds the harness's own keys in a file too", async () => {
+  const key = `not-real-${"k4".repeat(16)}`;
+  holdSecrets([key]);
+  const data = Buffer.from(`%PDF-1.4\n(The key is ${key}.) Tj`).toString("base64");
+  const line = JSON.stringify({ source: { type: "base64", data } });
+  expect(await transcripts().save("run-2/attempt-11", bytes(line))).toBeNull();
 });
 
 it("keeps none with more text than it can look through in a few seconds", async () => {

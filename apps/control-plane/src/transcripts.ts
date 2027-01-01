@@ -1,4 +1,9 @@
-import { hasSecretInLong, type TranscriptRef, type TranscriptStore } from "@artisan/core";
+import {
+  hasHeldSecretInLong,
+  hasSecretInLong,
+  type TranscriptRef,
+  type TranscriptStore,
+} from "@artisan/core";
 import { readArtifact, saveArtifact, type Queryable } from "@artisan/db";
 
 /** More than a model can read. Looking through this much for secrets takes several seconds. */
@@ -7,8 +12,8 @@ const MAX_TEXT = 10_000_000;
 const FILE = /"(?:data|base64)":"(?=JVBERi0|iVBORw0KGgo|\/9j\/|R0lGOD|UklGR)/g;
 
 /**
- * Leaves out images and PDFs. In so much base64 something often looks like a secret by chance, and
- * the text of a real one is not readable there. Everything else can go on after each.
+ * Leaves out images and PDFs, because in so much base64 something often looks like a secret by
+ * chance. Everything else can go on after each.
  */
 async function withoutFiles(text: string): Promise<string> {
   const kept: string[] = [];
@@ -50,7 +55,9 @@ export class RunTranscripts implements TranscriptStore {
     const { runId, attemptId } = partsOf(idempotencyKey);
     // The API refuses a transcript that was changed, so one that holds a secret is not kept at all.
     // The next agent then starts afresh, with the brief, the code and every message.
-    const text = await withoutFiles(Buffer.from(content).toString("latin1"));
+    const whole = Buffer.from(content).toString("latin1");
+    if (await hasHeldSecretInLong(whole)) return null;
+    const text = await withoutFiles(whole);
     if (text.length > MAX_TEXT || (await hasSecretInLong(text))) return null;
     const id = idOf(attemptId);
     const artifact = { id, mediaType: MEDIA_TYPE, content, isChecked: true };

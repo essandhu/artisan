@@ -1,4 +1,5 @@
 import {
+  hasHeldSecretInLong,
   hasSecret,
   holdSecrets,
   hasSecretInLong,
@@ -418,6 +419,20 @@ describe("removing secrets from text that arrives in pieces", () => {
       // Where two pieces of the text meet.
       const text = `${plain.slice(0, 31_990)}\n${around.replace("@@", secret)}\n${plain}`;
       expect([name, await hasSecretInLong(text)]).toEqual([name, true]);
+    }
+  });
+
+  it("finds only held secrets in a long text with files in it, also where two parts meet", async () => {
+    const key = `long-text-${"q7".repeat(20)}`;
+    holdSecrets([key]);
+    const plain = "aB3d".repeat(500_000);
+    expect(await hasHeldSecretInLong(`${plain} ${everySecret}`)).toBe(false);
+    for (const before of [0, 1, 2]) {
+      const file = Buffer.from(`${"-".repeat(before)}${key} and more`).toString("base64");
+      for (const at of [0, 999_980, 2_000_000]) {
+        const text = plain.slice(0, at) + file + plain.slice(at);
+        expect([before, at, await hasHeldSecretInLong(text)]).toEqual([before, at, true]);
+      }
     }
   });
 
