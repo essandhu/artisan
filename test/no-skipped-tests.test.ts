@@ -50,11 +50,11 @@ it.each([
   expect(output).toContain("a.test.ts > later");
 });
 
-it("fails for a test that checks nothing", async () => {
+it("fails for a test that checks nothing, except in a browser", async () => {
   const { status, output } = await run('it("later", () => {});', "");
   expect(status).toBe(1);
-  const projects = config.test?.projects?.length;
-  expect(output).toMatch(new RegExp(`Tests +${String(projects)} failed`));
+  const projects = config.test?.projects?.length ?? 0;
+  expect(output).toMatch(new RegExp(`Tests +${String(projects - 1)} failed`));
 });
 
 it("passes in CI when every test ran, and elsewhere also when one was skipped", async () => {

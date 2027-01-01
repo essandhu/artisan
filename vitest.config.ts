@@ -24,7 +24,7 @@ const browserTests = ["apps/web/test/live-run.test.ts", "apps/web/test/start-run
 export default defineConfig({
   test: {
     reporters: [...configDefaults.reporters, noSkippedTests],
-    // A test that checks nothing fails. Each project below takes this over through `extends`.
+    // A test that checks nothing fails. The projects take this over through `extends`.
     expect: { requireAssertions: true },
     projects: [
       {
@@ -43,6 +43,8 @@ export default defineConfig({
           name: "browser",
           include: browserTests,
           globalSetup: "apps/web/test/build-app.ts",
+          // Here, waiting for something to show is the check, and Vitest does not count it.
+          expect: { requireAssertions: false },
           sequence: { groupOrder: 0 },
         },
       },

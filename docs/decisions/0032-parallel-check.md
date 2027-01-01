@@ -5,7 +5,7 @@
 - One last job, `check`, gives the result, and is the one to require before a merge. It always runs, and passes only if every other job passed. GitHub counts a skipped job as passed, so no other job should be required in its place.
 - Tests are left out only for a pull request into main that changes nothing but `README.md`, `CLAUDE.md` and Markdown in `docs/`. No test reads those. Formatting, lint and types still run. Every push to main runs everything.
 - A test that was skipped fails the run in CI, however it was skipped. Elsewhere it does not, because a few tests need what not every computer has.
-- A test that checks nothing fails everywhere, through Vitest's `requireAssertions`.
+- A test that checks nothing fails everywhere, through Vitest's `requireAssertions`. The browser tests are left out of this rule, because they check by waiting for something to show, which Vitest does not count.
 - `test/check-workflow.test.ts` fails if a Vitest project or a job is left out of the check, and tries the two scripts that decide what may be left out.
 
 **Why:** The check took 7 to 9 minutes, nearly all of it tests that waited for other tests. The repo is public, so more machines cost nothing.
