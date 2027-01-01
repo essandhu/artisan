@@ -188,6 +188,8 @@ export interface StartedAttempt {
   commit?: string;
   microUsd: number;
   minutes: number;
+  /** Before its sandbox was made, in milliseconds. */
+  startedAt: number;
   /** Messages that no agent has received. They go into this one's instructions. */
   messages: string[];
 }
@@ -256,6 +258,7 @@ export async function startBuild(
       ...(work.commit && { commit: work.commit.hash }),
       microUsd,
       minutes,
+      startedAt: Date.now(),
       messages: work.waitingMessages,
     },
   };

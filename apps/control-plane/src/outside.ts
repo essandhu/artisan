@@ -131,6 +131,14 @@ const LOG_MARGIN_BYTES = 32_000;
 const MAX_SHOWN_BYTES = 20_000;
 /** A sandbox outlives its work by this much, to load the code before it and save the work after it. */
 const SPARE_MINUTES = 30;
+/** How much of that is kept for stopping the agent and saving its work, with every retry. */
+const SAVE_MINUTES = 10;
+
+const sandboxMinutes = (minutes: number) => Math.ceil(minutes) + SPARE_MINUTES;
+
+/** When an agent has to stop so that its work can be saved before its sandbox ends. */
+export const mustStopAt = ({ startedAt, minutes }: StartedAttempt): number =>
+  startedAt + (sandboxMinutes(minutes) - SAVE_MINUTES) * 60_000;
 
 const agentKey = (runId: string, attemptId: string) => `${runId}/${attemptId}`;
 
@@ -180,7 +188,7 @@ export class Outside {
             }
           : { allowedHosts, injectedCredentials: [] },
       idempotencyKey: `${runId}/${workId}/sandbox`,
-      maxMinutes: Math.ceil(minutes) + SPARE_MINUTES,
+      maxMinutes: sandboxMinutes(minutes),
     });
   }
 

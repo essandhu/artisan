@@ -48,13 +48,14 @@ export function Preview(props: { preview: PreviewState | null; empty: string; is
 
 function App({ url, isPhone }: { url: string; isPhone: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const { loads, onPointerEnter } = useGuardedFrame(frame);
+  const { loads, onPointerEnter, onPointerLeave } = useGuardedFrame(frame);
   return (
     <div className={styles.stage}>
       <iframe
         key={loads}
         ref={frame}
         onPointerEnter={onPointerEnter}
+        onPointerLeave={onPointerLeave}
         title="App preview"
         src={url}
         className={styles.frame}

@@ -121,12 +121,12 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
   - Needs: 9b, 14
   - Done when: each problem below is fixed, with a test.
   - In the preview ([decision 18](../decisions/0018-app-preview.md)):
-    - A page could send data to any server with WebRTC, and small amounts with connection hints or name lookups. The gate now sends the header `Connection-Allowlist: (response-origin)`, and a browser without it shows a message in place of the preview.
+    - A page could send data to any server with WebRTC, and small amounts with connection hints or name lookups. The gate now sends the header `Connection-Allowlist`, and a browser without it shows a message in place of the preview.
     - The page could take the keyboard focus from the web app for a few seconds after a click in it. The web app now loads such a page again and takes the focus back. The user had agreed to hide the frame instead, but a hidden page still gets the keys.
   - In the control plane. The last review of task 5 found these:
     - An agent that was out of reach for about 30 seconds had its transcript lost, and was not told to stop. The control plane now looks for it until it is found or its sandbox is gone ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661454)).
     - An agent that finished while out of reach had its result or question ignored. Both now count ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670823)).
-    - Slow setup used up the agent's own time, so a run could keep pausing without getting anywhere. Now only the time in which the agent was followed counts ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670744)).
+    - Slow setup used up the agent's own time, so a run could keep pausing without getting anywhere. Now only the time in which the agent was followed counts. Its sandbox still ends at a fixed time, so the agent is stopped ten minutes before that, to save its work ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670744)).
     - Time when the server was down could count as work after a later deploy. The time followed so far is now saved ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661646)).
 
 - [ ] **11c. Claude agent.** Run the Claude Agent SDK inside the sandbox behind the runner interface, with steering, stopping and questions to the person. Before recording or resuming a transcript that a sandbox names, check that it belongs to that attempt, or store it from the control plane and assign its id there. Save real runs as recordings.

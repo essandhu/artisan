@@ -29,6 +29,8 @@ export function useGuardedFrame(frame: RefObject<HTMLIFrameElement | null>) {
       isInside = false;
       last = target;
       wasEntered.current = false;
+      // This is where that Tab went, so it does not explain the frame taking the focus next.
+      tabbedAt = -Infinity;
     };
     const pressKey = ({ key }: KeyboardEvent) => {
       if (key === "Tab") tabbedAt = performance.now();
@@ -63,6 +65,9 @@ export function useGuardedFrame(frame: RefObject<HTMLIFrameElement | null>) {
     loads,
     onPointerEnter: () => {
       wasEntered.current = true;
+    },
+    onPointerLeave: () => {
+      wasEntered.current = false;
     },
   };
 }

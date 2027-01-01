@@ -282,6 +282,29 @@ it("gives an agent all of its time, however long the setup took", async () => {
   expect(ended?.payload.workedMs).toBeLessThan(60_000);
 });
 
+it("saves an agent's work before its sandbox ends, also after a long outage", async () => {
+  let loads = 0;
+  world.script("late", {
+    attempts: [endless()],
+    speed: "normal",
+    whileLoading: () => {
+      // The sandbox lasts for 30 minutes more than the agent may work.
+      if (loads++ === 0) vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 30 * 60_000 });
+      return Promise.resolve();
+    },
+  });
+  try {
+    await runs.begin("late", { ...DEFAULT_LIMITS, minutes: 5 });
+    await runs.untilEvent("late", "attempt.finished");
+  } finally {
+    vi.useRealTimers();
+  }
+  const [ended] = await runs.find("late", "attempt.finished");
+  expect(ended?.payload).toMatchObject({
+    ...{ outcome: "limit_reached", commit: expect.any(String) as string },
+  });
+});
+
 it("stops an agent that spends too much while a message to it never arrives", async () => {
   world.script("hanging-steer", {
     attempts: [agent(usage(1000), [600, usage(70_000)], [3_600_000, finished()])],

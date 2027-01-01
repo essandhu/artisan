@@ -490,7 +490,7 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
   }) => {
     await page.goto(await offerRun(1));
     await button(page, "Approve and start").click();
-    const { frame, app } = await appIn(page);
+    const { frame } = await appIn(page);
     const heard: string[] = [];
     page.on("console", (said) => {
       if (said.text().startsWith("key ")) heard.push(said.text());
@@ -517,25 +517,61 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     // An app that leaves the focus alone goes on as it was.
     expect(await isFirst()).toBe(true);
 
-    await app.evaluate(() => {
-      const field = document.createElement("input");
-      document.body.append(field);
-      window.addEventListener("keydown", ({ key }) => {
-        console.log(`key ${key}`);
+    /** Makes the page take the focus, from a while after the next click in it. */
+    const grabAfter = async (ms: number) => {
+      const { app } = await appIn(page);
+      await app.evaluate((ms) => {
+        const field = document.createElement("input");
+        document.body.append(field);
+        window.addEventListener("keydown", ({ key }) => {
+          console.log(`key ${key}`);
+        });
+        window.addEventListener("click", () => {
+          setTimeout(
+            setInterval,
+            ms,
+            () => {
+              window.focus();
+              field.focus();
+            },
+            5,
+          );
+        });
+      }, ms);
+      await shown.evaluate((element) => {
+        element.setAttribute("data-first", "");
       });
-      setInterval(() => {
-        window.focus();
-        field.focus();
-      }, 5);
-    });
+    };
+    await grabAfter(0);
     const text = "and then the rest of it";
     await typeAfterClick(text);
     // A key that is pressed in the moment before the app is reset can be lost.
-    expect((await message.inputValue()).length).toBeGreaterThanOrEqual(
-      "first ".length + text.length - 2,
-    );
+    const typed = (await message.inputValue()).length;
+    expect(typed).toBeGreaterThanOrEqual("first ".length + text.length - 2);
     expect(heard.length).toBeLessThanOrEqual(2);
     expect(await isFirst()).toBe(false);
+
+    // A pointer that only passes over the app says nothing about where the person wants to be.
+    heard.length = 0;
+    await grabAfter(800);
+    await frame.getByRole("heading", { name: "Orders" }).click();
+    await message.click();
+    await shown.hover();
+    await message.hover();
+    await expect.poll(isFirst).toBe(false);
+    await page.keyboard.type("more");
+    expect(heard).toEqual([]);
+
+    // Nor does pressing Tab, once it has led to something here.
+    await grabAfter(800);
+    await frame.getByRole("heading", { name: "Orders" }).click();
+    await message.click();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await page.keyboard.press("Tab");
+    await expect.poll(isFirst).toBe(false);
+    expect(await focusedText(page)).toBe("Send");
+    await page.keyboard.type("more");
+    expect(heard).toEqual([]);
   });
 
   it("shows no app in a browser that cannot keep it in", async ({ page }) => {

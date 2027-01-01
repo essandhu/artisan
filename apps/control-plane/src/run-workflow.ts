@@ -1,7 +1,13 @@
 import type { AttemptFailure, ExecRef, SandboxRef, TranscriptRef } from "@artisan/core";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 
-import type { AgentBatch, AlreadyKnown, CheckProgress, Outside } from "./outside.ts";
+import {
+  mustStopAt,
+  type AgentBatch,
+  type AlreadyKnown,
+  type CheckProgress,
+  type Outside,
+} from "./outside.ts";
 import { plainText, toProblem, withLimit, type Problem, type Result } from "./problem.ts";
 import {
   closeUnfinishedWork,
@@ -301,13 +307,14 @@ export class RunWorkflow {
     for (;;) {
       // Only time in which the agent was followed counts, and not the setup before it.
       const leftMs = attempt.minutes * 60_000 - worked.ms;
+      // The sandbox's own time goes on regardless, also while the server is down.
       const deadline = stop?.deadline;
       const read = await this.#step(
         "read-agent",
         () =>
           this.#outside.readAgent(
             ...([runId, attempt.attemptId, agent, seq, known] as const),
-            deadline ?? Date.now() + leftMs,
+            deadline ?? Math.min(Date.now() + leftMs, mustStopAt(attempt)),
           ),
         Infinity,
       );
@@ -345,7 +352,8 @@ export class RunWorkflow {
         return { outcome: stop.reason === "limit_reached" ? "limit_reached" : "interrupted" };
       }
 
-      const isOver = progress.overBudget || worked.ms >= attempt.minutes * 60_000;
+      const isOutOfTime = worked.ms >= attempt.minutes * 60_000 || batch.now >= mustStopAt(attempt);
+      const isOver = progress.overBudget || isOutOfTime;
       const reason = progress.requested ?? (isOver ? "limit_reached" : undefined);
       known.requested = progress.requested;
       if (reason && !stop) {

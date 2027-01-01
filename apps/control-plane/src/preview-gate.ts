@@ -49,8 +49,9 @@ const NOT_PASSED_BACK = [
 /**
  * The policy has no rule for WebRTC, for connecting ahead of time or for looking up names. This has,
  * in Chromium since version 152, and also counts for the frames that a page makes.
+ * Without the last part it blocks every redirect, also one to the app itself.
  */
-const OWN_SERVER_ONLY = "(response-origin)";
+const OWN_SERVER_ONLY = "(response-origin); redirects=allow";
 /** They keep the app out of the frame or send reports too. */
 const DIRECTIVES_NOT_PASSED_BACK = ["frame-ancestors", "report-uri", "report-to"];
 
@@ -117,6 +118,11 @@ export function createPreviewGate(origins: string[]): PreviewGate {
     };
     onward.on("response", (answer) => {
       answer.on("error", () => res.destroy());
+      if (isElsewhere(answer, req)) {
+        refuse(res, 502, "The app redirects to another server, which a preview cannot open.");
+        onward.destroy();
+        return;
+      }
       const headers = without(answer.headers, [...HOP_BY_HOP, ...NOT_PASSED_BACK]);
       const own = policyOf(req.headers.host ?? "", origins);
       headers["connection-allowlist"] = OWN_SERVER_ONLY;
@@ -200,6 +206,17 @@ export function createPreviewGate(origins: string[]): PreviewGate {
 }
 
 const isOpen = ({ expiresAt, gone }: Door) => expiresAt > Date.now() && !gone.aborted;
+
+/** Whether an answer sends the browser on to anything but the app that it came from. */
+function isElsewhere({ statusCode = 0, headers }: IncomingMessage, req: IncomingMessage): boolean {
+  if (statusCode < 300 || statusCode > 399 || headers.location === undefined) return false;
+  const own = `http://${req.headers.host ?? ""}`;
+  try {
+    return new URL(headers.location, `${own}${req.url ?? ""}`).origin !== new URL(own).origin;
+  } catch {
+    return true;
+  }
+}
 
 /** What a page may do. It can run any code of its own, but reach only the app that it came from. */
 const policyOf = (host: string, origins: string[]): string =>
