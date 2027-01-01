@@ -18,7 +18,7 @@
 - `quoted` says that the words are there, and not that the item follows from them. An instruction hidden in a source, if the model obeys it, is marked as quoted from that source.
 - The brief cannot name the repo's files or how it does things, because its writer has not seen them. The agent finds those out.
 - Without streaming, an answer that is cut off brings nothing, and its highest cost counts.
-- Outside the tests, only `pnpm try:brief` makes a `ClaudeBriefWriter`. The program that task 15 uses will too. No real model has drafted a brief with it yet.
+- Outside the tests, only `pnpm try:brief` makes a `ClaudeBriefWriter`. The program that task 15 uses will too.
 - The time that a draft takes does not count towards the run's minutes. Otherwise a run of one minute could never start an agent. Five tries can take longer than a minute, but each has a time limit of its own.
 
 **Rejected:**
