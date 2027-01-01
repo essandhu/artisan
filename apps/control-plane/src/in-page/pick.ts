@@ -1,0 +1,213 @@
+/**
+ * Runs in an app's page inside the preview, and tells the web app what is where, so that a person
+ * can comment on an element. The preview gate sends this file's text, so nothing may import it, and
+ * it may import only types.
+ *
+ * It shares the page with the app, which an agent wrote. So it must hold nothing that the page may
+ * not have, and the web app trusts none of its answers.
+ */
+import type { PickRequest, RawPickAnswer } from "@artisan/core";
+
+/** As much of what React keeps about an element in development as is used here. */
+interface Fiber {
+  _debugOwner?: Fiber | null;
+  /** Where the element was created. */
+  _debugStack?: { stack?: string } | null;
+  type?: unknown;
+  /** Only for a component that ran on a server. */
+  name?: string;
+}
+interface Place {
+  url: string;
+  line: number;
+  column: number;
+}
+
+/** How long to wait for the source of a file, before answering without it. */
+const SOURCE_MS = 2000;
+/** What a person may want to point at with the keyboard, apart from anything with text of its own. */
+const CHOICES = "a, button, input, select, textarea, img, svg, video, canvas, [role], [tabindex]";
+
+let current: Element | null = null;
+
+window.addEventListener("message", ({ data, source, origin }: MessageEvent<PickRequest>) => {
+  // The gate lets only the web app show this page in a frame, apart from the app itself.
+  if (source !== window.parent || window.parent === window) return;
+  if (data.type === "artisan-scroll") {
+    scrollerAt(data.x, data.y).scrollBy(data.byX, data.byY);
+    return;
+  }
+  // The `type` of anything that the app itself sends could be something else.
+  if ((data.type as string) !== "artisan-pick") return;
+  const { at, id, withFile } = data;
+  if (at !== "same") current = "step" in at ? step(at.step) : elementAt(at.x, at.y);
+  if (!current?.isConnected) return;
+  void answer(current, id, withFile).then((message) => {
+    window.parent.postMessage(message, origin);
+  });
+});
+
+async function answer(element: Element, id: string, withFile: boolean): Promise<RawPickAnswer> {
+  const { x, y, width, height } = element.getBoundingClientRect();
+  const { component, place } = originOf(element);
+  const file = withFile && place ? await fileOf(place).catch(() => ({})) : {};
+  const words = wordsOf(element);
+  return {
+    type: "artisan-picked",
+    id,
+    box: { x, y, width, height },
+    element: {
+      tag: element.localName.slice(0, 100),
+      page: short(location.pathname + location.search + location.hash, 1000),
+      ...(words && { text: words }),
+      ...(component && { component: short(component, 200) }),
+      ...file,
+    },
+  };
+}
+
+function elementAt(x: number, y: number): Element | null {
+  let found = document.elementFromPoint(x, y);
+  for (;;) {
+    const inside = found?.shadowRoot?.elementFromPoint(x, y);
+    if (!inside || inside === found) return found;
+    found = inside;
+  }
+}
+
+/** The next or the previous element, in the order of the page. */
+function step(by: 1 | -1): Element | null {
+  const all = [...document.body.querySelectorAll("*")].filter(
+    (element) =>
+      element === current ||
+      ((element.matches(CHOICES) || hasOwnText(element)) &&
+        // Its parts say nothing that the whole image does not.
+        !element.parentElement?.closest("svg") &&
+        element.checkVisibility({ visibilityProperty: true }) &&
+        element.getBoundingClientRect().width > 0),
+  );
+  const at = current ? all.indexOf(current) : -1;
+  const next = at < 0 ? all.at(by === 1 ? 0 : -1) : all[at + by];
+  next?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  return next ?? current;
+}
+
+const hasOwnText = (element: Element) =>
+  [...element.childNodes].some(
+    (node) => node.nodeType === Node.TEXT_NODE && node.nodeValue?.trim() !== "",
+  );
+
+function scrollerAt(x: number, y: number): Element {
+  for (let at = elementAt(x, y); at; at = at.parentElement) {
+    const { overflowX, overflowY } = getComputedStyle(at);
+    const canMove =
+      (at.scrollHeight > at.clientHeight && /auto|scroll/.test(overflowY)) ||
+      (at.scrollWidth > at.clientWidth && /auto|scroll/.test(overflowX));
+    if (canMove) return at;
+  }
+  return document.scrollingElement ?? document.documentElement;
+}
+
+/** What the element says to a person who looks at it. What they typed into it stays out. */
+function wordsOf(element: Element): string {
+  const label = ["aria-label", "alt", "placeholder", "title"]
+    .map((name) => element.getAttribute(name)?.trim())
+    .find(Boolean);
+  const isField = element.matches("input, textarea, select");
+  const shown = element instanceof HTMLElement && !isField ? element.innerText : "";
+  return short(shown.trim() || (label ?? ""), 200);
+}
+
+const short = (text: string, maxLength: number) =>
+  text.replaceAll("\0", "").replace(/\s+/g, " ").slice(0, maxLength).toWellFormed();
+
+/** The component that renders the element, and where it does so. */
+function originOf(element: Element): { component?: string; place?: Place } {
+  for (let at: Element | null = element; at; at = at.parentElement) {
+    const key = Object.keys(at).find((name) => name.startsWith("__reactFiber$"));
+    if (key === undefined) continue;
+    let fiber = (at as unknown as Record<string, Fiber | null | undefined>)[key];
+    // What a library renders leads back to the app's own component that uses it.
+    for (; fiber; fiber = fiber._debugOwner) {
+      const place = placeIn(fiber._debugStack?.stack);
+      if (!place) continue;
+      const component = nameOf(fiber._debugOwner);
+      return { place, ...(component !== undefined && { component }) };
+    }
+    return {};
+  }
+  return {};
+}
+
+function nameOf(owner: Fiber | null | undefined): string | undefined {
+  let type = owner?.type;
+  // `memo` and `forwardRef` each wrap the component.
+  while (typeof type === "object" && type !== null) {
+    const wrapper = type as { displayName?: string; type?: unknown; render?: unknown };
+    if (wrapper.displayName) return wrapper.displayName;
+    type = wrapper.type ?? wrapper.render;
+  }
+  if (typeof type !== "function") return owner?.name;
+  return (type as { displayName?: string }).displayName ?? (type.name || undefined);
+}
+
+/** The first line of a stack that is in a file of the app's own. */
+function placeIn(stack = ""): Place | undefined {
+  for (const entry of stack.split("\n")) {
+    const [, url = "", line, column] = /(https?:\/\/\S+?):(\d+):(\d+)\)?$/.exec(entry) ?? [];
+    if (!url.startsWith(`${location.origin}/`) || url.includes("/node_modules/")) continue;
+    return { url, line: Number(line), column: Number(column) };
+  }
+  return undefined;
+}
+
+/** Finds the file and line that a place in the compiled code came from. */
+async function fileOf(place: Place): Promise<{ path?: string; line?: number }> {
+  const response = await fetch(place.url, { signal: AbortSignal.timeout(SOURCE_MS) });
+  const code = await response.text();
+  // React's compilers put the path in each file, for a use that React 19 no longer has for it.
+  const name = /\b_jsxFileName = ("(?:[^"\\\n]|\\.)*")/.exec(code)?.[1];
+  if (name === undefined) return {};
+  const path = JSON.parse(name) as string;
+  const map = /\/\/# sourceMappingURL=data:application\/json;[^,\n]*base64,(\S+)\s*$/.exec(code);
+  const line = map?.[1] === undefined ? undefined : lineIn(map[1], place);
+  return { path, ...(line !== undefined && { line }) };
+}
+
+const DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/** Looks a place up in a source map, where each number counts on from the one before it. */
+function lineIn(map: string, place: Place): number | undefined {
+  const { mappings } = JSON.parse(atob(map)) as { mappings: string };
+  let sourceLine = 0;
+  let found: number | undefined;
+  for (const [index, row] of mappings.split(";").slice(0, place.line).entries()) {
+    let column = 0;
+    for (const segment of row.split(",")) {
+      const [byColumn = 0, , byLine] = numbersIn(segment);
+      column += byColumn;
+      if (byLine === undefined) continue;
+      sourceLine += byLine;
+      if (index === place.line - 1 && column < place.column) found = sourceLine + 1;
+    }
+  }
+  return found;
+}
+
+/** Each digit holds five bits, lowest first, and a sixth that says whether more follow. */
+function numbersIn(segment: string): number[] {
+  const numbers: number[] = [];
+  let value = 0;
+  let shift = 0;
+  for (const digit of segment) {
+    const bits = DIGITS.indexOf(digit);
+    value += (bits & 31) << shift;
+    shift += 5;
+    if (bits & 32) continue;
+    // The lowest bit is the sign.
+    numbers.push(value & 1 ? -(value >> 1) : value >> 1);
+    value = 0;
+    shift = 0;
+  }
+  return numbers;
+}

@@ -172,10 +172,11 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
   - Once there is a preview, runs show that tab instead of Changes, and on a phone it is above the activity. It has the buttons for phone width and full size from the approved mockup.
   - A repo's settings hold the command that starts its app, and its port ([decision 18](../decisions/0018-app-preview.md)). Nothing writes those settings yet, which is part of task 12.
 
-- [ ] **14b. Comment on the preview. Plan first.** Let a person click an element in the preview and write what should change. Send it to the agent as a message that names the element, its file and its component.
+- [x] **14b. Comment on the preview. Plan first.** Let a person click an element in the preview and write what should change. Send it to the agent as a message that names the element, its file and its component.
   - Needs: 11c, 14
   - The element's details come from a page that an agent wrote, so they are untrusted data. Only the person's own words are an instruction.
   - Done when: a comment on a button reaches the agent with the right file, and text hidden in the page is passed on as quoted data.
+  - Built, and tested with a real React app and a fake agent ([decision 26](../decisions/0026-preview-comments.md)). The file is known only for React apps in development mode. Comments have no screenshot yet.
 
 ### Finish
 

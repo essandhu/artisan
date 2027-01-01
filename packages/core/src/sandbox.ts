@@ -1,5 +1,8 @@
 import type { ChargedTo } from "./model-use.ts";
 
+/** Where commands start by default, in every provider. The repo's files go there. */
+export const SANDBOX_HOME = "/workspace";
+
 /**
  * Where code runs. Everything that comes back from a sandbox is untrusted.
  *

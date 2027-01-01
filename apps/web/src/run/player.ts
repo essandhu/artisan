@@ -164,6 +164,7 @@ export class RecordingPlayer implements RunSource {
         if (!this.#attempt && !this.#cutOff?.attempt && !this.#hasAgentAhead) {
           throw new CommandRefusedError("No agent works after this point in the recording.");
         }
+        // Without an element, because a recording has no preview to write on.
         this.#record({
           ...this.#inAttempt(),
           type: "steer.sent",

@@ -39,6 +39,7 @@ import {
   type Queryable,
 } from "@artisan/db";
 
+import { toAgent } from "./agent-message.ts";
 import { AgentWords, type WordChunk } from "./agent-words.ts";
 import { withLimit } from "./problem.ts";
 import { Reader } from "./reader.ts";
@@ -273,7 +274,7 @@ export class Outside {
         ...messages
           // One sent since the attempt was recorded is steered to the agent instead.
           .filter(({ id, isDelivered }) => isDelivered || attempt.messages.includes(id))
-          .map(({ text }) => `Message from a person: ${text}`),
+          .map((message) => `Message from a person: ${toAgent(message)}`),
       ].join("\n\n"),
       // Task 12 gives briefs a fixed shape. Until then the whole brief is in the instructions.
       acceptanceCriteria: [],
@@ -411,8 +412,9 @@ export class Outside {
   }
 
   async steerAgent(runId: string, agent: AgentRef, messageId: string): Promise<void> {
-    const text = await readMessage(this.#database, runId, messageId);
-    if (text === undefined) return;
+    const message = await readMessage(this.#database, runId, messageId);
+    if (!message) return;
+    const text = toAgent(message);
     await this.#insist(() => this.#options.runner.steer(agent, { id: messageId, text }));
   }
 

@@ -7,6 +7,7 @@ import {
   type AttemptOutcome,
   type Limits,
   type PauseReason,
+  type PreviewElement,
   type RunEvent,
   type RunInput,
   type RunState,
@@ -30,6 +31,8 @@ export interface Message {
   id: string;
   at: number;
   text: string;
+  /** What it is about, when it was written on the preview. */
+  element: PreviewElement | null;
   isDelivered: boolean;
 }
 
@@ -343,7 +346,11 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
 
       case "steer.sent": {
         const { messageId, text } = event.payload;
-        const message: Message = { kind: "message", id: messageId, at, text, isDelivered: false };
+        const element = event.version === 2 ? event.payload.element : null;
+        const message: Message = {
+          ...{ kind: "message", id: messageId, at, text, element },
+          isDelivered: false,
+        };
         messages.set(messageId, message);
         places.set(message, [event.seq, 0]);
         const last = segments.at(-1);
@@ -428,6 +435,16 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
 /** A run that can still be paused, stopped or steered into doing something else. */
 export const isActive = (status: RunStatus): status is ActiveStatus =>
   status === "drafting" || status === "running" || status === "checking";
+
+/**
+ * Whether a person can send the agent a message: now, maybe later, or not any more. It can be later
+ * during the checks, because the work may be sent back to the agent.
+ */
+export function messagingOf({ status, requested }: RunView): "open" | "later" | "over" {
+  if (requested === "stop") return "over";
+  if (status === "running" || status === "paused") return "open";
+  return status === "checking" ? "later" : "over";
+}
 
 /** The agent that is changing the app right now. */
 export function workingAgent(view: RunView): string | null {

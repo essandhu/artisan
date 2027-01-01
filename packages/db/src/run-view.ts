@@ -2,6 +2,7 @@ import {
   removeSecrets,
   type ActiveStatus,
   type AttemptOutcome,
+  type PreviewElement,
   type RunStatus,
   type SandboxRef,
   type TranscriptRef,
@@ -249,18 +250,24 @@ export async function readMessagesBefore(
   return rows.map((row) => row.id);
 }
 
+export interface SentMessage {
+  text: string;
+  /** What it is about, if the person wrote it on the preview. Its details are untrusted. */
+  element: PreviewElement | null;
+}
+
 /** Returns nothing when the run never had this message. */
 export async function readMessage(
   database: Queryable,
   runId: string,
   messageId: string,
-): Promise<string | undefined> {
-  const { rows } = await database.query<{ text: string }>(
-    `select payload->>'text' as text from event
+): Promise<SentMessage | undefined> {
+  const { rows } = await database.query<SentMessage>(
+    `select payload->>'text' as text, payload->'element' as element from event
      where run_id = $1 and type = 'steer.sent' and payload->>'messageId' = $2`,
     [runId, messageId],
   );
-  return rows[0]?.text;
+  return rows[0];
 }
 
 /** What the next agent has to go on. */
@@ -271,7 +278,7 @@ export interface Handoff {
    */
   transcript: TranscriptRef | null;
   /** What people wrote that is not in that transcript, oldest first. */
-  messages: { id: string; text: string; isDelivered: boolean }[];
+  messages: (SentMessage & { id: string; isDelivered: boolean })[];
 }
 
 export async function readHandoff(database: Queryable, runId: string): Promise<Handoff> {
@@ -288,7 +295,8 @@ export async function readHandoff(database: Queryable, runId: string): Promise<H
   const transcript = newest.rows[0]?.transcript ?? null;
   // An agent that crashed may have had a message and left no trace of it.
   const messages = await database.query<Handoff["messages"][number]>(
-    `select sent.payload->>'messageId' as id, sent.payload->>'text' as text, exists (
+    `select sent.payload->>'messageId' as id, sent.payload->>'text' as text,
+       sent.payload->'element' as element, exists (
        select 1 from event got where got.run_id = $1 and got.type = 'steer.delivered'
          and got.payload->>'messageId' = sent.payload->>'messageId') as "isDelivered"
      from event sent

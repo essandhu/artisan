@@ -1,0 +1,7 @@
+{
+  "extends": "../../../../tsconfig.json",
+  // This code runs in a browser.
+  "compilerOptions": { "lib": ["es2024", "dom", "dom.iterable"], "types": [] },
+  "include": ["."],
+  "exclude": []
+}

@@ -1,0 +1,83 @@
+"use client";
+
+import type { PreviewElement } from "@artisan/core";
+import { useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+
+import { buttonClass } from "../ui/button.ts";
+import styles from "./message-form.module.css";
+import { newKey } from "./new-key.ts";
+import type { Send } from "./run-screen.tsx";
+
+export function MessageForm(props: {
+  label: string;
+  placeholder: string;
+  canSend: boolean;
+  text: string;
+  setText: Dispatch<SetStateAction<string>>;
+  send: Send;
+  /** What the message is about. */
+  element?: PreviewElement;
+  onSent?: () => void;
+  /** More buttons, after the one that sends. */
+  children?: ReactNode;
+}) {
+  const { canSend, text, setText, send, element, onSent } = props;
+  const id = useId();
+  const [isSending, setIsSending] = useState(false);
+  /** Kept until the message is accepted, so that trying again cannot send it twice. */
+  const messageId = useRef<string | null>(null);
+
+  const submit = async () => {
+    const message = text.trim();
+    if (message === "" || isSending || !canSend) return;
+    setIsSending(true);
+    messageId.current ??= newKey();
+    const isSent = await send({
+      ...{ type: "steer", messageId: messageId.current, text: message },
+      ...(element && { element }),
+    });
+    setIsSending(false);
+    if (!isSent) return;
+    messageId.current = null;
+    // More may have been typed since, and only what was sent may go.
+    setText((now) => (now.startsWith(text) ? now.slice(text.length).trimStart() : now));
+    onSent?.();
+  };
+
+  return (
+    <form
+      className={styles.form}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      <label htmlFor={`${id}-text`}>{props.label}</label>
+      {!canSend && <p id={`${id}-note`}>You can send this if the work goes back to the agent.</p>}
+      <div className={styles.row}>
+        <textarea
+          id={`${id}-text`}
+          rows={1}
+          maxLength={20_000}
+          placeholder={props.placeholder}
+          value={text}
+          aria-describedby={canSend ? undefined : `${id}-note`}
+          onChange={(event) => {
+            setText(event.target.value);
+            // Different words are a different message.
+            messageId.current = null;
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            void submit();
+          }}
+        />
+        <button type="submit" className={buttonClass("accent")} disabled={!canSend}>
+          Send
+        </button>
+        {props.children}
+      </div>
+    </form>
+  );
+}

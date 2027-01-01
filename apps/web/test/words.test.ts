@@ -144,7 +144,14 @@ describe("a paused run", () => {
     const paused = (time: string, resumeTo: "running" | "checking", isMessageWaiting = false) => {
       const view = at(succeeds, time);
       const limits = { ...view.usage.limits, microUsd: 160_000 };
-      const message: Message = { kind: "message", id: "m", at: 0, text: "Hi", isDelivered: false };
+      const message: Message = {
+        kind: "message",
+        id: "m",
+        at: 0,
+        text: "Hi",
+        element: null,
+        isDelivered: false,
+      };
       const wait: Wait = {
         ...{ kind: "wait", for: "pause", id: "wait", from: 0, to: 0, isOpen: true, endedBy: null },
         messages: isMessageWaiting ? [message] : [],

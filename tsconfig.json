@@ -31,6 +31,6 @@
     "packages/*/dev",
     "packages/*/test"
   ],
-  // It has React and the browser's types, so it has its own settings.
-  "exclude": ["apps/web"]
+  // These have the browser's types, so they have their own settings.
+  "exclude": ["apps/web", "apps/control-plane/src/in-page"]
 }
