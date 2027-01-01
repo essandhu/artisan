@@ -138,6 +138,7 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
   - Give the control plane an `EgressProxy` with the real credential and `modelLedger`. Nothing outside the tests makes one yet.
   - Keep web search and web fetch off, and helper agents too. Let each repo's settings list its own documentation and package sites, which the agent's sandbox can then reach as allowed hosts ([decision 21](../decisions/0021-web-lookup.md)).
   - End each of the agent's messages with a new line, and report an action only after all of the text before it ([decision 15](../decisions/0015-agent-text.md)).
+  - Built, and tested with the real SDK in Docker and a pretend model ([decision 25](../decisions/0025-claude-agent.md)). The real runs with `pnpm try:agent` are still to come. They fix the planted bug, run into a limit on purpose, and give the recordings.
   - Spends tokens: up to $1 in all on Claude Haiku 5.5, agreed. The user runs it on their own computer, in a Claude workspace of its own with a spending limit. Say so before each run.
 
 - [ ] **11d. Controlled web lookup. Plan first.** Let the agent ask a question about something outside the repo, such as how a library works. A separate reader, which cannot see the repo, looks it up and returns a short answer with its sources ([decision 21](../decisions/0021-web-lookup.md)).
@@ -158,13 +159,12 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
 - [x] **13a. Move code in and out of sandboxes. Plan first.** Implement `CodeTransfer` from `packages/core` with git: download a repo into a copy that the harness keeps, load a commit from it into a sandbox, and save an agent's files as a commit of the harness's own ([decision 23](../decisions/0023-code-transfer.md)).
   - Needs: 9a, 10
   - Done when: work saved from one Docker sandbox loads unchanged into another, a retry gives the same commit, and a test for each safeguard in the decision passes.
-  - Nothing outside the tests makes a `GitCode` yet. The program that task 11c adds for real runs is the first to need one.
 
 - [x] **13b. Open pull requests.** Once the checks have passed, push a branch and open a pull request, ready for review, through a GitHub App ([decision 24](../decisions/0024-integrator.md)). The approach was agreed with 13a. The run workflow now goes on to the end.
   - Needs: 13a
   - Done when: failing checks block the pull request, a retry finds the existing one instead of opening another, and a push to main is refused.
   - At the end, the user creates the app, adds a rule on the sample app's `main`, and runs `pnpm try:github`, which opens a small real pull request, tries again, and confirms the rule. It uses no model. Tried on January 1, 2027 (UTC), on Windows: it opened one pull request, found the same one again, and found the rule on main.
-  - Nothing outside the tests and that command makes a `GitHubApp` or a `GitHubIntegrator` yet. The program that task 11c adds for real runs needs both.
+  - Nothing outside the tests and that command makes a `GitHubApp` or a `GitHubIntegrator` yet. The program that task 15 uses needs both. `pnpm try:agent` from task 11c opens no pull request.
 
 - [x] **14. App preview.** Show the sandbox's running app inside the live view, in a sandboxed frame on a separate origin.
   - Needs: 7a, 8

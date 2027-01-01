@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 
-import type { CodeTransfer, SandboxProvider, SandboxRef } from "@artisan/core";
+import type { CodeTransfer, SandboxProvider, SandboxRef, SavedCode } from "@artisan/core";
 import { hasUnfinishedRun, readRepo, type Queryable, type RepoView } from "@artisan/db";
 
 import { plainText } from "../problem.ts";
@@ -134,7 +134,7 @@ export class GitCode implements CodeTransfer {
   save(
     sandbox: SandboxRef,
     { idempotencyKey, repoId, branch }: { idempotencyKey: string; repoId: string; branch: string },
-  ): Promise<string | null> {
+  ): Promise<SavedCode | null> {
     return this.#once(idempotencyKey, () =>
       this.#copies.use(repoId, async (copy) => {
         const base = await copy.find(loadedInto(sandbox));
@@ -143,7 +143,8 @@ export class GitCode implements CodeTransfer {
         const saved =
           (await copy.find(name)) ??
           (await copy.nameOnce(name, await this.#takeOut(copy, base, sandbox, branch)));
-        return saved === base ? null : saved;
+        if (saved === base) return null;
+        return { commit: saved, files: await copy.changedFiles(base, saved) };
       }),
     );
   }

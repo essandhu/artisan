@@ -71,8 +71,10 @@ async function open(commit?: string): Promise<SandboxRef> {
   await Promise.all([1, 2].map(() => code.load(ref, { ...key, ...(commit && { commit }) })));
   return ref;
 }
-const save = (ref: SandboxRef) =>
-  code.save(ref, { idempotencyKey: `${ref.id}/save`, repoId: "repo-1", branch: "artisan/run-1" });
+const save = async (ref: SandboxRef) => {
+  const about = { repoId: "repo-1", branch: "artisan/run-1" };
+  return (await code.save(ref, { ...about, idempotencyKey: `${ref.id}/save` }))?.commit ?? null;
+};
 
 /** Acts as the agent. */
 async function run(ref: SandboxRef, script: string): Promise<string> {

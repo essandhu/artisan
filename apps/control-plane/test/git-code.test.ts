@@ -68,12 +68,32 @@ function start(node: FakeProgram = saying([]), options: Partial<GitCodeOptions> 
     });
   const load = (ref: SandboxRef, commit?: string, repoId = "repo-1") =>
     code.load(ref, { idempotencyKey: `${ref.id}/load`, repoId, ...(commit && { commit }) });
-  const save = (ref: SandboxRef, repoId = "repo-1") =>
+  const saveAll = (ref: SandboxRef, repoId = "repo-1") =>
     code.save(ref, { idempotencyKey: `${ref.id}/save`, repoId, branch: "artisan/run-1" });
-  return { sandboxes, code, sandbox, load, save };
+  const save = async (ref: SandboxRef, repoId?: string) =>
+    (await saveAll(ref, repoId))?.commit ?? null;
+  return { sandboxes, code, sandbox, load, save, saveAll };
 }
 const copyOf = (repoId = "repo-1") => join(folder, hash(repoId), "repo.git");
 const show = async (...args: string[]) => (await git(copyOf(), args)).toString();
+
+it("lists the files that differ from what was loaded, also after a restart", async () => {
+  const files = [
+    { path: "README.md", content: "changed\n" },
+    // One character for each byte, as the script in the sandbox prints names.
+    { path: Buffer.from("new/é.txt").toString("latin1"), content: "1\n" },
+  ];
+  const { sandbox, load, saveAll } = start((process) => saying(files, ["src/app.ts"])(process));
+  const ref = await sandbox();
+  await load(ref);
+  const saved = await saveAll(ref);
+  expect(saved?.files).toEqual([
+    { path: "README.md", change: "modified" },
+    { path: "new/é.txt", change: "added" },
+    { path: "src/app.ts", change: "deleted" },
+  ]);
+  expect(await start().saveAll(ref)).toEqual(saved);
+});
 
 it("leaves an undone change to a GitHub Actions file out of the history", async () => {
   const path = ".github/workflows/ci.yml";

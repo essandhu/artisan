@@ -63,6 +63,7 @@ describe("a run", () => {
         "task.created",
         "attempt.started",
         "sandbox.created",
+        "file.changed",
         "attempt.finished",
         "sandbox.ended",
         "run.checks_started",
@@ -145,10 +146,13 @@ describe("a run", () => {
     ]);
   });
 
-  it("gives credentials to the sandboxes of agents, and never to those of checks", async () => {
+  it("gives credentials and the repo's hosts to the sandboxes of agents, and not to those of checks", async () => {
     const create = vi.spyOn(world.sandboxes, "create");
     world.script("networks", { attempts: [works()] });
-    await runs.begin("networks");
+    await runs.draft("networks");
+    const hosts = ["docs.example.com", "agents.example.com"];
+    await database.pool.query("update repo set allowed_hosts = $1 where id = 'networks'", [hosts]);
+    await runs.approve("networks");
     await runs.untilOpen("networks");
     const specs = create.mock.calls.map(([spec]) => spec);
     create.mockRestore();
@@ -156,7 +160,10 @@ describe("a run", () => {
       .filter(({ idempotencyKey }) => idempotencyKey.startsWith("networks/"))
       .map(({ network }) => network);
     expect(networks).toEqual([
-      paidBy("networks", "attempt-1"),
+      {
+        ...paidBy("networks", "attempt-1"),
+        allowedHosts: ["agents.example.com", "docs.example.com"],
+      },
       { ...SETUP.checkNetwork, injectedCredentials: [] },
     ]);
   });
@@ -420,8 +427,9 @@ describe("a pause", () => {
       reason: "requested",
       resumeTo: "running",
     });
-    expect((await runs.types("pauses")).slice(-4)).toEqual([
+    expect((await runs.types("pauses")).slice(-5)).toEqual([
       "run.pause_requested",
+      "file.changed",
       "attempt.finished",
       "sandbox.ended",
       "run.paused",

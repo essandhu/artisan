@@ -22,7 +22,13 @@ import { join } from "node:path";
 import { duplexPair, pipeline, type Duplex } from "node:stream";
 import { text } from "node:stream/consumers";
 
-import { holdSecrets, type ChargedTo, type ModelLedger, type SandboxSpec } from "@artisan/core";
+import {
+  holdSecrets,
+  limitRefusal,
+  type ChargedTo,
+  type ModelLedger,
+  type SandboxSpec,
+} from "@artisan/core";
 
 import type { Credential } from "./credentials.ts";
 import {
@@ -486,9 +492,7 @@ export class EgressProxy {
         );
       case "over_limit":
         await ledger.refuse({ chargedTo, maxMicroUsd });
-        throw new RefusedRequest(
-          `This request could cost up to ${dollars(maxMicroUsd)}, and the attempt has ${dollars(admission.leftMicroUsd)} left`,
-        );
+        throw new RefusedRequest(limitRefusal(maxMicroUsd, admission.leftMicroUsd));
     }
   }
 
@@ -603,8 +607,6 @@ function readMessage(content: string): string {
   }
   return "The API could not count the tokens of this request";
 }
-
-const dollars = (microUsd: number) => `$${(microUsd / 1_000_000).toFixed(4)}`;
 
 /** How much of requests to the model is in memory, because it was not sent on yet. */
 interface Waiting {

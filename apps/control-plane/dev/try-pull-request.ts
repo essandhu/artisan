@@ -82,8 +82,9 @@ export async function tryPullRequest(
     const branch = `artisan/trial-${id}`;
     const about = { repoId: repo.id, branch };
     await code.load(sandbox, { ...about, idempotencyKey: `${id}/load` });
-    const commit = await code.save(sandbox, { ...about, idempotencyKey: `${id}/save` });
-    if (commit === null) throw new Error(`The repo already has this ${FILE}`);
+    const saved = await code.save(sandbox, { ...about, idempotencyKey: `${id}/save` });
+    if (!saved) throw new Error(`The repo already has this ${FILE}`);
+    const { commit } = saved;
     say(`OK     Downloaded ${owner}/${name} and made a commit`);
 
     const work = { ...about, idempotencyKey: id, commit, firstCommit: commit };

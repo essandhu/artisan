@@ -4,6 +4,8 @@ import { configDefaults, defineConfig } from "vitest/config";
 const dockerTests = [
   "apps/control-plane/test/docker-git-code.test.ts",
   "apps/control-plane/test/docker-preview.test.ts",
+  "apps/control-plane/test/docker-try-agent.test.ts",
+  "packages/runner/test/docker-claude-runner.test.ts",
   "packages/sandbox/test/docker-egress.test.ts",
   "packages/sandbox/test/docker-provider.test.ts",
   "packages/sandbox/test/provider.test.ts",

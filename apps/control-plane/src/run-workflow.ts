@@ -134,7 +134,7 @@ export class RunWorkflow {
       // A transcript whose edits were lost would tell the next agent that they are done.
       if (!saved.ok) continue;
       if (ended.transcript) keep.transcript = ended.transcript;
-      if (saved.value !== null) keep.commit = saved.value;
+      if (saved.value !== null) Object.assign(keep, saved.value);
       if (ended.end) keep.end = ended.end;
     }
     for (const sandbox of work.sandboxes) await this.#destroy(sandbox);
@@ -281,7 +281,7 @@ export class RunWorkflow {
     const saved = await this.#retry("save-code", () =>
       this.#outside.saveCode(runId, attempt, sandbox),
     );
-    if (saved.ok) return { ...end, ...(saved.value !== null && { commit: saved.value }) };
+    if (saved.ok) return { ...end, ...saved.value };
     // Why the agent failed says more than what followed from it. Its transcript is dropped, because
     // it would tell the next agent that the lost edits are done.
     if (end.outcome === "failed") {

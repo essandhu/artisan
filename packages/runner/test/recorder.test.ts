@@ -1,0 +1,76 @@
+import type { AgentEvent, AgentWork } from "@artisan/core";
+import { FakeAgentRunner, findPrivate, RecordingRunner, recordings } from "@artisan/runner";
+import { expect, it } from "vitest";
+
+import { everySecret } from "../../core/test/secrets.ts";
+
+const { run, attempts } = recordings.fails;
+const sandbox = { provider: "fake", id: "s" };
+const workOf = (key: string): AgentWork => ({
+  ...{ idempotencyKey: key, role: "implementer", model: "fake", instructions: "" },
+  ...{ acceptanceCriteria: [], references: [], editablePaths: [] },
+  limits: { microUsd: 1_000_000_000, minutes: 1000 },
+});
+
+it("records each agent once, with the spending that the harness measured", async () => {
+  const runner = new RecordingRunner(new FakeAgentRunner(attempts, { speed: "full" }));
+  const heard = new Map<string, AgentEvent[]>();
+  for (const { attemptId, role } of attempts) {
+    const ref = await runner.start({ ...workOf(`run/${attemptId}`), role }, sandbox);
+    const events: AgentEvent[] = [];
+    for await (const event of runner.events(ref, 0)) events.push(event);
+    // Read again after a lost connection.
+    const again: AgentEvent[] = [];
+    for await (const event of runner.events(ref, 1)) again.push(event);
+    expect(again).toEqual(events.slice(1));
+    heard.set(attemptId, events);
+  }
+  const started = Date.now() - 1000;
+  const measured = run.map((event) => ({
+    ...event,
+    at: new Date(started).toISOString(),
+    ...(event.type === "spend.recorded" && { payload: { ...event.payload, totalMicroUsd: 7 } }),
+  })) as typeof run;
+  const made = runner.recordingOf("Trial", measured);
+
+  if (!made) throw new Error("There is no recording");
+  expect(made.attempts.map(({ attemptId }) => attemptId)).toEqual([...heard.keys()]);
+  for (const { attemptId, timeline } of made.attempts) {
+    const own = heard.get(attemptId) ?? [];
+    const text = (events: AgentEvent[]) =>
+      events.map((event) => (event.type === "text" ? event.text : "")).join("");
+    const events = timeline.map(({ event }) => event);
+    expect(text(events)).toBe(text(own));
+    const others = (from: AgentEvent[]) =>
+      from.flatMap((event) => (/text|usage/.test(event.type) ? [] : [{ ...event, seq: 0 }]));
+    expect(others(events)).toEqual(others(own));
+    for (const event of events) if (event.type === "usage") expect(event.totalMicroUsd).toBe(7);
+    expect(timeline.every(({ atMs }) => atMs < 30_000)).toBe(true);
+  }
+});
+
+it("finds private content, also where the pieces of a text meet", () => {
+  expect(findPrivate(recordings.fails, ["nobody"])).toEqual([]);
+  const [first] = attempts;
+  if (!first) throw new Error("There is no attempt");
+  const pieces = (...texts: string[]) => ({
+    ...recordings.fails,
+    attempts: [
+      {
+        ...first,
+        timeline: texts.map((text, i) => ({
+          atMs: i,
+          event: { type: "text" as const, seq: i + 1, text },
+        })),
+      },
+    ],
+  });
+  expect(findPrivate(pieces("in /home/da", "na/x, by da", "na@corp.io"), ["Dana"])).toEqual([
+    "the address dana@corp.io",
+    "Dana",
+  ]);
+  const [secret] = everySecret.split("\n");
+  const cut = pieces((secret ?? "").slice(0, 20), (secret ?? "").slice(20));
+  expect(findPrivate(cut, [])).toEqual(["a secret, which is not shown here"]);
+  expect(findPrivate(pieces("noreply@anthropic.com, a@example.com"), [])).toEqual([]);
+});

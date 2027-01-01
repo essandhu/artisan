@@ -16,11 +16,11 @@ import {
   artifactRefSchema,
   commitSchema,
   count,
+  fileChangeSchema,
   id,
   limitsSchema,
   microUsd,
   positive,
-  repoPathSchema,
   text,
   tokenCountsSchema,
 } from "./values.ts";
@@ -192,11 +192,7 @@ export const newRunEventSchema = z.discriminatedUnion("type", [
     ["agent"],
     z.strictObject({ actionId: id, outcome: actionOutcomeSchema, durationMs }),
   ).extend(inAttempt),
-  event(
-    "file.changed",
-    ["system"],
-    z.strictObject({ path: repoPathSchema, change: z.enum(["added", "modified", "deleted"]) }),
-  ).extend(inAttempt),
+  event("file.changed", ["system"], fileChangeSchema).extend(inAttempt),
   event(
     "check.started",
     ["system"],

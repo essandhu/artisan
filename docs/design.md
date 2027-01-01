@@ -154,7 +154,7 @@ interface AgentWork {
 
 The agent's own events come from inside the sandbox, so the control plane checks each one and then writes the matching run event itself. Each steering message has an id, so a retry cannot deliver it twice. Its text comes in pieces that may split a word, and only an action or its end ends a text. An agent that fails says why, with a code that [recovery](#recovery) depends on and a message for people.
 
-The Claude Agent SDK is the first real runner. A fake runner replays recorded runs at normal or full speed, so tests use no tokens. A recording holds the run's event log and each agent's own events. A custom agent loop could later sit behind the same interface and be compared with it.
+The Claude Agent SDK is the first real runner. It runs inside the sandbox as one command, whose output the harness turns into events. Its transcript is kept with the run, and only a later agent of the same run can go on from it ([decision 25](decisions/0025-claude-agent.md)). A fake runner replays recorded runs at normal or full speed, so tests use no tokens. A recording holds the run's event log and each agent's own events. A custom agent loop could later sit behind the same interface and be compared with it.
 
 ### Input source
 
@@ -174,7 +174,7 @@ Every source produces the same brief material, marked with where it came from. O
 
 ### Code transfer
 
-`CodeTransfer` puts a repo into a sandbox at a given commit, and saves an agent's work outside the sandbox as a new one. The real version is `GitCode` in the control plane, and most tests use a fake ([decision 23](decisions/0023-code-transfer.md)).
+`CodeTransfer` puts a repo into a sandbox at a given commit, and saves an agent's work outside the sandbox as a new one. It also lists the files that changed, and the harness records each as an event. The real version is `GitCode` in the control plane, and most tests use a fake ([decision 23](decisions/0023-code-transfer.md)).
 
 `Integrator` pushes work that passed its check to the run's own branch, and opens the pull request. Both look for the result of an earlier try first. The real version is `GitHubIntegrator` in the control plane ([decision 24](decisions/0024-integrator.md)).
 
@@ -489,7 +489,7 @@ The harness treats everything inside a sandbox as untrusted, including the repo'
 | --- | --- | --- |
 | Code in the sandbox steals a key | Real keys stay in the harness; the egress proxy adds them to matching requests. Sandboxes for checks get none | Code can still spend through the proxy, up to the attempt's limit |
 | Instructions hidden in an issue or file mislead the agent | Outside content is marked as data, people approve the brief, and the agent has little authority | An agent can still be misled into writing bad code, so review matters |
-| Repo content is sent elsewhere | Only listed hosts are reachable, by name and never by IP range. The agent has no web search, and a separate reader that cannot see the repo will look things up ([decision 21](decisions/0021-web-lookup.md)) | An allowed host, such as a package registry, could still receive data |
+| Repo content is sent elsewhere | Only listed hosts are reachable, by name and never by IP range. Each repo lists its own for its agents, and its checks do not get them. The agent has no web search, and a separate reader that cannot see the repo will look things up ([decision 21](decisions/0021-web-lookup.md)) | An allowed host, such as a package registry, could still receive data |
 | The agent weakens its own checks | Workflow comes from main; checks run in a clean sandbox against locked tests | Weak tests still pass weak code |
 | Bad code reaches main | Only the integrator can push, and only to its own branches; main is protected on GitHub | A person can approve a bad change |
 | Files from a sandbox attack the harness | They are only read as data and put in a commit, never written out as files or run. Paths and links that leave the repo, and too much at once, are refused ([decision 23](decisions/0023-code-transfer.md)) | A security bug in git itself, so keep git up to date |

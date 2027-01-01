@@ -19,12 +19,14 @@ import {
   type SandboxProvider,
   type SandboxRef,
   type SandboxSpec,
+  type SavedCode,
   type StopReason,
   type TranscriptRef,
 } from "@artisan/core";
 import {
   countAgentText,
   hasOpenRequests,
+  readAllowedHosts,
   readApprovedBrief,
   readArtifact,
   readAttemptSpending,
@@ -56,7 +58,7 @@ export interface OutsideOptions {
   model: string;
   /** What each new sandbox is made from. */
   sandbox: Pick<SandboxSpec, "source" | "resources">;
-  /** What an agent's sandbox can reach, and the credentials the egress proxy adds for it. */
+  /** What an agent's sandbox can reach besides its repo's own list of hosts, and the credentials the egress proxy adds for it. */
   agentNetwork: {
     allowedHosts: string[];
     /** Each attempt pays for what it uses of them. */
@@ -132,6 +134,8 @@ export interface LeftByAgent {
 }
 
 const MAX_BATCH = 100;
+/** Each changed file becomes an event. Nobody reads a longer list, and the commit has all of them. */
+const MAX_FILES = 1000;
 /** Events that arrive close together are written together. */
 const GATHER_MS = 50;
 const MAX_GATHER_MS = 500;
@@ -180,7 +184,7 @@ export class Outside {
     this.#database = database;
   }
 
-  createSandbox(
+  async createSandbox(
     runId: string,
     { purpose, workId }: SandboxUse,
     minutes: number,
@@ -194,7 +198,12 @@ export class Outside {
       network:
         purpose === "agent"
           ? {
-              allowedHosts: agentNetwork.allowedHosts,
+              allowedHosts: [
+                ...new Set([
+                  ...agentNetwork.allowedHosts,
+                  ...(await readAllowedHosts(this.#database, runId)),
+                ]),
+              ],
               injectedCredentials: agentNetwork.injectedCredentials.map((credential) => ({
                 ...credential,
                 chargedTo,
@@ -242,10 +251,15 @@ export class Outside {
     runId: string,
     { attemptId, branch }: Pick<StartedAttempt, "attemptId" | "branch">,
     sandbox: SandboxRef,
-  ): Promise<string | null> {
+  ): Promise<SavedCode | null> {
     const { repoId } = await readRun(this.#database, runId);
     const idempotencyKey = `${runId}/${attemptId}/save`;
-    return this.#options.code.save(sandbox, { idempotencyKey, repoId, branch });
+    const saved = await this.#options.code.save(sandbox, { idempotencyKey, repoId, branch });
+    if (!saved) return null;
+    const files = saved.files
+      .slice(0, MAX_FILES)
+      .map(({ path, change }) => ({ path: removeSecrets(path), change }));
+    return { commit: saved.commit, files };
   }
 
   async startAgent(runId: string, attempt: StartedAttempt, sandbox: SandboxRef): Promise<AgentRef> {

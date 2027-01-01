@@ -8,9 +8,10 @@ import { DEFAULT_LIMITS, startApi, startControlPlane } from "@artisan/control-pl
 import { DEFAULT_API_PORT } from "@artisan/core";
 import { databaseUrl, inTransaction, migrate, recordRunEvent, saveBrief } from "@artisan/db";
 import { recordings } from "@artisan/runner";
-import { Client, Pool } from "pg";
+import { Pool } from "pg";
 
 import { fakeWorld } from "./fake-world.ts";
+import { ownDatabase } from "./own-database.ts";
 
 const { values } = parseArgs({
   options: {
@@ -32,7 +33,8 @@ if (!attempt) throw new Error("The recording has no implementer");
 const speed = Number(values.speed);
 if (!(speed > 0)) throw new Error("--speed takes a number above 0");
 
-const database = values.database ?? (await fakeDatabase());
+// Fake runs get a database of their own, so that made-up money never counts towards a real month.
+const database = values.database ?? (await ownDatabase(databaseUrl(), "fake"));
 const pool = new Pool({ connectionString: database });
 await migrate(pool);
 await pool.query(
@@ -105,20 +107,4 @@ async function offerRun(): Promise<void> {
     });
   });
   console.log(`A fake run is waiting for approval: ${values.web}/runs/${runId}`);
-}
-
-/** Fake runs get a database of their own, so that made-up money never counts towards a real month. */
-async function fakeDatabase(): Promise<string> {
-  const url = new URL(databaseUrl());
-  const client = new Client({ connectionString: url.href, connectionTimeoutMillis: 5000 });
-  const name = `${url.pathname.slice(1)}_fake`;
-  try {
-    await client.connect();
-    const { rowCount } = await client.query("select 1 from pg_database where datname = $1", [name]);
-    if (rowCount === 0) await client.query(`create database ${client.escapeIdentifier(name)}`);
-  } finally {
-    await client.end();
-  }
-  url.pathname = `/${name}`;
-  return url.href;
 }
