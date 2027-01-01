@@ -444,52 +444,67 @@ export class CostReader {
       this.#hasStarted = this.#hasEnded = true;
     }
     const { model, maxMicroUsd, maxOutputTokens } = this.#request;
-    const billed = this.#hasStarted ? this.#billed() : undefined;
+    const billed = this.#hasStarted ? billedIn(this.#usage) : undefined;
     if (!billed) return { microUsd: maxMicroUsd };
-    const factor = ["global", "not_available", undefined].includes(
-      this.#usage["inference_geo"] as never,
-    )
-      ? 1
-      : REGION_FACTOR;
+    const factor = factorOf(this.#usage);
     if (!this.#hasEnded) {
       // Even if that is more than was expected, because the API says how much it read.
       return { microUsd: costOf(model, { ...billed, output: maxOutputTokens }, factor) };
     }
-    const tokens = {
-      input: billed.input,
-      output: billed.output,
-      cacheRead: billed.read,
-      cacheWrite: billed.write5m + billed.write1h,
-    };
-    return { microUsd: costOf(model, billed, factor), tokens };
+    return { microUsd: costOf(model, billed, factor), tokens: toCounts(billed) };
   }
+}
 
-  /** Nothing if any count is missing, or if the answer names a cost that is not known here. */
-  #billed(): BilledTokens | undefined {
-    const usage = this.#usage;
-    const written = usage["cache_creation_input_tokens"] ?? 0;
-    const write5m = tryFields(usage["cache_creation"])?.["ephemeral_5m_input_tokens"] ?? 0;
-    const read = usage["cache_read_input_tokens"] ?? 0;
-    const { input_tokens: input, output_tokens: output } = usage;
-    if (![input, output, written, write5m, read].every(isCount)) return undefined;
-    const more = Object.values(tryFields(usage["server_tool_use"]) ?? {});
-    if (more.some((count) => count !== 0) || (usage["speed"] ?? "standard") !== "standard") {
-      return undefined;
-    }
-    // Only a model's own turn is in the counts above. Anything else would come on top.
-    const turns = Array.isArray(usage["iterations"]) ? usage["iterations"] : [];
-    if (turns.some((turn) => tryFields(turn)?.["type"] !== "message")) return undefined;
-    const counts = { input, output, written, write5m, read } as Record<
-      "input" | "output" | "written" | "write5m" | "read",
-      number
-    >;
-    // What is not known to be for five minutes counts as an hour, which costs more.
-    const short = Math.min(counts.write5m, counts.written);
-    return {
-      ...{ input: counts.input, output: counts.output, read: counts.read },
-      ...{ write5m: short, write1h: counts.written - short },
-    };
+const factorOf = (usage: Fields) =>
+  ["global", "not_available", undefined].includes(usage["inference_geo"] as never)
+    ? 1
+    : REGION_FACTOR;
+
+const toCounts = ({ input, output, read, write5m, write1h }: BilledTokens): TokenCounts => ({
+  ...{ input, output, cacheRead: read, cacheWrite: write5m + write1h },
+});
+
+/** What the API may have done on its own servers for a lookup. Opening a page costs nothing extra. */
+const LOOKUP_COUNTS = new Set(["web_search_requests", "web_fetch_requests"]);
+/** $10 for 1,000, from the same page as the other prices. */
+export const SEARCH_MICRO_USD = 10_000;
+
+/** What a request that searched the web cost. Nothing if its usage has something unknown in it. */
+export function costOfLookup(model: string, given: unknown): Cost | undefined {
+  const usage = tryFields(given) ?? {};
+  const billed = billedIn(usage, true);
+  if (!billed) return undefined;
+  const searches = Number(tryFields(usage["server_tool_use"])?.["web_search_requests"] ?? 0);
+  const microUsd = costOf(model, billed, factorOf(usage)) + searches * SEARCH_MICRO_USD;
+  return { microUsd, tokens: toCounts(billed) };
+}
+
+/** Nothing if any count is missing, or if the answer names a cost that is not known here. */
+function billedIn(usage: Fields, isLookup = false): BilledTokens | undefined {
+  const written = usage["cache_creation_input_tokens"] ?? 0;
+  const write5m = tryFields(usage["cache_creation"])?.["ephemeral_5m_input_tokens"] ?? 0;
+  const read = usage["cache_read_input_tokens"] ?? 0;
+  const { input_tokens: input, output_tokens: output } = usage;
+  if (![input, output, written, write5m, read].every(isCount)) return undefined;
+  const more = Object.entries(tryFields(usage["server_tool_use"]) ?? {});
+  const isKnown = ([name, count]: [string, unknown]) =>
+    count === 0 || (isLookup && LOOKUP_COUNTS.has(name) && isCount(count));
+  if (!more.every(isKnown) || (usage["speed"] ?? "standard") !== "standard") {
+    return undefined;
   }
+  // Only a model's own turn is in the counts above. Anything else would come on top.
+  const turns = Array.isArray(usage["iterations"]) ? usage["iterations"] : [];
+  if (turns.some((turn) => tryFields(turn)?.["type"] !== "message")) return undefined;
+  const counts = { input, output, written, write5m, read } as Record<
+    "input" | "output" | "written" | "write5m" | "read",
+    number
+  >;
+  // What is not known to be for five minutes counts as an hour, which costs more.
+  const short = Math.min(counts.write5m, counts.written);
+  return {
+    ...{ input: counts.input, output: counts.output, read: counts.read },
+    ...{ write5m: short, write1h: counts.written - short },
+  };
 }
 
 const isCount = (value: unknown) => Number.isSafeInteger(value) && Number(value) >= 0;

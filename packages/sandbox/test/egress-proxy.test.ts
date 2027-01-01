@@ -8,7 +8,7 @@ import { duplexPair, Readable, type Duplex } from "node:stream";
 import { text } from "node:stream/consumers";
 import { connect as connectTls } from "node:tls";
 
-import { removeSecrets, type SandboxSpec } from "@artisan/core";
+import { removeSecrets, type Lookups, type SandboxSpec } from "@artisan/core";
 import { anthropicKey, anthropicSignIn, EgressProxy, type Credential } from "@artisan/sandbox";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
@@ -771,4 +771,57 @@ it("gives up on a request that never arrives in full", async () => {
   const [response] = (await once(request, "response")) as [IncomingMessage];
   expect(response.statusCode).toBe(408);
   request.destroy();
+});
+
+const lookups = { ask: vi.fn<Lookups["ask"]>() };
+const withLookups = () =>
+  new EgressProxy({ credentials: { model: anthropicKey(KEY) }, ledger, lookups });
+const askAt = { method: "POST", path: "/lookup" };
+
+it("has a question answered for the attempt that the sandbox belongs to", async () => {
+  const result = { outcome: "refused", reason: "No" } as const;
+  lookups.ask.mockResolvedValueOnce(result);
+  const open = sandbox(network({ lookupsFor: chargedTo }), withLookups());
+  const body = { id: "q-1", question: "Why?", chargedTo: { runId: "other", attemptId: "other" } };
+  const { status, body: said } = await send(open, askAt, JSON.stringify(body));
+  expect(status).toBe(200);
+  expect(JSON.parse(said)).toEqual(result);
+  expect(lookups.ask).toHaveBeenCalledExactlyOnceWith({
+    ...{ idempotencyKey: "q-1", question: "Why?", chargedTo },
+  });
+  // Nothing went out from here.
+  expect(asked).toEqual([]);
+});
+
+it("answers no question from a sandbox that may not ask, or that is not one", async () => {
+  lookups.ask.mockClear();
+  const good = JSON.stringify({ id: "q-1", question: "Why?" });
+  const may = sandbox(network({ lookupsFor: chargedTo }), withLookups());
+  expect((await send(sandbox(network(), withLookups()), askAt, good)).status).toBe(403);
+  expect((await send(may, { ...askAt, method: "GET" }, "")).status).toBe(403);
+  for (const bad of ["", "{}", '{"id":"../x","question":"Why?"}', '{"id":"q","question":1}']) {
+    expect((await send(may, askAt, bad)).status, bad).toBe(400);
+  }
+  const long = JSON.stringify({ id: "q-1", question: "x".repeat(20_000) });
+  expect((await send(may, askAt, long)).status).toBe(400);
+  expect(lookups.ask).not.toHaveBeenCalled();
+});
+
+it("says so when a lookup breaks, without saying how", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  lookups.ask.mockRejectedValueOnce(new Error("the database at 10.0.0.1 is down"));
+  const open = sandbox(network({ lookupsFor: chargedTo }), withLookups());
+  const { status, body } = await send(open, askAt, '{"id":"q-1","question":"Why?"}');
+  expect(status).toBe(503);
+  expect(body).not.toContain("10.0.0.1");
+});
+
+it("tells a sandbox where to ask only if it may", () => {
+  const url = "http://127.0.0.1:3128/lookup";
+  const may = network({ lookupsFor: chargedTo });
+  expect(withLookups().variables(may)).toMatchObject({ ARTISAN_LOOKUP_URL: url });
+  expect(withLookups().variables(network())).not.toHaveProperty("ARTISAN_LOOKUP_URL");
+  expect(() => {
+    proxy.check(may);
+  }).toThrow("cannot look things up");
 });

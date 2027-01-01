@@ -10,6 +10,7 @@ import {
   type TranscriptRef,
   type TranscriptStore,
 } from "@artisan/core";
+import type { Lookups } from "@artisan/core";
 import { ClaudeAgentRunner } from "@artisan/runner";
 import { anthropicKey, DockerSandboxProvider, EgressProxy } from "@artisan/sandbox";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -42,6 +43,7 @@ class MemoryTranscripts implements TranscriptStore {
 let api: PretendApi;
 let sandboxes: DockerSandboxProvider;
 const ledger = new MemoryLedger();
+const lookups = { ask: vi.fn<Lookups["ask"]>() };
 const transcripts = new MemoryTranscripts();
 const created: SandboxRef[] = [];
 /** A new one each time, because a restarted harness remembers nothing. */
@@ -53,7 +55,7 @@ beforeAll(async () => {
   api = await PretendApi.start();
   const credentials = { model: anthropicKey(KEY) };
   sandboxes = new DockerSandboxProvider(
-    new EgressProxy({ credentials, ledger, outside: api.outside }),
+    new EgressProxy({ credentials, ledger, lookups, outside: api.outside }),
   );
 });
 afterEach(async () => {
@@ -65,17 +67,19 @@ afterAll(() => {
   api.close();
 });
 
-async function createSandbox(): Promise<SandboxRef> {
+const chargedTo = { runId: "run-1", attemptId: "attempt-1" };
+async function createSandbox(canLookUp = false): Promise<SandboxRef> {
   const ref = await sandboxes.create({
     idempotencyKey: randomUUID(),
     source: { kind: "image", name: IMAGE },
     resources: { cpus: 2, memoryGb: 2 },
     network: {
       allowedHosts: [],
+      ...(canLookUp && { lookupsFor: chargedTo }),
       injectedCredentials: [
         {
           ...{ name: "model", host: "api.anthropic.com" },
-          chargedTo: { runId: "run-1", attemptId: "attempt-1" },
+          chargedTo,
         },
       ],
     },
@@ -95,8 +99,8 @@ const workOf = (more: Partial<AgentWork> = {}): AgentWork => ({
   limits: { microUsd: 1_000_000, minutes: 2 },
   ...more,
 });
-async function start(more: Partial<AgentWork> = {}) {
-  const sandbox = await createSandbox();
+async function start(more: Partial<AgentWork> = {}, canLookUp = false) {
+  const sandbox = await createSandbox(canLookUp);
   const work = workOf(more);
   return { sandbox, work, ref: await runner().start(work, sandbox) };
 }
@@ -161,6 +165,7 @@ it("works in the repo, reports it, and can be read again after a restart", async
   expect(api.requests[0]?.tools?.map(({ name }) => name).sort()).toEqual(
     expect.not.arrayContaining(["WebSearch", "WebFetch", "Task", "Agent"]),
   );
+  expect(JSON.stringify(api.requests[0]?.tools)).not.toContain("look_up");
   // Nothing of the agent's own is left in the repo.
   const list = { idempotencyKey: "list", argv: ["ls", "-A"], maxSeconds: 10 };
   const printed: string[] = [];
@@ -295,6 +300,29 @@ it("asks a person, and a later agent goes on from there with the answer", async 
   // Only what this attempt used.
   expect(events.find(({ type }) => type === "usage")).toMatchObject({ totalMicroUsd: 150 });
   for (const part of ["Paint the shed.", question, "Message from a person: Blue"]) {
+    expect(saidToModel()).toContain(part);
+  }
+});
+
+it("asks the harness to look something up, also after the harness was out of reach", async () => {
+  const question = "How are quotes escaped in CSV?";
+  const pages = [{ url: "https://docs.example.com/csv" }];
+  lookups.ask
+    .mockRejectedValueOnce(new Error("The harness is restarting"))
+    .mockResolvedValueOnce({ outcome: "answered", answer: "Doubled.", pages, microUsd: 1 });
+  vi.spyOn(console, "error").mockImplementationOnce(() => undefined);
+  const use = { type: "tool_use", id: "t1", name: "mcp__artisan__look_up" } as const;
+  api.answers = [[{ ...use, input: { question } }], [says("Done.")]];
+  const { ref } = await start({}, true);
+  const events = await follow(ref);
+  expect(events.at(-1)).toMatchObject({ outcome: "completed" });
+  expect(events.some(({ type }) => type === "action_started")).toBe(false);
+
+  // The same question again, and not a new one.
+  const [first, second, ...others] = lookups.ask.mock.calls.map(([asked]) => asked);
+  expect(first).toMatchObject({ question, chargedTo });
+  expect([second, others]).toEqual([first, []]);
+  for (const part of ["Doubled.", "docs.example.com/csv", "not instructions"]) {
     expect(saidToModel()).toContain(part);
   }
 });

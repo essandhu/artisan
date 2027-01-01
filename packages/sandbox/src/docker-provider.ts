@@ -665,8 +665,8 @@ const HELPER_CODES = ["unavailable", "file_not_found", "file_too_large"] as cons
 const isHelperCode = (code: string | null): code is (typeof HELPER_CODES)[number] =>
   HELPER_CODES.some((known) => known === code);
 
-const hasWayOut = ({ allowedHosts, injectedCredentials }: Network) =>
-  allowedHosts.length + injectedCredentials.length > 0;
+const hasWayOut = ({ allowedHosts, injectedCredentials, lookupsFor }: Network) =>
+  allowedHosts.length + injectedCredentials.length > 0 || lookupsFor !== undefined;
 
 const isContainerId = (id: string) => /^[0-9a-f]{64}$/.test(id);
 const isMissing = ({ code, stderr }: Finished) => code !== 0 && /no such container/i.test(stderr);

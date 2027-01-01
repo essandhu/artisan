@@ -12,13 +12,14 @@ export const SETUP = {
   agentNetwork: {
     allowedHosts: ["agents.example.com"],
     injectedCredentials: [{ name: "model", host: "api.anthropic.com" }],
+    canLookUp: true,
   },
   checkNetwork: { allowedHosts: ["checks.example.com"] },
 };
 
 /** What an agent's sandbox can reach, and which attempt pays for it. */
 export const paidBy = (runId: string, attemptId: string) => ({
-  ...SETUP.agentNetwork,
+  allowedHosts: SETUP.agentNetwork.allowedHosts,
   injectedCredentials: SETUP.agentNetwork.injectedCredentials.map((credential) => ({
     ...credential,
     chargedTo: { runId, attemptId },

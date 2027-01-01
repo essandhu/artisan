@@ -148,6 +148,11 @@ it("ends with a question when the agent asked one, also if a message came after 
   expect(outcome(ask(""), result(), end())).toMatchObject({ outcome: "completed" });
 });
 
+it("leaves what is looked up to the harness, which records more about it", () => {
+  const asked = uses("a", "mcp__artisan__look_up", { question: "Why?" });
+  expect(read(asked, answers("a"))).toEqual([]);
+});
+
 const apiError = (api_error_status: number | null, text = "no") =>
   result({ is_error: true, terminal_reason: "api_error", api_error_status, result: text });
 const refusal =

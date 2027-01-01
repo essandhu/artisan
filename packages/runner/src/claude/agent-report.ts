@@ -15,6 +15,8 @@ type Finished = Extract<AgentNews, { type: "finished" }>;
 
 /** The tool that `in-sandbox.ts` gives the agent, as the SDK names it. */
 export const ASK_TOOL = "mcp__artisan__ask_person";
+/** The harness records what is looked up itself, with more than the agent knows. */
+const LOOKUP_TOOL = "mcp__artisan__look_up";
 const MAX_TEXT = 20_000;
 const MAX_ID = 200;
 const MAX_SUMMARY = 500;
@@ -209,6 +211,7 @@ export class AgentReport {
       if (asked !== "") this.#questions.push(asked);
       return line;
     }
+    if (name === LOOKUP_TOOL) return line;
     if (actionId === "" || this.#seenActions.has(actionId)) return line;
     this.#seenActions.add(actionId);
     this.#openActions.add(actionId);

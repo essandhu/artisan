@@ -1,8 +1,9 @@
-import type { AgentTextChunk, NewRunEvent, RunEvent } from "@artisan/core";
+import type { AgentTextChunk, LookupResult, NewRunEvent, RunEvent } from "@artisan/core";
 import { recordings, type Recording } from "@artisan/runner";
 import { describe, expect, it } from "vitest";
 
 import { buildRunView, checksOf } from "../src/run/view.ts";
+import { detailOf } from "../src/run/words.ts";
 
 const textsOf = (recording: Recording): AgentTextChunk[] =>
   recording.attempts.flatMap(({ attemptId, timeline }) => {
@@ -133,6 +134,34 @@ it.each([
   expect(buildRunView(events, [], now).files.map((file) => file.change)).toEqual(expected);
 });
 
+describe("something that was looked up", () => {
+  const asked = {
+    type: "lookup.asked",
+    payload: { lookupId: "l", question: "Why?" },
+  } as const;
+  const itemsOf = (...added: Partial<NewRunEvent>[]) => {
+    const view = buildRunView(log(...added), [], now);
+    const last = view.segments.at(-1);
+    return { view, items: last?.kind === "attempt" ? last.items : [] };
+  };
+
+  it("is shown while the reader is at work, and then with its result", () => {
+    const { view, items } = itemsOf(asked);
+    expect(items).toMatchObject([
+      { kind: "lookup", question: "Why?", isRunning: true, result: null },
+    ]);
+    expect(detailOf(view).text).toBe("Looking something up on the web");
+    const result: LookupResult = { outcome: "not_found", pages: [], microUsd: 1 };
+    const done = itemsOf(asked, { type: "lookup.finished", payload: { lookupId: "l", result } });
+    expect(done.items).toMatchObject([{ isRunning: false, result }]);
+  });
+
+  it("does not go on once its agent has ended", () => {
+    const end = { type: "attempt.finished", payload: { outcome: "interrupted" } } as const;
+    expect(itemsOf(asked, end).items).toMatchObject([{ isRunning: false, result: null }]);
+  });
+});
+
 it("does not leave an action running when its agent has ended", () => {
   const events = log(
     {
@@ -164,7 +193,9 @@ describe("what an agent wrote", () => {
   const itemsOf = (events: RunEvent[], texts: AgentTextChunk[]) => {
     const last = buildRunView(events, texts, now).segments.at(-1);
     return last?.kind === "attempt"
-      ? last.items.map((item) => (item.kind === "action" ? item.summary : item.text))
+      ? last.items.map((item) =>
+          item.kind === "action" ? item.summary : item.kind === "text" ? item.text : item.kind,
+        )
       : [];
   };
 

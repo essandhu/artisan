@@ -7,5 +7,6 @@ export {
   type Credential,
 } from "./credentials.ts";
 export { EgressProxy, type EgressProxyOptions } from "./egress-proxy.ts";
+export { ClaudeWebReader, type ClaudeWebReaderOptions } from "./web-reader.ts";
 export { FakeSandboxProvider } from "./fake-provider.ts";
 export type { FakeProcess, FakeProgram } from "./fake-programs.ts";

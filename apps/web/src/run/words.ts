@@ -150,6 +150,9 @@ export function detailOf(view: RunView): { text: string; isCode: boolean; isLive
         return { text: current.command, isCode: true, isLive: true };
       }
       if (current?.kind !== "attempt" || !current.isOpen) return say("Getting ready", true);
+      if (current.items.some((item) => item.kind === "lookup" && item.isRunning)) {
+        return say("Looking something up on the web", true);
+      }
       const action = current.items.findLast((item) => item.kind === "action");
       return action?.isRunning
         ? { text: action.summary, isCode: true, isLive: true }

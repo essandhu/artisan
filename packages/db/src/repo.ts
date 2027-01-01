@@ -1,3 +1,5 @@
+import type { LookupScope } from "@artisan/core";
+
 import type { Queryable } from "./transaction.ts";
 
 export interface RepoView {
@@ -15,6 +17,20 @@ export async function readAllowedHosts(database: Queryable, runId: string): Prom
   );
   return rows[0]?.hosts ?? [];
 }
+
+/** Where questions of a run's agents may be looked up, as its repo's settings say. */
+export async function readLookupScope(database: Queryable, runId: string): Promise<LookupScope> {
+  const { rows } = await database.query<LookupScope>(
+    `select lookup_sites as sites, lookup_whole_web as "isWholeWeb"
+     from repo join run on run.repo_id = repo.id where run.id = $1`,
+    [runId],
+  );
+  return rows[0] ?? { sites: [], isWholeWeb: false };
+}
+
+/** Without a site or the whole web, there is nowhere to look, and agents cannot ask. */
+export const canLookUp = ({ sites, isWholeWeb }: LookupScope): boolean =>
+  isWholeWeb || sites.length > 0;
 
 export async function readRepo(database: Queryable, repoId: string): Promise<RepoView> {
   const { rows } = await database.query<RepoView>(

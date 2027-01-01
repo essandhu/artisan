@@ -1,0 +1,33 @@
+# 26. Let Claude's own web tools do the looking up, in a request that holds only the question
+
+**Choice:**
+- The reader of [decision 21](0021-web-lookup.md) is one request to Claude Haiku 5.5, with the web search and web fetch tools of the Claude API. Anthropic's servers search and open the pages. Neither the harness nor a sandbox connects to them. `WebReader` in `packages/core` is the interface, and `ClaudeWebReader` in `packages/sandbox` the first reader.
+- The request holds our rules, the question and the sites. It has nothing else of the run, and no tool that reaches the repo.
+- The agent asks with its `look_up` tool. That sends the question to the egress proxy, which is the sandbox's only way out. A repo without sites and without the whole web has no such tool.
+- The sites are a setting of their own, `repo.lookup_sites`, apart from `repo.allowed_hosts`. So a site that is only read cannot receive anything from the sandbox. `repo.lookup_whole_web` opens the rest of the web, and is off at first.
+- The harness refuses a question that is over 500 characters, holds a known secret, or holds a web address. The API is also told not to open addresses from the question (`url_sources`). On listed sites the reader may follow links. On the whole web it may open only what a search returned.
+- The harness compares the pages that were opened with these rules afterwards, and drops the answer if one breaks them. A result whose shape it does not know counts as a failure.
+- The harness lists the sources itself, from the pages that were read, and does not take them from the answer's text. Without a page there is no answer, because it would come from the model's memory.
+- An attempt may ask 10 questions, which also counts refused ones. A question, its answer, its pages and its cost are in the run's event log and in the live run.
+- While a question is open, $0.15 of the attempt's limit is held for it. If that does not fit, the question is refused and the agent goes on without an answer. Afterwards the real cost counts, with $0.01 for each search.
+- An answer is cut to 4,000 characters, cleared of known secrets, and given to the agent as data from web pages.
+- `pnpm try:lookup` asks the real reader three questions. One names a made-up address and skips the harness's own check, to see that the API does not open it.
+
+**Why:** A fetcher of our own would have to guard against addresses on the local network, endless pages and redirects, and would still need a search provider. The API has these tools, with limits on sites and on where an address may come from. With the sites kept apart, adding documentation gives the sandbox no new place to send code to.
+
+**Limits:**
+- Questions reach Anthropic and its search provider. In one attempt they can carry up to 5,000 characters, which could be code without a known secret in it.
+- A page can still put a wrong or harmful instruction in an answer. The agent is told that answers are data, but that is no guarantee.
+- A site includes everything below it, so `github.io` would include the pages of everyone there. List only sites where strangers cannot publish.
+- $0.15 is a generous guess and not a proven maximum, because the API does not limit the length of search results or PDFs. A lookup that costs more is still counted in full, so it can take an attempt a little past its limit.
+- If the harness stops during a lookup, its answer is lost and the whole $0.15 counts. The agent is told to ask again.
+- An organization can turn web search or web fetch off in the Claude Console. Every question then fails, with a hint about that.
+- The comparison afterwards depends on what the API reports. It cannot see a page that the API does not mention.
+
+**Rejected:**
+- One list for both the sandbox and the reader: simpler, but every documentation site would then be a place to send code to.
+- Opening addresses from the agent if they are on a listed site: handy, but an address can carry data, and decision 21 rules it out.
+- Letting the reader filter pages with programs of its own, which newer versions of the tools do: it might save tokens, but what was opened would be harder to check.
+- Ending the attempt when a question does not fit in its limit: the agent can often finish without the answer.
+
+**Revisit when:** Task 15 has compared runs with and without lookup, real lookups cost much more or less than $0.03, or a second provider is added.

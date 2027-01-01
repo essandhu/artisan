@@ -11,6 +11,7 @@ import { recordings } from "@artisan/runner";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 
+import { beginLookup, finishLookup } from "../../../packages/db/src/index.ts";
 import { useEmptyDatabase } from "../../../packages/db/test/test-database.ts";
 
 // The whole screen in a real browser, on a real server.
@@ -437,6 +438,31 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     await page.reload();
     await headline(page, "Stopped");
     expect(await page.getByRole("region", { name: "Activity" }).innerText()).toBe(activity);
+  });
+
+  it("shows what was looked up, with its sources and cost, as plain text", async ({ page }) => {
+    await page.goto(await offerRun(4));
+    await button(page, "Approve and start").click();
+    await headline(page, "Building");
+    await words(page, "I'll write a test for the CSV text first").waitFor();
+    const { rows } = await database.pool.query<{ runId: string; attemptId: string }>(
+      `select run_id as "runId", id as "attemptId" from attempt where finished_at is null`,
+    );
+    const [attempt] = rows;
+    if (!attempt) throw new Error("There is no attempt");
+    const lookup = { ...attempt, lookupId: "lookup-1" };
+    await beginLookup(database.pool, lookup, "How are quotes escaped in CSV?", 10);
+    await words(page, "How are quotes escaped in CSV?").waitFor();
+    await finishLookup(database.pool, lookup, {
+      ...{ outcome: "answered", answer: "<img src=x> Quotes are doubled." },
+      ...{ pages: [{ url: "https://docs.example.com/csv" }], microUsd: 31_000 },
+    });
+    await words(page, "$0.03").waitFor();
+    const source = page.getByRole("link", { name: "https://docs.example.com/csv" });
+    expect(await source.getAttribute("href")).toBe("https://docs.example.com/csv");
+    await page.getByText("Answer", { exact: true }).click();
+    await words(page, "<img src=x> Quotes are doubled.").waitFor();
+    expect(await problemsForAccessibility(page)).toEqual([]);
   });
 
   /** The page that the agent is changing, once it shows. */

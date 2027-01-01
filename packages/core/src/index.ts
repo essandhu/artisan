@@ -4,6 +4,7 @@ export * from "./commands.ts";
 export * from "./events.ts";
 export * from "./input.ts";
 export * from "./integrator.ts";
+export * from "./lookup.ts";
 export * from "./model-use.ts";
 export * from "./run-state.ts";
 export * from "./sandbox.ts";

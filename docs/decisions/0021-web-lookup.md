@@ -14,7 +14,7 @@
 - A bad page can still lead to a wrong or harmful answer. What protects against that is the same as for any of the agent's work: no keys in the sandbox, checks in a clean one, and a person's review before anything is merged.
 - A listed host can receive data from the sandbox directly ([decision 16](0016-egress-proxy.md)).
 
-**Not built yet:** The reader comes with task 11d of the [plan](../plans/stage-1.md).
+**How it is built:** See [decision 26](0026-web-reader.md).
 
 **Rejected:**
 - Open web search for the agent: one page could do everything described above.

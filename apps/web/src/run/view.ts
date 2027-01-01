@@ -6,6 +6,7 @@ import {
   type AgentTextChunk,
   type AttemptOutcome,
   type Limits,
+  type LookupResult,
   type PauseReason,
   type RunEvent,
   type RunInput,
@@ -33,7 +34,19 @@ export interface Message {
   isDelivered: boolean;
 }
 
-export type AttemptItem = Action | Message | { kind: "text"; id: string; at: number; text: string };
+/** Something that the agent had looked up outside the repo. */
+export interface Lookup {
+  kind: "lookup";
+  id: string;
+  at: number;
+  question: string;
+  /** Null while the reader is at work, or when that was cut off. */
+  result: LookupResult | null;
+  isRunning: boolean;
+}
+
+export type AttemptItem =
+  Action | Message | Lookup | { kind: "text"; id: string; at: number; text: string };
 
 interface Span {
   id: string;
@@ -194,6 +207,7 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
   const checks = new Map<string, Check>();
   const actions = new Map<string, Action>();
   const messages = new Map<string, Message>();
+  const lookups = new Map<string, Lookup>();
   const costs = new Map<string, number>();
   const reported = () => [...costs.values()].reduce((sum, cost) => sum + cost, 0);
   /** What the harness had counted by the last pause, and agents had not reported. */
@@ -301,6 +315,7 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
           if (item.kind === "action" && item.isRunning) {
             Object.assign(item, { to: at, isRunning: false });
           }
+          if (item.kind === "lookup") item.isRunning = false;
         }
         break;
       }
@@ -328,6 +343,20 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
         if (action) {
           Object.assign(action, { to: at, outcome: event.payload.outcome, isRunning: false });
         }
+        break;
+      }
+      case "lookup.asked": {
+        const { lookupId, question } = event.payload;
+        const common = { at, question, result: null, isRunning: true };
+        const lookup: Lookup = { kind: "lookup", id: lookupId, ...common };
+        lookups.set(lookupId, lookup);
+        places.set(lookup, [event.seq, 0]);
+        attempts.get(event.attemptId)?.items.push(lookup);
+        break;
+      }
+      case "lookup.finished": {
+        const lookup = lookups.get(event.payload.lookupId);
+        if (lookup) Object.assign(lookup, { result: event.payload.result, isRunning: false });
         break;
       }
       case "file.changed": {

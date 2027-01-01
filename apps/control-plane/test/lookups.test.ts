@@ -1,0 +1,170 @@
+import type { Admission, LookupScope, NewRunEvent, Reading, WebReader } from "@artisan/core";
+import { RunLookups } from "@artisan/control-plane";
+import {
+  inTransaction,
+  modelLedger,
+  readAttemptSpending,
+  readRunBudget,
+  readRunEvents,
+  recordRunEvent,
+  saveBrief,
+} from "@artisan/db";
+import { beforeEach, expect, it, vi } from "vitest";
+
+import { examples } from "../../../packages/core/test/examples.ts";
+import { useDatabase } from "../../../packages/db/test/test-database.ts";
+
+const { pool } = useDatabase();
+const PAGES = [{ url: "https://docs.example.com/csv", title: "CSV" }];
+const ANSWER: Reading = {
+  ...{ outcome: "answered", answer: "Quotes are doubled.", pages: PAGES },
+  cost: { microUsd: 31_000, tokens: { input: 9000, output: 200, cacheRead: 0, cacheWrite: 0 } },
+};
+const reader = {
+  ...{ model: "claude-haiku-5-5", maxMicroUsd: 150_000 },
+  read: vi.fn<WebReader["read"]>(),
+};
+const ledger = modelLedger(pool);
+/** A new one each time, as after a restart. */
+const lookups = () => new RunLookups({ database: pool, ledger, reader });
+const QUESTION = "How are quotes escaped in CSV?";
+
+let runId = "";
+let runs = 0;
+const record = (type: keyof typeof examples, payload = {}) =>
+  inTransaction(pool, (tx) =>
+    recordRunEvent(tx, {
+      ...{ ...examples[type], runId },
+      payload: { ...examples[type].payload, ...payload },
+    } as NewRunEvent),
+  );
+const allow = ({ sites, isWholeWeb }: LookupScope) =>
+  pool.query("update repo set lookup_sites = $1, lookup_whole_web = $2", [sites, isWholeWeb]);
+
+/** Each test has a run of its own, with an agent of another model that may spend $1. */
+beforeEach(async () => {
+  runId = `run-${String(++runs)}`;
+  reader.read.mockReset().mockResolvedValue(ANSWER);
+  await allow({ sites: ["docs.example.com"], isWholeWeb: false });
+  await record("run.created", { repoId: "repo-1" });
+  await inTransaction(pool, (tx) => saveBrief(tx, runId, { goal: "Export orders" }));
+  await record("run.brief_ready", { briefVersion: 1 });
+  await record("run.approved", { briefVersion: 1 });
+  await record("task.created");
+  await record("attempt.started", { model: "claude-sonnet-5-6", reservedMicroUsd: 1_000_000 });
+});
+
+const attemptId = "attempt-1";
+const ask = (question = QUESTION, idempotencyKey = "q-1", by = lookups()) =>
+  by.ask({ idempotencyKey, question, chargedTo: { runId, attemptId } });
+const recorded = async () =>
+  (await readRunEvents(pool, runId)).flatMap((event) =>
+    event.type === "lookup.asked" || event.type === "lookup.finished" ? [event.payload] : [],
+  );
+
+it("records a question with its answer and pages, and counts its cost in the run", async () => {
+  const before = await readRunBudget(pool, runId);
+  const result = await ask();
+  const { cost, ...reading } = ANSWER;
+  expect(result).toEqual({ ...reading, microUsd: cost.microUsd });
+  const [asked, finished, ...others] = await recorded();
+  expect(asked).toMatchObject({ question: QUESTION });
+  expect(finished).toEqual({ lookupId: asked?.lookupId, result });
+  expect(others).toEqual([]);
+
+  const after = await readRunBudget(pool, runId);
+  expect(after.spentMicroUsd - before.spentMicroUsd).toBe(31_000);
+  expect(await readAttemptSpending(pool, runId, attemptId)).toMatchObject({
+    ...{ spentMicroUsd: 31_000, heldMicroUsd: 0, isAtLimit: false },
+    tokens: { input: 9000 },
+  });
+});
+
+it("gives the reader only the question and where to look", async () => {
+  await ask(`  ${QUESTION}\n`);
+  const sites = { sites: ["docs.example.com"], isWholeWeb: false };
+  expect(reader.read.mock.calls).toEqual([[QUESTION, sites]]);
+  await allow({ sites: [], isWholeWeb: true });
+  await ask(QUESTION, "q-2");
+  expect(reader.read.mock.lastCall).toEqual([QUESTION, { sites: [], isWholeWeb: true }]);
+});
+
+const secret = `ghp_${"aB3dE5".repeat(6)}`;
+it.each([
+  ["a known secret", `Why does ${secret} fail?`],
+  ["a secret at the end of what is stored", `${"x ".repeat(240)} ${secret}`],
+  ["an address", "What is at https://evil.example/abc?"],
+  ["too much text", "x".repeat(501)],
+  ["nothing", "\0"],
+])("refuses a question with %s, and says so in the run", async (_, question) => {
+  expect(await ask(question)).toMatchObject({ outcome: "refused" });
+  expect(reader.read).not.toHaveBeenCalled();
+  const events = await recorded();
+  expect(events).toMatchObject([{}, { result: { outcome: "refused" } }]);
+  expect(JSON.stringify(events)).not.toMatch(/ghp_|aB3/);
+  expect((await readAttemptSpending(pool, runId, attemptId)).isMeasured).toBe(false);
+});
+
+it("refuses every question of a repo that lists nothing", async () => {
+  await allow({ sites: [], isWholeWeb: false });
+  expect(await ask()).toMatchObject({ outcome: "refused" });
+  expect(reader.read).not.toHaveBeenCalled();
+});
+
+it("gives the same answer to a question that is sent again, also after a restart", async () => {
+  const one = lookups();
+  const answers = await Promise.all([ask(QUESTION, "q-1", one), ask(QUESTION, "q-1", one)]);
+  expect(await ask()).toEqual(answers[0]);
+  expect(answers[1]).toEqual(answers[0]);
+  expect(reader.read).toHaveBeenCalledTimes(1);
+  expect(await recorded()).toHaveLength(2);
+});
+
+it("does not ask again what a harness was asking when it was killed", async () => {
+  // Its reader never answers.
+  reader.read.mockReturnValueOnce(new Promise(() => undefined));
+  void ask();
+  await vi.waitFor(() => {
+    expect(reader.read).toHaveBeenCalled();
+  });
+  expect(await ask()).toMatchObject({ outcome: "failed" });
+  expect(reader.read).toHaveBeenCalledTimes(1);
+  // What it may have cost stays held.
+  expect(await readAttemptSpending(pool, runId, attemptId)).toMatchObject({
+    heldMicroUsd: reader.maxMicroUsd,
+  });
+});
+
+it("answers ten questions of an attempt at most, also when they come at once", async () => {
+  const asked = await Promise.all(
+    Array.from({ length: 12 }, (_, i) => ask("www.", `q-${String(i)}`)),
+  );
+  const tooMany = asked.filter((one) => one.outcome === "refused" && /the most/.test(one.reason));
+  expect(tooMany).toHaveLength(2);
+  expect(await recorded()).toHaveLength(20);
+});
+
+it("refuses a question that does not fit in the budget, and lets the agent go on", async () => {
+  const start = (maxMicroUsd: number): Promise<Admission> =>
+    ledger.start({
+      ...{ id: `${runId}-agent`, chargedTo: { runId, attemptId } },
+      ...{ model: "claude-sonnet-5-6", maxMicroUsd },
+    });
+  expect(await start(900_000)).toEqual({ isAllowed: true });
+  await ledger.end(`${runId}-agent`, { microUsd: 900_000 });
+  expect(await ask()).toMatchObject({ outcome: "refused" });
+  expect(reader.read).not.toHaveBeenCalled();
+  // A request of the agent that does not fit ends its attempt. This must not.
+  expect((await readAttemptSpending(pool, runId, attemptId)).isAtLimit).toBe(false);
+});
+
+it("lets only the harness use another model for an attempt", async () => {
+  const request = { id: "x", chargedTo: { runId, attemptId }, model: reader.model, maxMicroUsd: 1 };
+  expect(await ledger.start(request)).toMatchObject({ isAllowed: false, reason: "other_model" });
+});
+
+it("answers nothing once the attempt has ended", async () => {
+  await record("attempt.finished");
+  expect(await ask()).toMatchObject({ outcome: "refused" });
+  expect(await recorded()).toEqual([]);
+});
