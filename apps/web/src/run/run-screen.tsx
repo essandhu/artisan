@@ -270,6 +270,7 @@ export function RunScreen(props: {
                           isPicking
                             ? {
                                 isPicked: picked !== null,
+                                button: commentButton,
                                 onPick: (element) => {
                                   setPicked({ element, time: Date.now() });
                                 },

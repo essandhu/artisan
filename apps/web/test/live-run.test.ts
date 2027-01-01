@@ -1123,6 +1123,77 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
         .toBe(100);
     });
 
+    it("scrolls an app with smooth scrolling as far as the wheel turned", async ({ page }) => {
+      const { frame, app } = await openRun(page);
+      await app.addStyleTag({
+        content: "html { scroll-behavior: smooth } body { height: 5000px }",
+      });
+      await button(page, "Comment").click();
+      const before = (await middleOf(frame.locator("h1")))[1];
+      await page.mouse.move(...(await middleOf(page.locator("iframe"))));
+      // Many small turns in a row, as from a trackpad.
+      for (let i = 0; i < 30; i++) await page.mouse.wheel(0, 20);
+      await expect
+        .poll(async () => before - (await middleOf(frame.locator("h1")))[1], { timeout: 3000 })
+        .toBeCloseTo(600, 0);
+    });
+
+    it("leaves the focus where the person types when the app restarts", async ({ page }) => {
+      await openRun(page);
+      await button(page, "Comment").click();
+      const layer = page.getByRole("application");
+      const hasFocus = () => layer.evaluate((element) => element === document.activeElement);
+      expect(await hasFocus()).toBe(true);
+      const restart = async () => {
+        const headers = { "access-control-allow-origin": address };
+        const answer = { headers, json: { state: "starting" } };
+        await page.route("**/preview", (route) => route.fulfill(answer), { times: 1 });
+        await layer.waitFor({ state: "detached" });
+      };
+      // Nothing else has it, so the keys go on working.
+      await restart();
+      await layer.waitFor();
+      await expect.poll(hasFocus).toBe(true);
+
+      const message = page.getByLabel("Message the agent");
+      await message.click();
+      await page.keyboard.type("And ");
+      await restart();
+      await layer.waitFor();
+      await page.keyboard.type("then stop");
+      expect(await message.inputValue()).toBe("And then stop");
+    });
+
+    it("keeps a comment open when more was typed while it was being sent", async ({ page }) => {
+      const { runId, frame } = await openRun(page);
+      const held: (() => void)[] = [];
+      await page.route("**/messages", async (route) => {
+        await new Promise<void>((resolve) => held.push(resolve));
+        await route.continue();
+      });
+      await button(page, "Comment").click();
+      await page.mouse.click(...(await middleOf(frame.locator("h1"))));
+      const comment = page.getByLabel("Comment on this");
+      await comment.fill("Make it bigger.");
+      await comment.press("Enter");
+      await expect.poll(() => held.length).toBe(1);
+      await page.keyboard.type(" And ");
+      held.pop()?.();
+      await page.getByRole("listitem").getByText("Make it bigger.", { exact: true }).waitFor();
+      await expect.poll(() => comment.inputValue()).toBe("And ");
+      await page.keyboard.type("green.");
+      expect(await comment.inputValue()).toBe("And green.");
+      await page.keyboard.press("Enter");
+      await expect.poll(() => held.length).toBe(1);
+      held.pop()?.();
+      await comment.waitFor({ state: "detached" });
+      const sent = await runs.find(runId, "steer.sent");
+      expect(sent.map(({ payload }) => payload)).toMatchObject([
+        { text: "Make it bigger.", element: { tag: "h1" } },
+        { text: "And green.", element: { tag: "h1" } },
+      ]);
+    });
+
     it("goes on at once when what was marked is gone", async ({ page }) => {
       const { frame, app } = await openRun(page);
       await button(page, "Comment").click();

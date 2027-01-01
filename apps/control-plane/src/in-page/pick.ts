@@ -34,7 +34,8 @@ window.addEventListener("message", ({ data, source, origin }: MessageEvent<PickR
   // The gate lets only the web app show this page in a frame, apart from the app itself.
   if (source !== window.parent || window.parent === window) return;
   if (data.type === "artisan-scroll") {
-    scrollerFor(data).scrollBy(data.byX, data.byY);
+    // At once, because an app's own smooth scrolling would start over at each turn of the wheel.
+    scrollerFor(data).scrollBy({ left: data.byX, top: data.byY, behavior: "instant" });
     return;
   }
   // The `type` of anything that the app itself sends could be something else.

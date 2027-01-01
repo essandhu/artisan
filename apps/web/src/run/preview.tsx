@@ -1,7 +1,7 @@
 "use client";
 
 import type { PreviewElement, PreviewState } from "@artisan/core";
-import { useRef, type ReactNode } from "react";
+import { useRef, type ReactNode, type RefObject } from "react";
 
 import { buttonClass } from "../ui/button.ts";
 import { Icon } from "../ui/icon.tsx";
@@ -55,6 +55,7 @@ export function Preview(props: {
 
 interface Pick {
   isPicked: boolean;
+  button: RefObject<HTMLButtonElement | null>;
   onPick: (element: PreviewElement) => void;
   onLeave: () => void;
 }

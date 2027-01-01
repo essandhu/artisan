@@ -17,12 +17,14 @@ export function MessageForm(props: {
   send: Send;
   /** What the message is about. */
   element?: PreviewElement;
+  /** Called once a message is accepted, unless more was typed in the meantime. */
   onSent?: () => void;
   /** More buttons, after the one that sends. */
   children?: ReactNode;
 }) {
   const { canSend, text, setText, send, element, onSent } = props;
   const id = useId();
+  const field = useRef<HTMLTextAreaElement>(null);
   const [isSending, setIsSending] = useState(false);
   /** Kept until the message is accepted, so that trying again cannot send it twice. */
   const messageId = useRef<string | null>(null);
@@ -40,8 +42,11 @@ export function MessageForm(props: {
     if (!isSent) return;
     messageId.current = null;
     // More may have been typed since, and only what was sent may go.
-    setText((now) => (now.startsWith(text) ? now.slice(text.length).trimStart() : now));
-    onSent?.();
+    const restOf = (now: string) =>
+      now.startsWith(text) ? now.slice(text.length).trimStart() : now;
+    const isAllSent = restOf(field.current?.value ?? "") === "";
+    setText(restOf);
+    if (isAllSent) onSent?.();
   };
 
   return (
@@ -56,6 +61,7 @@ export function MessageForm(props: {
       {!canSend && <p id={`${id}-note`}>You can send this if the work goes back to the agent.</p>}
       <div className={styles.row}>
         <textarea
+          ref={field}
           id={`${id}-text`}
           rows={1}
           maxLength={20_000}

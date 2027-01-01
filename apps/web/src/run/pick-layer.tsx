@@ -28,10 +28,12 @@ export function PickLayer(props: {
   frame: RefObject<HTMLIFrameElement | null>;
   url: string;
   isPicked: boolean;
+  /** What starts the picking. */
+  button: RefObject<HTMLButtonElement | null>;
   onPick: (element: PreviewElement) => void;
   onLeave: () => void;
 }) {
-  const { frame, url, isPicked, onPick, onLeave } = props;
+  const { frame, url, isPicked, button, onPick, onLeave } = props;
   const picker = usePicker(frame, url);
   const layer = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState<PickAnswer["found"]>(null);
@@ -44,7 +46,12 @@ export function PickLayer(props: {
 
   const takeFocus = useEffectEvent(() => {
     // While a comment is being written, the focus belongs there.
-    if (!isPicked) layer.current?.focus({ preventScroll: true });
+    if (isPicked) return;
+    // This also comes back by itself when the app restarts, and the person may be typing by then.
+    const { activeElement } = document;
+    // The headline gets the focus when this goes, and like the body it takes no keys.
+    const isFree = !(activeElement instanceof HTMLElement) || activeElement.tabIndex < 0;
+    if (isFree || activeElement === button.current) layer.current?.focus({ preventScroll: true });
   });
   useEffect(() => {
     takeFocus();
