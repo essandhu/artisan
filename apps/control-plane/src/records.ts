@@ -23,6 +23,7 @@ import {
   readWaitingMessages,
   readWork,
   recordAgentText,
+  saveWorkedTime,
   recordRunEvent,
   wasWarned,
   type Money,
@@ -187,10 +188,10 @@ export interface StartedAttempt {
   commit?: string;
   microUsd: number;
   minutes: number;
+  /** Before its sandbox was made, in milliseconds. */
+  startedAt: number;
   /** Messages that no agent has received. They go into this one's instructions. */
   messages: string[];
-  /** When it must have ended, in milliseconds since 1970. */
-  endsAt: number;
 }
 
 export type NextBuild =
@@ -242,7 +243,7 @@ export async function startBuild(
   const attemptId = `attempt-${String(work.attempts + 1)}`;
   const microUsd = Math.min(moneyLeft(budget), moneyLeft(month));
   const minutes = Math.floor(budget.limits.minutes - budget.workedMs / 60_000);
-  const started = await record({
+  await record({
     type: "attempt.started",
     taskId: work.task.id,
     attemptId,
@@ -257,8 +258,8 @@ export async function startBuild(
       ...(work.commit && { commit: work.commit.hash }),
       microUsd,
       minutes,
+      startedAt: Date.now(),
       messages: work.waitingMessages,
-      endsAt: Date.parse(started.at) + minutes * 60_000,
     },
   };
 }
@@ -315,8 +316,10 @@ export async function recordProgress(
   runId: string,
   attempt: StartedAttempt,
   seen: SeenEvent[],
+  workedMs: number,
 ): Promise<AgentProgress> {
   const run = await lockRun(tx, runId);
+  await saveWorkedTime(tx, runId, attempt.attemptId, workedMs);
   const where = { taskId: attempt.taskId, attemptId: attempt.attemptId };
   const agent = { kind: "agent", id: attempt.attemptId } as const;
   const record = recorder(tx, runId);
@@ -436,6 +439,15 @@ export interface EndedSandbox {
   reason: "finished" | "lost";
 }
 
+const payloadOf = (end: AttemptEnd, workedMs: number) => ({
+  outcome: end.outcome,
+  ...(end.commit !== undefined && { commit: end.commit }),
+  ...(end.transcript && { transcript: end.transcript }),
+  ...(end.outcome === "needs_input" && { question: end.question }),
+  ...(end.outcome === "failed" && { failure: end.failure }),
+  workedMs,
+});
+
 /** Records the end of an attempt with whatever follows from it, and whether to carry on. */
 export async function finishBuild(
   tx: Transaction,
@@ -450,19 +462,11 @@ export async function finishBuild(
   await recordMeasured(tx, runId, { attemptId, taskId });
   await warnAboutSpend(tx, runId);
   const record = recorder(tx, runId);
-  const { outcome, transcript, commit } = end;
   await record({
     type: "attempt.finished",
     taskId,
     attemptId,
-    payload: {
-      outcome,
-      ...(commit !== undefined && { commit }),
-      ...(transcript && { transcript }),
-      ...(end.outcome === "needs_input" && { question: end.question }),
-      ...(end.outcome === "failed" && { failure: end.failure }),
-      workedMs,
-    },
+    payload: payloadOf(end, workedMs),
   });
   if (sandbox) {
     await record({
@@ -716,6 +720,8 @@ export interface KeptWork {
   workedMs: number;
   commit?: string;
   transcript?: TranscriptRef;
+  /** How its agent ended, if it did so by itself. */
+  end?: AttemptEnd;
 }
 
 /**
@@ -740,21 +746,29 @@ export async function closeUnfinishedWork(
     await recordMeasured(tx, runId, { attemptId: id, ...(taskId !== null && { taskId }) });
   }
   if (attempts.length > 0) await warnAboutSpend(tx, runId);
-  for (const { id, taskId } of attempts) {
-    const { commit, transcript, workedMs } = kept.find(({ attemptId }) => attemptId === id) ?? {
-      workedMs: 0,
+  const unexplained: Pause = { reason: "internal_error", explanation: message };
+  const ends = attempts.map(({ id, taskId }) => {
+    const { end, commit, transcript, workedMs } = kept.find(
+      ({ attemptId }) => attemptId === id,
+    ) ?? { workedMs: 0 };
+    return {
+      ...{ id, taskId, workedMs },
+      end: {
+        ...(end ?? {
+          ...{ outcome: "failed" as const, failure: { code: "other" as const, message } },
+          pause: unexplained,
+        }),
+        ...(commit !== undefined && { commit }),
+        ...(transcript && { transcript }),
+      },
     };
+  });
+  for (const { id, taskId, workedMs, end } of ends) {
     await record({
       type: "attempt.finished",
       ...(taskId !== null && { taskId }),
       attemptId: id,
-      payload: {
-        outcome: "failed",
-        failure: { code: "other", message },
-        ...(commit !== undefined && { commit }),
-        ...(transcript && { transcript }),
-        workedMs,
-      },
+      payload: payloadOf(end, workedMs),
     });
   }
   for (const { id } of checks) {
@@ -768,6 +782,12 @@ export async function closeUnfinishedWork(
   for (const { id } of sandboxes) {
     await record({ type: "sandbox.ended", payload: { sandboxId: id, reason: "finished" } });
   }
-  if (run.requested) await settleRequest(tx, run);
-  else await pause(tx, run, { reason: "internal_error", explanation: message });
+  if (run.requested) {
+    await settleRequest(tx, run);
+    return;
+  }
+  // An agent may have had a question, or a problem of its own.
+  const [last] = ends;
+  const why = last && (await whyPauseAfter(tx, runId, last.id, last.end));
+  await pause(tx, run, why ?? unexplained);
 }

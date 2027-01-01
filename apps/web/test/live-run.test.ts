@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createSocket } from "node:dgram";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
@@ -484,6 +485,173 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     expect(await page.locator("iframe").count()).toBe(0);
   });
 
+  it("keeps what is typed to the agent out of the app, though its page wants the focus", async ({
+    page,
+  }) => {
+    await page.goto(await offerRun(1));
+    await button(page, "Approve and start").click();
+    const { frame } = await appIn(page);
+    const heard: string[] = [];
+    page.on("console", (said) => {
+      if (said.text().startsWith("key ")) heard.push(said.text());
+    });
+    const message = page.getByLabel("Message the agent");
+    /** Twice, because the first click may only lead into the app. */
+    const clickApp = async () => {
+      const heading = await frame.getByRole("heading", { name: "Orders" }).boundingBox();
+      if (!heading) throw new Error("The app does not show");
+      for (let i = 0; i < 2; i++) await page.mouse.click(heading.x + 10, heading.y + 10);
+    };
+    const typeAfterClick = async (text: string) => {
+      await clickApp();
+      await message.click();
+      await message.press("End");
+      for (const key of text) {
+        // Not waited for, because a frame that is gone never says that it had the key.
+        void page.keyboard.press(key).catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
+    // The frame is made anew when its app has to be reset.
+    const shown = page.locator("iframe");
+    await shown.evaluate((element) => {
+      element.setAttribute("data-first", "");
+    });
+    const isFirst = async () => (await shown.getAttribute("data-first")) !== null;
+    await typeAfterClick("first ");
+    expect(await message.inputValue()).toBe("first ");
+    // An app that leaves the focus alone goes on as it was.
+    expect(await isFirst()).toBe(true);
+
+    /** Makes the page take the focus, from a while after the next click in it. */
+    const grabAfter = async (ms: number) => {
+      const { app } = await appIn(page);
+      await app.evaluate((ms) => {
+        const field = document.createElement("input");
+        document.body.append(field);
+        window.addEventListener("keydown", ({ key }) => {
+          console.log(`key ${key}`);
+        });
+        window.addEventListener("click", () => {
+          setTimeout(
+            setInterval,
+            ms,
+            () => {
+              window.focus();
+              field.focus();
+            },
+            5,
+          );
+        });
+      }, ms);
+      await shown.evaluate((element) => {
+        element.setAttribute("data-first", "");
+      });
+    };
+    await grabAfter(0);
+    const text = "and then the rest of it";
+    await typeAfterClick(text);
+    // A key that is pressed in the moment before the app is reset can be lost.
+    const typed = (await message.inputValue()).length;
+    expect(typed).toBeGreaterThanOrEqual("first ".length + text.length - 2);
+    expect(heard.length).toBeLessThanOrEqual(2);
+    expect(await isFirst()).toBe(false);
+
+    const box = await shown.boundingBox();
+    if (!box) throw new Error("The app does not show");
+    const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+
+    // A pointer that only passes over the app says nothing about where the person wants to be.
+    heard.length = 0;
+    await grabAfter(800);
+    await clickApp();
+    await message.click();
+    await page.mouse.move(middle.x, middle.y);
+    await message.hover();
+    await expect.poll(isFirst).toBe(false);
+    await page.keyboard.type("more");
+    expect(heard).toEqual([]);
+
+    // Nor does pressing Tab, once it has led to something here.
+    await grabAfter(800);
+    await clickApp();
+    await message.click();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await page.keyboard.press("Tab");
+    await expect.poll(isFirst).toBe(false);
+    expect(await focusedText(page)).toBe("Send");
+    await page.keyboard.type("more");
+    expect(heard).toEqual([]);
+
+    // Nor does a pointer that rests on the app while someone types.
+    heard.length = 0;
+    await grabAfter(800);
+    await clickApp();
+    await message.click();
+    await page.mouse.move(middle.x, middle.y);
+    await page.keyboard.type("more");
+    await expect.poll(isFirst).toBe(false);
+    await page.keyboard.type("more");
+    expect(heard).toEqual([]);
+
+    // A page can also hide that it was clicked, by keeping the focus from moving to it.
+    await grabAfter(800);
+    const { app: hiding } = await appIn(page);
+    await hiding.evaluate(() => {
+      window.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+      });
+    });
+    await message.click();
+    // Long enough for the page to count as left alone.
+    await new Promise((resolve) => setTimeout(resolve, 6500));
+    await clickApp();
+    await message.click();
+    await expect.poll(isFirst).toBe(false);
+    await page.keyboard.type("more");
+    expect(heard).toEqual([]);
+  }, 60_000);
+
+  it("leaves the app as it is when a person goes back to it at once", async ({ page }) => {
+    await page.goto(await offerRun(1));
+    await button(page, "Approve and start").click();
+    const { frame, app } = await appIn(page);
+    await app.evaluate(() => {
+      window.addEventListener("click", () => {
+        document.body.append(" clicked");
+      });
+    });
+    const shown = page.locator("iframe");
+    await shown.evaluate((element) => {
+      element.setAttribute("data-first", "");
+    });
+    const heading = await frame.getByRole("heading", { name: "Orders" }).boundingBox();
+    if (!heading) throw new Error("The app does not show");
+    const click = () => page.mouse.click(heading.x + 10, heading.y + 10);
+    await click();
+    await frame.getByText("clicked").waitFor();
+    // Away from the app without moving the mouse out of it.
+    await button(page, "Full size").focus();
+    await click();
+    await click();
+    await frame.getByText("clicked clicked").waitFor();
+    expect(await shown.getAttribute("data-first")).toBe("");
+  });
+
+  it("shows no app in a browser that cannot keep it in", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "userAgentData", {
+        value: { brands: [{ brand: "Chromium", version: "151" }] },
+      });
+    });
+    await page.goto(await offerRun(1));
+    await button(page, "Approve and start").click();
+    await page.getByRole("tab", { name: "Preview" }).click();
+    await page.getByText("The preview needs Chrome or Edge 152 or later").waitFor();
+    expect(await page.locator("iframe").count()).toBe(0);
+    expect(await button(page, "Full size").count()).toBe(0);
+  });
+
   it("puts the preview above the activity on a phone", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(await offerRun(1));
@@ -602,6 +770,22 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
       return frame.contentDocument?.querySelector("h1")?.textContent;
     });
     expect(own).toBe("Orders");
+
+    // The policy has no rule for WebRTC, which first asks a server for this computer's address.
+    let packets = 0;
+    const outside = createSocket("udp4", () => (packets += 1)).bind(0, "127.0.0.1");
+    await once(outside, "listening");
+    await app.evaluate(
+      async (url) => {
+        const peer = new RTCPeerConnection({ iceServers: [{ urls: url }] });
+        peer.createDataChannel("x");
+        await peer.setLocalDescription(await peer.createOffer());
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      },
+      `stun:127.0.0.1:${String(outside.address().port)}`,
+    );
+    outside.close();
+    expect(packets).toBe(0);
 
     // Nor may its frame go to a server beside the gate, where a page would have no policy, or become
     // the web app, where a click would count as the person's own.

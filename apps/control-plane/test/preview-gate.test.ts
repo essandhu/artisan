@@ -134,6 +134,8 @@ it("lets the web app show the page, and keeps the page from connecting elsewhere
     );
     res.setHeader("link", "<https://data.evil.example>; rel=preconnect");
     res.setHeader("speculation-rules", '"https://evil.example/rules.json"');
+    res.setHeader("connection-allowlist-report-only", '();report-to="x"');
+    res.setHeader("connection-allowlist", '("https://evil.example")');
     res.setHeader("content-security-policy", [
       "img-src 'self'; Frame-Ancestors 'none'; report-uri https://evil.example/",
       "frame-ancestors 'none'",
@@ -142,6 +144,9 @@ it("lets the web app show the page, and keeps the page from connecting elsewhere
   };
   const url = gate.open("policy", address(), gone.signal);
   const { headers } = await ask(url);
+  // The policy says nothing about WebRTC, connecting ahead of time or looking up names.
+  expect(headers["connection-allowlist"]).toBe("(response-origin); redirects=allow");
+  expect(headers).not.toHaveProperty("connection-allowlist-report-only");
   const policy = String(headers["content-security-policy"]);
   expect(policy).toContain(`frame-ancestors 'self' ${WEB}`);
   expect(policy).toContain("default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: ws://");
@@ -149,6 +154,23 @@ it("lets the web app show the page, and keeps the page from connecting elsewhere
   expect(policy).not.toContain("evil.example");
   expect(headers).not.toHaveProperty("x-frame-options");
   expect(JSON.stringify(headers)).not.toMatch(/evil|report/);
+});
+
+it("passes on redirects within the app, and refuses those to another server", async () => {
+  respond = (req, res) => {
+    res.writeHead(302, { location: decodeURIComponent(req.url?.slice(2) ?? "") }).end();
+  };
+  const url = gate.open("redirects", address(), gone.signal);
+  const to = (location: string) => ask(`${url}?${encodeURIComponent(location)}`);
+  for (const location of ["/orders/", "?page=2", `${url}orders`]) {
+    expect(await to(location)).toMatchObject({ status: 302, headers: { location } });
+  }
+  const elsewhere = ["https://evil.example/", "//evil.example/", `${WEB}/`, "http://[", "data:,x"];
+  for (const location of elsewhere) {
+    const refused = await to(location);
+    expect(refused.status, location).toBe(502);
+    expect(refused.headers).not.toHaveProperty("location");
+  }
 });
 
 it("refuses service workers, which could answer without the policy", async () => {

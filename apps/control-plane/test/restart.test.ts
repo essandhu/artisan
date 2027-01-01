@@ -452,6 +452,48 @@ it("does not repeat a message that an agent confirmed while no server was there"
   expect(await runs.find("confirmed", "steer.delivered")).toHaveLength(1);
 }, 60_000);
 
+it("asks the question of an agent that finished while no server was there", async () => {
+  const world = new World();
+  const question = "Which columns?";
+  world.script("asked", {
+    attempts: [agent(usage(1000), [600, { type: "finished", outcome: "needs_input", question }])],
+    speed: "normal",
+  });
+  await draft("asked");
+  start(world, { approve: "asked" });
+  await runs.untilEvent("asked", "spend.recorded");
+  await kill();
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+
+  start(world, { version: "v2" });
+  expect(await runs.whyPaused("asked")).toMatchObject({
+    ...{ reason: "question", explanation: question },
+  });
+  const [ended] = await runs.find("asked", "attempt.finished");
+  expect(ended?.payload).toMatchObject({ outcome: "needs_input", question });
+}, 60_000);
+
+it("does not count time without a server as work, also if the agent went on after it", async () => {
+  const world = new World();
+  world.script("outage", {
+    attempts: [agent(usage(1000), [4000, usage(2000)], [3_600_000, finished()])],
+    speed: "normal",
+  });
+  await draft("outage");
+  start(world, { approve: "outage" });
+  await runs.untilEvent("outage", "spend.recorded");
+  await kill();
+  await new Promise((resolve) => setTimeout(resolve, 3500));
+  start(world);
+  await runs.untilEvent("outage", "spend.recorded", 2);
+  await kill();
+
+  start(world, { version: "v2" });
+  await runs.whyPaused("outage");
+  const [ended] = await runs.find("outage", "attempt.finished");
+  expect(ended?.payload.workedMs).toBeLessThan(2500);
+}, 60_000);
+
 it("keeps the work of an agent that recovery could not look up at first", async () => {
   const world = new World();
   world.script("unfound", {

@@ -15,7 +15,7 @@ import type { FeedItem, FeedPosition } from "@artisan/db";
 import { z } from "zod";
 
 import type { ControlPlane } from "./control-plane.ts";
-import { createPreviewGate } from "./preview-gate.ts";
+import { createPreviewGate, refuseUnread } from "./preview-gate.ts";
 import { plainText } from "./problem.ts";
 
 export interface ApiOptions {
@@ -276,6 +276,8 @@ export async function startApi(options: ApiOptions): Promise<Api> {
       sendJson(res, status, { error: { code, message } });
     });
   });
+  // Nobody can tell whether these were meant for a preview.
+  server.on("clientError", refuseUnread);
   server.on("upgrade", (req, socket: Duplex, head: Buffer) => {
     unused.delete(req.socket);
     gate.join(req, socket, head);
