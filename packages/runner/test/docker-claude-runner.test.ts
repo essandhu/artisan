@@ -184,8 +184,8 @@ it("works in the repo, reports it, and can be read again after a restart", async
   expect(api.requests).toHaveLength(3);
 });
 
-/** A PDF with this many pages, each saying which it is. */
-function pdfOf(pages: number): Buffer {
+/** A PDF with this many pages, each saying which it is, and with a comment that makes it larger. */
+function pdfOf(pages: number, comment = ""): Buffer {
   const numbers = Array.from({ length: pages }, (_, i) => i + 1);
   const kids = numbers.map((n) => `${String(2 * n + 2)} 0 R`).join(" ");
   const objects = [
@@ -201,7 +201,7 @@ function pdfOf(pages: number): Buffer {
       ];
     }),
   ];
-  let pdf = "%PDF-1.4\n";
+  let pdf = `%PDF-1.4\n%${comment}\n`;
   const starts = objects.map((object, i) => {
     const start = pdf.length;
     pdf += `${String(i + 1)} 0 obj${object}endobj\n`;
@@ -225,6 +225,30 @@ it("can open the last pages of a long PDF that its run was given", async () => {
   expect(ledger.refused).toEqual([]);
   // The model sees a picture of each page.
   expect(saidToModel().match(/"media_type":"image\/\w+"/g)).toHaveLength(2);
+});
+
+it("goes on from a conversation in which a large PDF was opened", async () => {
+  const path = "/tmp/artisan-inputs/s1.pdf";
+  const pdf = pdfOf(5, randomBytes(2_300_000).toString("hex"));
+  const read = { type: "tool_use" as const, id: "t1", name: "Read", input: { file_path: path } };
+  api.answers = [[read], [says("Read it.")], [says("Went on.")]];
+  const sandbox = await createSandbox();
+  await sandboxes.writeFiles(sandbox, [{ path, content: pdf }]);
+  const end = (await follow(await runner().start(workOf(), sandbox))).at(-1);
+  if (end?.type !== "finished" || !end.transcript) throw new Error("It kept no transcript");
+
+  // Only files in this form are left out of the search for secrets, in transcripts.ts.
+  const content = transcripts.saved.get(end.transcript.id) ?? new Uint8Array();
+  const rest = Buffer.from(content)
+    .toString("latin1")
+    .replaceAll(/"(?:data|base64)":"JVBERi0[^"]*"/g, "");
+  expect(content.length).toBeGreaterThan(10_000_000);
+  expect(rest.length).toBeLessThan(100_000);
+
+  const work = { ...workOf(), resumeFrom: end.transcript };
+  const events = await follow(await runner().start(work, await createSandbox()));
+  expect(events.at(-1)).toMatchObject({ outcome: "completed" });
+  expect(saidToModel().includes(pdf.toString("base64"))).toBe(true);
 });
 
 it("finds no agent where none was started, and then none can start", async () => {

@@ -36,8 +36,11 @@ const PACKAGES = "/opt/artisan-agent";
 const MAX_OUTPUT_TOKENS = 16_000;
 /** The program keeps to the agent's time itself. This is for one that does not. */
 const SPARE_SECONDS = 60;
-/** More than a model can read. Looking through this much for secrets takes several seconds. */
-const MAX_TRANSCRIPT_BYTES = 10_000_000;
+/**
+ * The SDK keeps each image or PDF that an agent opens twice, as base64. This has room for the 20 MB
+ * that a person can give a run, and for more text than a model can read.
+ */
+const MAX_TRANSCRIPT_BYTES = 64_000_000;
 /** Longer than any line that the program prints. */
 const MAX_LINE = 2_000_000;
 const MAX_ERRORS = 5000;

@@ -397,6 +397,23 @@ export async function hasSecretInLong(text: string): Promise<boolean> {
   return isChanged(stream.end()) || checked !== text.length;
 }
 
+/** How much of a text is searched for held secrets before other work goes on. */
+const HELD_AT_ONCE = 1_000_000;
+
+/**
+ * Whether a long text holds one of the exact secrets given to `holdSecrets`, in any of their forms.
+ * Unlike the shapes of known kinds, these do not turn up by chance in an image or PDF as base64.
+ */
+export async function hasHeldSecretInLong(text: string): Promise<boolean> {
+  // A secret may lie across two parts, so each goes on into the next.
+  const longest = Math.max(0, ...[...held].map(({ length }) => length));
+  for (let at = 0; heldSecret && at < text.length; at += HELD_AT_ONCE) {
+    if (text.slice(at, at + HELD_AT_ONCE + longest).search(heldSecret) >= 0) return true;
+    await new Promise((resolve) => setTimeout(resolve));
+  }
+  return false;
+}
+
 /**
  * The same as `removeSecrets`, for a text so long that looking through it takes seconds. Everything
  * else in the process can go on in between.
