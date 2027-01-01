@@ -144,6 +144,22 @@ it("answers ten questions of an attempt at most, also when they come at once", a
   expect(await recorded()).toHaveLength(20);
 });
 
+it("looks up one thing at a time for an attempt, and nothing once that went over its limit", async () => {
+  const one = lookups();
+  const reading = Promise.withResolvers<Reading>();
+  reader.read.mockReturnValueOnce(reading.promise);
+  const first = ask(QUESTION, "q-1", one);
+  await vi.waitFor(() => {
+    expect(reader.read).toHaveBeenCalled();
+  });
+  const second = await ask(QUESTION, "q-2", one);
+  expect(JSON.stringify(second)).toMatch(/refused.*one question at a time/);
+  reading.resolve({ ...ANSWER, cost: { microUsd: 2_000_000 } });
+  expect(await first).toMatchObject({ outcome: "answered", microUsd: 2_000_000 });
+  expect(await ask(QUESTION, "q-3", one)).toMatchObject({ outcome: "refused" });
+  expect(reader.read).toHaveBeenCalledTimes(1);
+});
+
 it("refuses a question that does not fit in the budget, and lets the agent go on", async () => {
   const start = (maxMicroUsd: number): Promise<Admission> =>
     ledger.start({

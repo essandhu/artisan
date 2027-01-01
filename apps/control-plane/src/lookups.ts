@@ -5,6 +5,7 @@ import {
   removeSecrets,
   whyNotAsk,
   type Lookups,
+  type LookupScope,
   type LookupResult,
   type ModelLedger,
   type WebReader,
@@ -32,6 +33,8 @@ export class RunLookups implements Lookups {
   readonly #options: RunLookupsOptions;
   /** Questions that are being answered now. */
   readonly #open = new Map<string, Promise<LookupResult>>();
+  /** Attempts that the reader is at work for. */
+  readonly #reading = new Set<string>();
 
   constructor(options: RunLookupsOptions) {
     this.#options = options;
@@ -50,7 +53,7 @@ export class RunLookups implements Lookups {
   }
 
   async #answer({ question: given, chargedTo }: Question, lookupId: string): Promise<LookupResult> {
-    const { database, ledger, reader } = this.#options;
+    const { database } = this.#options;
     const lookup = { ...chargedTo, lookupId };
     const finish = (result: LookupResult) => finishLookup(database, lookup, result);
     const refuse = (reason: string) => finish({ outcome: "refused", reason });
@@ -75,21 +78,40 @@ export class RunLookups implements Lookups {
     const scope = await readLookupScope(database, chargedTo.runId);
     if (!canLookUp(scope)) return refuse("This repo lists no sites to look at.");
 
+    // One lookup can cost more than is held for it. With several at once, each of them could.
+    const attempt = JSON.stringify([chargedTo.runId, chargedTo.attemptId]);
+    if (this.#reading.has(attempt)) {
+      return refuse("Ask one question at a time. Wait for the answer, and then ask this again.");
+    }
+    this.#reading.add(attempt);
+    try {
+      return await finish(await this.#read(question, scope, chargedTo));
+    } finally {
+      this.#reading.delete(attempt);
+    }
+  }
+
+  async #read(
+    question: string,
+    scope: LookupScope,
+    chargedTo: Question["chargedTo"],
+  ): Promise<LookupResult> {
+    const { ledger, reader } = this.#options;
     const id = randomUUID();
     const { model, maxMicroUsd } = reader;
     const admission = await ledger.start({ id, chargedTo, model, maxMicroUsd, isLookup: true });
     if (!admission.isAllowed) {
-      return refuse(
+      const reason =
         admission.reason === "wait"
           ? "Another request is under way. Ask again once it has ended."
-          : "Too little of the budget is left for this. Go on without.",
-      );
+          : "Too little of the budget is left for this. Go on without.";
+      return { outcome: "refused", reason };
     }
     const { cost, ...reading } = await reader.read(question, scope);
     // If this fails, the highest cost stays.
     await ledger.end(id, cost).catch((error: unknown) => {
       console.error("Could not save what a lookup cost:", error);
     });
-    return finish({ ...reading, microUsd: cost.microUsd });
+    return { ...reading, microUsd: cost.microUsd };
   }
 }

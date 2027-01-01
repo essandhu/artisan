@@ -9,7 +9,7 @@
 - The harness compares the pages that were opened with these rules afterwards, and drops the answer if one breaks them. A result whose shape it does not know counts as a failure.
 - The harness lists the sources itself, from the pages that were read, and does not take them from the answer's text. Without a page there is no answer, because it would come from the model's memory.
 - An attempt may ask 10 questions, which also counts refused ones. A question, its answer, its pages and its cost are in the run's event log and in the live run.
-- While a question is open, $0.15 of the attempt's limit is held for it. If that does not fit, the question is refused and the agent goes on without an answer. Afterwards the real cost counts, with $0.01 for each search.
+- While a question is open, $0.15 of the attempt's limit is held for it. If that does not fit, the question is refused and the agent goes on without an answer. Afterwards the real cost counts, with $0.01 for each search. An attempt has one question looked up at a time.
 - An answer is cut to 4,000 characters, cleared of known secrets, and given to the agent as data from web pages.
 - `pnpm try:lookup` asks the real reader three questions. One names a made-up address and skips the harness's own check, to see that the API does not open it.
 
@@ -19,7 +19,7 @@
 - Questions reach Anthropic and its search provider. In one attempt they can carry up to 5,000 characters, which could be code without a known secret in it.
 - A page can still put a wrong or harmful instruction in an answer. The agent is told that answers are data, but that is no guarantee.
 - A site includes everything below it, so `github.io` would include the pages of everyone there. List only sites where strangers cannot publish.
-- $0.15 is a generous guess and not a proven maximum, because the API does not limit the length of search results or PDFs. A lookup that costs more is still counted in full, so it can take an attempt a little past its limit.
+- $0.15 is a guess and not a maximum, so a lookup can take an attempt past its limit, which [decision 22](0022-attempt-limits.md) otherwise rules out. The API limits neither the length of search results nor that of PDFs. One request may read everything again up to 10 times, with up to a million tokens each time. At $0.50 per million that is about $5, or $5.50 where a region costs more. A long PDF on a listed site is the likeliest cause. The cost counts in full, and the attempt can then send nothing more. So at most one lookup goes over.
 - If the harness stops during a lookup, its answer is lost and the whole $0.15 counts. The agent is told to ask again.
 - An organization can turn web search or web fetch off in the Claude Console. Every question then fails, with a hint about that.
 - The comparison afterwards depends on what the API reports. It cannot see a page that the API does not mention.
