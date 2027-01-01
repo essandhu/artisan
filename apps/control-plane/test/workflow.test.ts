@@ -971,6 +971,7 @@ describe("a run pauses and says why", () => {
     try {
       await runs.begin("hangs-destroy");
       await runs.untilOpen("hangs-destroy");
+      expect(calls).toBeGreaterThan(1);
     } finally {
       sandboxes.destroy = destroy;
     }

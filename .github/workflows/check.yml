@@ -80,7 +80,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - if: matrix.tests == 'main' || matrix.tests == 'browser'
         run: pnpm --filter @artisan/web exec playwright install --with-deps chromium-headless-shell
-      - run: pnpm db:up
+      # These need no database, and take the longest.
+      - if: matrix.tests != 'docker-provider'
+        run: pnpm db:up
       - run: pnpm test --project ${{ matrix.tests }}
 
   # The one to require before a merge. GitHub counts a skipped job as passed, so this never skips.

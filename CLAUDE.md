@@ -22,7 +22,8 @@ Needs Node 22.18 or later, pnpm and Docker.
 | `pnpm agent:image` | Build the Docker image that real agents and their checks run in. Downloads a few hundred megabytes the first time |
 | `pnpm try:agent` | Have Claude Haiku 5.5 fix the planted bug in the sample app, then run into a limit on purpose. Spends up to $0.45, so ask first. Needs Docker, `pnpm db:up`, `pnpm agent:image` and the same sign-in as `pnpm try:model`. Writes to `trial-results/`, which git ignores. Read a recording before you share it. `--only fix` or `--only limit` does one of them |
 | `pnpm try:github <owner>/<repo>` | Open a small real pull request with the GitHub App, try again, and look at the rule on main. Uses no model. Ask first, because others can see it. Needs `ARTISAN_GITHUB_APP_ID`, and `ARTISAN_GITHUB_KEY_FILE` with the path of the app's `.pem` file |
-| `pnpm check` | Every check: formatting, lint, types and tests. CI runs the same command |
+| `pnpm check` | Every check: formatting, lint, types and tests. CI runs the same checks side by side ([decision 32](docs/decisions/0032-parallel-check.md)) |
+| `pnpm check:code` | The same without the tests |
 | `pnpm test` | All tests. Add a path to run one file: `pnpm test packages/db/test/postgres.test.ts` |
 | `pnpm lint` | ESLint |
 | `pnpm typecheck` | TypeScript |
@@ -41,7 +42,7 @@ Tests live in `<package>/test/`, or in `test/` for the workspace itself, and end
 
 1. Do one task from the plan per session, on its own branch, ending in one pull request.
 2. If the task is marked **Plan first**, agree the approach with the user before writing code.
-3. Write a failing test first, then the code. Bug fixes start with a test that reproduces the bug.
+3. Write a failing test first, then the code. Bug fixes start with a test that reproduces the bug. Each test must fail when something that people or other code rely on breaks. Do not add one that repeats another or only restates the code.
 4. Run every check before calling a task done, and report what you ran and what you did not.
 5. In the same pull request, tick the task in the plan, and update the design if the code differs from it.
 6. Add a file to `docs/decisions/` when you make a choice that later work depends on.

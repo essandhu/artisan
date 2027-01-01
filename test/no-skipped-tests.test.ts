@@ -33,7 +33,7 @@ async function run(code: string, ci: string) {
   const vitest = join(root, "node_modules", "vitest", "vitest.mjs");
   const { status, stdout, stderr } = spawnSync(process.execPath, [vitest, "run"], {
     cwd: folder,
-    env: { ...process.env, CI: ci, GITHUB_ACTIONS: "" },
+    env: { ...process.env, CI: ci, GITHUB_ACTIONS: "", NO_COLOR: "1", FORCE_COLOR: undefined },
     encoding: "utf8",
   });
   return { status, output: stdout + stderr };

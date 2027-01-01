@@ -77,6 +77,7 @@ describe("every event type", () => {
     });
 
     it("rejects payload fields of the wrong type", () => {
+      expect(accepts({ ...event, payload: "wrong" })).toBe(false);
       for (const field of Object.keys(event.payload)) {
         const payload = { ...event.payload, [field]: Symbol("wrong") };
         expect(accepts({ ...event, payload }), field).toBe(false);

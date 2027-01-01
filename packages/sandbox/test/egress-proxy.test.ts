@@ -207,7 +207,7 @@ it("ends a request that nobody in the sandbox is waiting for any more", async ()
   request.on("error", () => undefined);
   await once(request, "response");
   request.destroy();
-  await closed;
+  await expect(closed).resolves.toBeUndefined();
 });
 
 it.each([
