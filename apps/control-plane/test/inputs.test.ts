@@ -260,6 +260,17 @@ describe("a run", () => {
     expect(world.drafted.get("Part 0")).toBeUndefined();
   });
 
+  it("pauses for an issue that is far too long, and keeps none of it", async () => {
+    world.issuesAt.set(10, () =>
+      Array.from({ length: 20 }, () => fromIssue("a b ".repeat(15_000))),
+    );
+    const { runId } = await create([issue(10)]);
+    const { explanation } = await runs.whyPaused(runId);
+    expect(explanation).toContain("too long to draft a brief from");
+    const { rowCount } = await database.pool.query("select 1 from artifact where id = 'issue-10'");
+    expect(rowCount).toBe(0);
+  });
+
   it("is refused for another repo's issue, and for uploads that are not as it says", async () => {
     const image = await uploaded(PNG);
     const { id } = image.artifact;

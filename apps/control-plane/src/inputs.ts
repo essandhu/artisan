@@ -1,10 +1,9 @@
 import {
-  hasSecretInLong,
   IMAGE_TYPES,
   InputError,
   numbered,
   removeSecrets,
-  removeSecretsFromJson,
+  removeSecretsInLong,
   type BriefMaterial,
   type FileInput,
   type InputSource,
@@ -43,8 +42,8 @@ const MAX_RUN_BYTES = 20_000_000;
 /** As many as a brief can name. */
 const MAX_SOURCES = 200;
 const MAX_NAME = 200;
-/** Looking through more than this for secrets in one go would hold up everything else. */
-const LONG_TEXT = 200_000;
+/** Several times more characters than any draft has room for. */
+const MAX_ISSUE_LENGTH = 1_000_000;
 const PDF = "application/pdf";
 const TEXT = "text/plain";
 
@@ -66,9 +65,8 @@ export async function toUpload(id: string, name: string, bytes: Uint8Array): Pro
   const mediaType = kindOf(bytes);
   const upload = { id, name: cleanName(name), mediaType };
   if (mediaType !== TEXT) return { ...upload, content: bytes };
-  const text = readText(bytes);
-  const isClean = text.length > LONG_TEXT && !(await hasSecretInLong(text));
-  return { ...upload, content: new TextEncoder().encode(isClean ? text : removeSecrets(text)) };
+  const text = await removeSecretsInLong(readText(bytes));
+  return { ...upload, content: new TextEncoder().encode(text) };
 }
 
 function kindOf(bytes: Uint8Array): string {
@@ -219,7 +217,26 @@ export class RunInputs {
     const { repoId } = await readRun(this.#database, runId);
     const { owner, name } = await readRepo(this.#database, repoId);
     const loaded = await this.#issues.load({ ...input, repo: `${owner}/${name}` });
-    const cleaned = removeSecretsFromJson(loaded);
+    const lengths = loaded.map(({ content }) =>
+      content.type === "text" ? content.text.length : 0,
+    );
+    // Before anything else is done with it, because anyone who can comment can make it long.
+    if (lengths.reduce((sum, length) => sum + length, 0) > MAX_ISSUE_LENGTH) {
+      throw new InputError(
+        "unusable",
+        `Issue #${String(input.number)} and its comments are too long to draft a brief from. Stop this run, and start another with the parts that matter.`,
+      );
+    }
+    const cleaned: BriefMaterial[] = [];
+    for (const { source, trust, content } of loaded) {
+      cleaned.push({
+        ...{ source: { ...source, label: removeSecrets(source.label) }, trust },
+        content:
+          content.type === "text"
+            ? { type: "text", text: await removeSecretsInLong(content.text) }
+            : content,
+      });
+    }
     await saveArtifact(this.#database, runId, {
       ...{ id, mediaType: "application/json", isChecked: true },
       content: new TextEncoder().encode(JSON.stringify(cleaned)),

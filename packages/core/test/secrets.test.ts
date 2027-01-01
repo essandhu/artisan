@@ -4,6 +4,7 @@ import {
   hasSecretInLong,
   removeSecrets,
   removeSecretsFromJson,
+  removeSecretsInLong,
   SecretStream,
 } from "@artisan/core";
 import { describe, expect, it } from "vitest";
@@ -418,6 +419,19 @@ describe("removing secrets from text that arrives in pieces", () => {
       const text = `${plain.slice(0, 31_990)}\n${around.replace("@@", secret)}\n${plain}`;
       expect([name, await hasSecretInLong(text)]).toEqual([name, true]);
     }
+  });
+
+  it("removes the same from a long text, and lets other work go on meanwhile", async () => {
+    const plain = `${"const total = sum(items); ".repeat(1400)}\n`;
+    // Where two pieces of the text meet.
+    const text = `${plain.slice(0, 31_990)}\n${everySecret}\n${plain.repeat(10)}`;
+    let turns = 0;
+    const timer = setInterval(() => turns++);
+    const cleaned = await removeSecretsInLong(text);
+    clearInterval(timer);
+    expect(cleaned).toBe(removeSecrets(text));
+    expect(cleaned).not.toContain(MARK);
+    expect(turns).toBeGreaterThan(5);
   });
 
   it("does not wait for ever for a line or key to end, and still leaves no part of a secret", () => {

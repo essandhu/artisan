@@ -375,7 +375,7 @@ export class SecretStream {
   }
 }
 
-/** How much text `hasSecretInLong` looks through before it lets other work go on. */
+/** How much text these two look through before they let other work go on. */
 const MAX_AT_ONCE = 32_000;
 
 /**
@@ -395,6 +395,21 @@ export async function hasSecretInLong(text: string): Promise<boolean> {
     await new Promise((resolve) => setTimeout(resolve));
   }
   return isChanged(stream.end()) || checked !== text.length;
+}
+
+/**
+ * The same as `removeSecrets`, for a text so long that looking through it takes seconds. Everything
+ * else in the process can go on in between.
+ */
+export async function removeSecretsInLong(text: string): Promise<string> {
+  const stream = new SecretStream();
+  const cleaned: string[] = [];
+  for (let at = 0; at < text.length; at += MAX_AT_ONCE) {
+    cleaned.push(stream.add(text.slice(at, at + MAX_AT_ONCE)));
+    await new Promise((resolve) => setTimeout(resolve));
+  }
+  cleaned.push(stream.end());
+  return cleaned.join("");
 }
 
 /** `API_TOKEN` can be the name of the text after it, but a sentence or a path that ends so is not. */

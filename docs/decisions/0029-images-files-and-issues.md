@@ -13,7 +13,7 @@
 
 **Limits:**
 - Known kinds of secret are removed from text files, names and issues. In an image or a PDF nothing can find them, and they go to the model and into the sandbox. The screen for uploads has to say so (task 12c).
-- A brief can name at most 200 sources. An issue with more than 100 comments is refused.
+- A brief can name at most 200 sources. An issue with more than 100 comments, or with more than a million characters in all, pauses the run.
 - Text that an issue hides in an HTML comment goes to the model as well. The mark then quotes it, which is how a person gets to see it.
 - A damaged or locked PDF is noticed only when the API refuses to count it. That costs nothing, and pauses the run.
 - Uploads are in the database, and go through memory whole. That fits one person on one machine.
