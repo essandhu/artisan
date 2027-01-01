@@ -191,6 +191,12 @@ it.each<[RunCommand, string, unknown]>([
 it.each([
   [409, "not_allowed_now", "CommandRefusedError", "There’s nothing to pause right now."],
   [404, "unknown_run", "CommandRefusedError", "The control plane doesn’t have this run any more."],
+  [
+    409,
+    "old_brief",
+    "CommandRefusedError",
+    "This brief is from an older version of Artisan. Start a new run.",
+  ],
   // Trying again may work, which the screen says for any other error.
   [500, "internal_error", "Error", "Oh no"],
 ])("explains an answer of %i %s", async (status, code, name, message) => {

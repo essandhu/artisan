@@ -274,6 +274,8 @@ function whyRefused(command: RunCommand, code: string): string | null {
       return NOT_NOW[command.type];
     case "stale_brief":
       return "The brief has changed since. Look at it again before you approve it.";
+    case "old_brief":
+      return "This brief is from an older version of Artisan. Start a new run.";
     case "unknown_run":
       return "The control plane doesn’t have this run any more.";
     case "invalid_request":
