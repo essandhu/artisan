@@ -237,7 +237,9 @@ The control plane serves its commands and events over HTTP, on localhost only un
 | Request | What it does |
 | --- | --- |
 | `POST /uploads?name=` | Keeps an image or a file for a day, and returns the input to create a run with |
+| `GET /repos` | Lists the repos that a run can start in, with where their agents may look things up |
 | `POST /runs` | Creates a run, and starts drafting its brief |
+| `GET /runs/{id}/uploads/{upload}` | Gives back an image or a file that the run was given |
 | `GET /runs/{id}/brief` | Gives the newest version of the brief |
 | `POST /runs/{id}/brief` | Saves the next version, and names the one it replaces |
 | `POST /runs/{id}/approve` | Approves the brief version seen, with limits |
@@ -457,13 +459,21 @@ Every view answers one question and offers an action. Diffs, logs and prompts st
 
 The repo map links four things: an element on screen, the file that renders it, the task changing that file, and the person or agent responsible. It is for seeing and navigating work, not for editing files.
 
+### Starting a run
+
+The first page takes what should be built: words, images, files and issues of the chosen repo. It also takes the budget and the time. The brief is then drafted on the run's own page, which stays the same page from the first draft to the pull request ([decision 30](decisions/0030-brief-screens.md)).
+
+The brief is the first tab of the live view until the work begins. Each item shows where it is from: words that were found in a source, an image or a PDF that could not be checked, a suggestion by Claude, or the person. What the run was given stands beside it in the activity list. Changing an item saves a new version at once. The panel that asks for approval also asks for the budget and the time, and holds back while a change is open.
+
+Every page has the same links at the top, so none is a dead end.
+
 ### Live run
 
 The live run view answers its question three times, each with more detail:
 
 - **A headline** says what the run is doing, with the current action under it.
 - **A chart** shows time from left to right, with one row each for the person, reading, editing, running commands and checks. Each phase is a column, and phases still to come are dashed. A sentence above it says the same in words.
-- **An activity list** holds every step in order, beside tabs for the preview, the changed files and the checks.
+- **An activity list** holds every step in order, beside tabs for the brief, the preview, the changed files and the checks.
 
 When a run needs a person, one outlined panel says what for and offers the way on. Spending stays behind a Usage button until a limit stops the run, because a running total on every screen discourages people from doing more.
 

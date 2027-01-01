@@ -1,16 +1,19 @@
 import {
+  DEFAULT_LIMITS,
   editBrief,
   type ActiveStatus,
   type Brief,
   type BriefEdit,
   type Limits,
   type PreviewElement,
+  type RepoSummary,
   type RunInput,
   type UploadInput,
 } from "@artisan/core";
 import {
   inTransaction,
   joinTransaction,
+  listRepos,
   lockMonth,
   lockRun,
   modelLedger,
@@ -19,6 +22,7 @@ import {
   readActiveRuns,
   readApprovedBrief,
   readBrief,
+  readKeptUpload,
   readMessage,
   readMonthBudget,
   readRun,
@@ -37,6 +41,7 @@ import {
   type FeedPosition,
   type RunView,
   type Transaction,
+  type Upload,
 } from "@artisan/db";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { NodePostgresDataSource } from "@dbos-inc/node-pg-datasource";
@@ -49,9 +54,6 @@ import { dollars, LEAST_ATTEMPT_MICRO_USD, system } from "./records.ts";
 import { RunWorkflow } from "./run-workflow.ts";
 import type { Transact } from "./transact.ts";
 import { sourceVersion } from "./version.ts";
-
-/** Eight sandboxes cover three rounds of building and checking, with two spare. */
-export const DEFAULT_LIMITS: Limits = { microUsd: 1_000_000, minutes: 60, sandboxes: 8 };
 
 const DEFAULT_TIMING: Timing = {
   pollMs: 1000,
@@ -88,6 +90,8 @@ export interface ControlPlane {
    * upload's idempotency key. Its kind is found from its content.
    */
   upload(upload: { id: string; name: string; content: Uint8Array }): Promise<UploadInput>;
+  /** The repos that a run can start in. */
+  listRepos(): Promise<RepoSummary[]>;
   /** The run's id is its idempotency key. Drafting its brief starts at once. */
   createRun(run: {
     runId: string;
@@ -105,6 +109,8 @@ export interface ControlPlane {
     /** What it is about, when it was written on the preview. */
     element?: PreviewElement;
   }): Promise<void>;
+  /** An image or a file that the run was given, as it was kept. */
+  readUpload(runId: string, id: string): Promise<Upload>;
   /** The newest version of the run's brief. */
   readBrief(runId: string): Promise<{ version: number; brief: Brief }>;
   /** Saves the next version, while the brief waits for approval. */
@@ -421,6 +427,8 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
       const { status, stretch } = await readRun(pool, runId);
       if (status === "drafting" && stretch === 0) await startWork(runId, 0);
     },
+    listRepos: () => listRepos(pool),
+    readUpload: (runId, id) => readKeptUpload(pool, runId, id),
     readBrief: (runId) => readBrief(pool, runId),
     editBrief: (key, { runId, userId, ...edit }) =>
       inTransaction(pool, async (tx) => {

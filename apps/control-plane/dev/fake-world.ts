@@ -9,8 +9,10 @@ import type {
   AgentRef,
   AgentRunner,
   AgentWork,
+  BriefDraft,
   CodeTransfer,
   Integrator,
+  NumberedMaterial,
   PreviewUrl,
   SandboxProvider,
   SandboxRef,
@@ -20,7 +22,7 @@ import type {
 import { FakeAgentRunner, type RecordedAttempt } from "@artisan/runner";
 import { FakeSandboxProvider } from "@artisan/sandbox";
 
-import { noIssues, PlainBriefWriter } from "./plain-brief-writer.ts";
+import { noIssues, plainDraft, PlainBriefWriter } from "./plain-brief-writer.ts";
 
 /** Where the fake repo keeps its app, which is a single page. */
 const PAGE = "index.html";
@@ -150,6 +152,20 @@ class RepeatingRunner implements AgentRunner {
   }
 }
 
+/** A plain brief with something in each list, so that there is something to try in the browser. */
+function fakeDraft(sources: NumberedMaterial[]): BriefDraft {
+  const own = (text: string) => ({ text, source: "", quote: "" });
+  return {
+    ...plainDraft(sources),
+    criteria: [own("The checks of this repo pass.")],
+    constraints: [own("Leave everything else as it is.")],
+    questions: [own("Should this also work on a phone?")],
+    references: sources
+      .filter(({ content }) => content.type !== "text")
+      .map(({ id, source }) => ({ ...own(`${source.label} shows what is meant.`), source: id })),
+  };
+}
+
 /** Everything outside the control plane, in memory. `speed` 10 plays ten times as fast. */
 export function fakeWorld(attempt: RecordedAttempt, speed: number) {
   const timeline = attempt.timeline.map(({ atMs, event }) => ({
@@ -198,7 +214,7 @@ export function fakeWorld(attempt: RecordedAttempt, speed: number) {
     code,
     integrator,
     sandboxes,
-    briefWriter: new PlainBriefWriter(() => delay(1000 / speed)),
+    briefWriter: new PlainBriefWriter(() => delay(1000 / speed), fakeDraft),
     issues: noIssues,
   };
 }

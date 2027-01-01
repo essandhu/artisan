@@ -33,5 +33,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [27](0027-web-reader.md) | Let Claude's own web tools do the looking up, in a request that holds only the question |
 | [28](0028-brief-drafting.md) | Draft a brief with one request that sees only its sources, and let the harness say where each item is from |
 | [29](0029-images-files-and-issues.md) | Keep what a run was given, take its kind from its content, and mark what nobody could check |
+| [30](0030-brief-screens.md) | Show the brief on the run's own page, and change one item at a time |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.

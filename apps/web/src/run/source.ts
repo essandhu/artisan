@@ -1,4 +1,12 @@
-import type { AgentTextChunk, Limits, PreviewElement, PreviewState, RunEvent } from "@artisan/core";
+import type {
+  AgentTextChunk,
+  Brief,
+  BriefEdit,
+  Limits,
+  PreviewElement,
+  PreviewState,
+  RunEvent,
+} from "@artisan/core";
 
 /**
  * What a person can ask of a run. The ids are idempotency keys, so sending a command again does
@@ -6,11 +14,17 @@ import type { AgentTextChunk, Limits, PreviewElement, PreviewState, RunEvent } f
  */
 export type RunCommand =
   | { type: "approve"; key: string; briefVersion: number; limits: Limits }
+  | { type: "edit_brief"; key: string; edit: BriefEdit }
   | { type: "steer"; messageId: string; text: string; element?: PreviewElement }
   | { type: "pause"; key: string }
   | { type: "stop"; key: string }
   | { type: "resume"; key: string }
   | { type: "change_limits"; key: string; limits: Limits };
+
+export interface BriefVersion {
+  version: number;
+  brief: Brief;
+}
 
 export interface RunFeed {
   events: RunEvent[];
@@ -31,6 +45,13 @@ export interface RunSource {
   subscribe(onChange: () => void): () => void;
   /** Rejects with `CommandRefusedError` when the run cannot do it. */
   send(command: RunCommand): Promise<void>;
+  /**
+   * Gives the newest version of the brief. Rejects with `CommandRefusedError` when there never will
+   * be one to show.
+   */
+  readBrief?(): Promise<BriefVersion>;
+  /** Where an image or a file is that the run was given. */
+  uploadUrl?(id: string): string;
   /** Starts the app that the agent at work is changing, and says where to see it. */
   openPreview?(): Promise<PreviewState>;
 }

@@ -361,34 +361,41 @@ it("ends a download that is too large or too slow, and keeps nothing of it", asy
   expect(await show("count-objects")).toBe("0 objects, 0 kilobytes\n");
 });
 
-it("downloads one repo for many runs at once, and counts each download by itself", async () => {
-  const noise = Buffer.from(Array.from({ length: 150_000 }, () => Math.random() * 256));
-  await origin.commit({ "noise.bin": noise });
-  const limits = {
-    changes: { files: 10, bytes: 1_000_000 },
-    download: { bytes: 250_000, copyBytes: 1_000_000, ms: 30_000 },
-  };
-  const { sandbox, load, save } = start(
-    saying([{ path: "work", content: noise.toString("hex") }]),
-    { limits },
-  );
-  for (let round = 0; round < 5; round++) {
-    // Each round has something new to fetch.
-    await origin.commit({ "README.md": `${String(round)}\n` });
-    const refs = await Promise.all(Array.from({ length: 6 }, sandbox));
-    await Promise.all(refs.map((ref) => load(ref)));
-  }
+// It makes about 40 copies with real Git, which takes some seconds when other tests run beside it.
+it(
+  "downloads one repo for many runs at once, and counts each download by itself",
+  { timeout: 30_000 },
+  async () => {
+    const noise = Buffer.from(Array.from({ length: 150_000 }, () => Math.random() * 256));
+    await origin.commit({ "noise.bin": noise });
+    const limits = {
+      changes: { files: 10, bytes: 1_000_000 },
+      download: { bytes: 250_000, copyBytes: 1_000_000, ms: 30_000 },
+    };
+    const { sandbox, load, save } = start(
+      saying([{ path: "work", content: noise.toString("hex") }]),
+      { limits },
+    );
+    for (let round = 0; round < 5; round++) {
+      // Each round has something new to fetch.
+      await origin.commit({ "README.md": `${String(round)}\n` });
+      const refs = await Promise.all(Array.from({ length: 6 }, sandbox));
+      await Promise.all(refs.map((ref) => load(ref)));
+    }
 
-  const ref = await sandbox();
-  await load(ref);
-  expect(await save(ref)).not.toBeNull();
-  // The saved work is now larger than a download may be.
-  await load(await sandbox());
-  const strict = start(saying([]), {
-    limits: { ...limits, download: { ...limits.download, copyBytes: 200_000 } },
-  });
-  await expect(strict.load(await strict.sandbox())).rejects.toThrow("Finish or stop some of them");
-});
+    const ref = await sandbox();
+    await load(ref);
+    expect(await save(ref)).not.toBeNull();
+    // The saved work is now larger than a download may be.
+    await load(await sandbox());
+    const strict = start(saying([]), {
+      limits: { ...limits, download: { ...limits.download, copyBytes: 200_000 } },
+    });
+    await expect(strict.load(await strict.sandbox())).rejects.toThrow(
+      "Finish or stop some of them",
+    );
+  },
+);
 
 it("deletes a copy only once no unfinished run needs it", async () => {
   const runId = randomUUID();

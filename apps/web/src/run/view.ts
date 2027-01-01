@@ -110,6 +110,8 @@ export interface Usage {
 /** Everything the screen shows about a run. */
 export interface RunView {
   title: string;
+  /** What the person gave it to start from, and when. */
+  given: { inputs: RunInput[]; at: number };
   repoId: string;
   status: RunStatus;
   requested: "pause" | "stop" | null;
@@ -169,11 +171,18 @@ function hasPassed(view: RunView): boolean {
   return check?.result === "passed";
 }
 
-const titleOf = (input: RunInput | undefined): string => {
-  if (input?.kind === "text") return input.text;
-  if (input?.kind === "github-issue") return `Issue #${String(input.number)} in ${input.repo}`;
-  return "New run";
-};
+const MAX_TITLE = 120;
+
+/** The first line that was typed, or the issue. Once there is a brief, it has a title of its own. */
+function titleOf(inputs: RunInput[]): string {
+  for (const input of inputs) {
+    if (input.kind !== "text") continue;
+    const line = input.text.trim().split("\n")[0]?.trim() ?? "";
+    if (line !== "") return line.length > MAX_TITLE ? `${line.slice(0, MAX_TITLE - 1)}…` : line;
+  }
+  const issue = inputs.find((input) => input.kind === "github-issue");
+  return issue ? `Issue #${String(issue.number)} in ${issue.repo}` : "New run";
+}
 
 /** What two changes to one file amount to. */
 function combine(
@@ -205,7 +214,7 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
   if (first?.type !== "run.created") throw new Error("A run starts with run.created");
 
   let state: RunState | null = null;
-  let title = titleOf(first.payload.inputs[0]);
+  let title = titleOf(first.payload.inputs);
   let limits = first.payload.limits;
   let sandboxes = 0;
   let briefVersion: number | null = null;
@@ -466,6 +475,7 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
   if (!state) throw new Error("A run has at least one event");
   return {
     title,
+    given: { inputs: first.payload.inputs, at: Date.parse(first.at) },
     repoId: first.payload.repoId,
     status: state.status,
     requested: "requested" in state ? state.requested : null,
@@ -497,6 +507,10 @@ export function messagingOf({ status, requested }: RunView): "open" | "later" | 
   if (status === "running" || status === "paused") return "open";
   return status === "checking" ? "later" : "over";
 }
+
+/** Whether an agent has started on the work that the brief describes. */
+export const hasBegun = (view: RunView): boolean =>
+  view.segments.some((segment) => segment.kind === "attempt" && segment.phase !== "brief");
 
 /** The agent that is changing the app right now. */
 export function workingAgent(view: RunView): string | null {

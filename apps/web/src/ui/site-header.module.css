@@ -1,0 +1,85 @@
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
+  min-height: 56px;
+  padding: 0 48px;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+}
+
+.where {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  color: var(--muted);
+}
+
+.where > * {
+  white-space: nowrap;
+}
+
+.where span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.where a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.note {
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+}
+
+.nav,
+.tools {
+  display: flex;
+  align-items: center;
+}
+
+.nav {
+  flex: 1 0 auto;
+}
+
+.nav a[aria-current="page"] {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 8px;
+}
+
+/* The links and tools get a line of their own, in the same order. */
+@media (max-width: 760px) {
+  .header {
+    padding: 0 18px;
+  }
+
+  .where {
+    flex-basis: 100%;
+  }
+
+  .nav {
+    margin-left: -8px;
+  }
+
+  .tools {
+    margin-right: -8px;
+  }
+
+  .nav a,
+  .tools button {
+    padding: 0 8px;
+  }
+}

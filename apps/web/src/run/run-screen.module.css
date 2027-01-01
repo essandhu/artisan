@@ -1,51 +1,3 @@
-.header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 56px;
-  padding: 0 48px;
-  border-bottom: 1px solid var(--line);
-  font-size: 15px;
-}
-
-.where {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  color: var(--muted);
-}
-
-.where > * {
-  white-space: nowrap;
-}
-
-.where span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.where a {
-  display: flex;
-  align-items: center;
-  min-height: 44px;
-  color: var(--ink);
-  font-size: 17px;
-  font-weight: 800;
-  text-decoration: none;
-}
-
-.note {
-  padding-left: 12px;
-  border-left: 1px solid var(--line);
-}
-
-.tools {
-  display: flex;
-  align-items: center;
-}
-
 .main {
   display: flex;
   flex-direction: column;
@@ -189,24 +141,12 @@
   }
 
   /* What the agent makes comes before the list of how. */
-  .columns[data-preview="true"] .results {
+  .columns[data-results-first="true"] .results {
     order: -1;
   }
 }
 
 @media (max-width: 640px) {
-  .header {
-    padding: 0 8px 0 18px;
-  }
-
-  .note {
-    display: none;
-  }
-
-  .tools button {
-    padding: 0 8px;
-  }
-
   .main {
     gap: 24px;
     padding: 22px 18px 36px;

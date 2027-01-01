@@ -8,6 +8,8 @@ const MAX_TITLE = 200;
 const MAX_ITEM = 2000;
 const MAX_QUOTE = 1000;
 const MAX_ITEMS = 30;
+/** How much a person can write in a brief. */
+export const BRIEF_ROOM = { title: MAX_TITLE, item: MAX_ITEM, items: MAX_ITEMS };
 /** Fewer characters than this would be found in almost any text, and so would show nothing. */
 const LEAST_QUOTE = 8;
 
@@ -45,8 +47,8 @@ const originSchema = z.discriminatedUnion("kind", [
 export type BriefOrigin = z.infer<typeof originSchema>;
 
 const itemSchema = z.strictObject({
-  /** Stays the same from one version of the brief to the next. */
-  id: z.string().regex(/^(goal|[a-z][1-9]\d{0,5})$/),
+  /** Stays the same from one version of the brief to the next, and is never given out again. */
+  id: z.string().regex(/^(goal|[a-z][1-9]\d{0,8})$/),
   text: text(MAX_ITEM),
   from: originSchema,
 });
@@ -165,13 +167,15 @@ export function toBrief(given: BriefDraft, sources: NumberedMaterial[]): Brief |
 export function editBrief(brief: Brief, given: BriefEdit): Brief {
   const edit = briefEditSchema.parse(removeSecretsFromJson(given));
   const from: BriefOrigin = { kind: "edited" };
+  // Each version has ids of its own to give, so an open change cannot hit an item that replaced its
+  // own. A list never has as many as 100 items.
+  const firstId = edit.briefVersion * 100;
   const listOf = (name: ListName): BriefItem[] => {
     const before = new Map(brief[name].map((item) => [item.id, item]));
     const taken = new Set<string>();
-    let last = Math.max(0, ...brief[name].map(({ id }) => Number(id.slice(1))));
-    return edit[name].map(({ id, text }) => {
+    return edit[name].map(({ id, text }, i) => {
       const old = id !== undefined && !taken.has(id) ? before.get(id) : undefined;
-      if (!old) return { id: `${LISTS[name]}${String(++last)}`, text, from };
+      if (!old) return { id: `${LISTS[name]}${String(firstId + i)}`, text, from };
       taken.add(old.id);
       return old.text === text ? old : { id: old.id, text, from };
     });

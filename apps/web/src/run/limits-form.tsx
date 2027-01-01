@@ -8,7 +8,7 @@ import type { PerLimit } from "./words.ts";
 import { formatMoney, parseMoney, problemWith } from "./words.ts";
 import type { Usage } from "./view.ts";
 
-const parseCount = (typed: string): number | null =>
+export const parseCount = (typed: string): number | null =>
   /^\s*[1-9]\d{0,5}\s*$/.test(typed) ? Number(typed) : null;
 
 /** Asks for the limits that `fields` names, starting from `suggested`. */
@@ -20,12 +20,18 @@ export function LimitsForm(props: {
   check: PerLimit | "changed";
   /** What the budget must have left, if more than any new work needs. */
   neededMicroUsd?: number;
+  /** What to call the two fields, if these are not new limits for a run that has some. */
+  labels?: { money: string; time: string };
   /** For a form that replaces the button that opened it. */
   takesFocus?: boolean;
   children: ReactNode;
   onSubmit: (limits: Limits) => void;
 }) {
-  const { suggested, fields } = props;
+  const {
+    suggested,
+    fields,
+    labels = { money: "New budget", time: "New time limit, in minutes" },
+  } = props;
   const [money, setMoney] = useState(formatMoney(suggested.microUsd));
   const [minutes, setMinutes] = useState(String(suggested.minutes));
   const [sandboxes, setSandboxes] = useState(String(suggested.sandboxes));
@@ -77,8 +83,8 @@ export function LimitsForm(props: {
         submit();
       }}
     >
-      {fields.money && field("New budget", money, setMoney, true)}
-      {fields.time && field("New time limit, in minutes", minutes, setMinutes)}
+      {fields.money && field(labels.money, money, setMoney, true)}
+      {fields.time && field(labels.time, minutes, setMinutes)}
       {fields.sandboxes && field("New sandbox limit", sandboxes, setSandboxes)}
       {props.children}
       <p id={problemId} role="alert" className={styles.problem}>

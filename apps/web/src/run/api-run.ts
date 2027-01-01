@@ -1,6 +1,12 @@
 import type { AgentTextChunk, ApiAddresses, Commands, PreviewState, RunEvent } from "@artisan/core";
 
-import { CommandRefusedError, type RunCommand, type RunFeed, type RunSource } from "./source.ts";
+import {
+  CommandRefusedError,
+  type BriefVersion,
+  type RunCommand,
+  type RunFeed,
+  type RunSource,
+} from "./source.ts";
 
 /** How often the clock moves. The screen shows whole seconds. */
 const TICK_MS = 1000;
@@ -87,6 +93,21 @@ export class ApiRun implements RunSource {
     const reason = this.#isOver ? "This run has ended." : whyRefused(command, error.code);
     if (reason !== null) throw new CommandRefusedError(reason);
     throw new Error(error.message);
+  }
+
+  async readBrief(): Promise<BriefVersion> {
+    const response = await fetch(`${this.#commands}/brief`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(COMMAND_MS),
+    });
+    if (response.ok) return (await response.json()) as BriefVersion;
+    const { error } = (await response.json()) as { error: { code: string; message: string } };
+    if (error.code === "old_brief") throw new CommandRefusedError(OLD_BRIEF);
+    throw new Error(error.message);
+  }
+
+  uploadUrl(id: string): string {
+    return `${this.#commands}/uploads/${encodeURIComponent(id)}`;
   }
 
   async openPreview(): Promise<PreviewState> {
@@ -237,7 +258,7 @@ const pause = (ms: number, signal: AbortSignal) =>
 
 type Request = {
   [K in keyof Commands]: { name: K; body: Commands[K] };
-}[Exclude<keyof Commands, "create" | "monthLimit" | "brief">];
+}[Exclude<keyof Commands, "create" | "monthLimit">];
 
 function toRequest(command: RunCommand): Request {
   switch (command.type) {
@@ -245,6 +266,8 @@ function toRequest(command: RunCommand): Request {
       const { briefVersion, limits } = command;
       return { name: "approve", body: { briefVersion, limits } };
     }
+    case "edit_brief":
+      return { name: "brief", body: command.edit };
     case "steer": {
       const { text, element } = command;
       return { name: "messages", body: { text, ...(element && { element }) } };
@@ -260,6 +283,7 @@ function toRequest(command: RunCommand): Request {
 
 const NOT_NOW: Record<RunCommand["type"], string> = {
   approve: "This brief isn’t waiting for approval any more.",
+  edit_brief: "This brief can’t be changed any more.",
   steer: "The agent can’t get a message right now.",
   pause: "There’s nothing to pause right now.",
   stop: "This run is already stopping.",
@@ -267,15 +291,19 @@ const NOT_NOW: Record<RunCommand["type"], string> = {
   change_limits: "The limits can’t be changed right now.",
 };
 
+const OLD_BRIEF = "This brief is from an older version of Artisan. Start a new run.";
+
 /** Says it for a person. Null when sending the command again may work. */
 function whyRefused(command: RunCommand, code: string): string | null {
   switch (code) {
     case "not_allowed_now":
       return NOT_NOW[command.type];
     case "stale_brief":
-      return "The brief has changed since. Look at it again before you approve it.";
+      return command.type === "edit_brief"
+        ? "The brief was changed in the meantime, such as in another window. Your words are still here. Look at the newest version, then save again."
+        : "The brief has changed since. Look at it again before you approve it.";
     case "old_brief":
-      return "This brief is from an older version of Artisan. Start a new run.";
+      return OLD_BRIEF;
     case "unknown_run":
       return "The control plane doesn’t have this run any more.";
     case "invalid_request":

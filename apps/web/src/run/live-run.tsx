@@ -1,9 +1,9 @@
 "use client";
 
 import type { ApiAddresses } from "@artisan/core";
-import Link from "next/link";
 import { useCallback, useState, useSyncExternalStore } from "react";
 
+import { SiteHeader } from "../ui/site-header.tsx";
 import { ApiRun } from "./api-run.ts";
 import styles from "./run-screen.module.css";
 import { RunScreen } from "./run-screen.tsx";
@@ -43,11 +43,7 @@ export function LiveRun({ runId, api }: { runId: string; api: ApiAddresses }) {
   const { title, detail } = WAITING[phase];
   return (
     <>
-      <header className={styles.header}>
-        <div className={styles.where}>
-          <Link href="/">Artisan</Link>
-        </div>
-      </header>
+      <SiteHeader />
       <main className={styles.main}>
         <div className={styles.hero}>
           <div role="status">

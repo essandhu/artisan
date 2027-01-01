@@ -11,6 +11,9 @@ const dockerTests = [
   "packages/sandbox/test/provider.test.ts",
 ];
 
+/** These open the web app in a browser, so it is built once for all of them. */
+const browserTests = ["apps/web/test/live-run.test.ts", "apps/web/test/start-run.test.ts"];
+
 export default defineConfig({
   test: {
     projects: [
@@ -19,7 +22,15 @@ export default defineConfig({
           name: "main",
           // ESLint refuses tests in any other file, so change `testFiles` in eslint.config.js with this.
           include: ["test/**/*.test.ts", "{apps,packages}/*/test/**/*.test.ts"],
-          exclude: [...configDefaults.exclude, ...dockerTests],
+          exclude: [...configDefaults.exclude, ...dockerTests, ...browserTests],
+          sequence: { groupOrder: 0 },
+        },
+      },
+      {
+        test: {
+          name: "browser",
+          include: browserTests,
+          globalSetup: "apps/web/test/build-app.ts",
           sequence: { groupOrder: 0 },
         },
       },

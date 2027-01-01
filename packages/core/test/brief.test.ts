@@ -153,12 +153,22 @@ it("keeps the mark of what a person left alone, and marks what they changed", ()
   expect(edited.goal).toEqual({ id: "goal", text: "Another goal", from });
   expect(edited.criteria).toEqual([
     BRIEF.criteria[2],
-    { id: "a4", text: "New", from },
+    { id: "a101", text: "New", from },
     { id: "a1", text: "One, changed", from },
-    { id: "a5", text: "Three", from },
-    { id: "a6", text: "Made up", from },
+    { id: "a103", text: "Three", from },
+    { id: "a104", text: "Made up", from },
   ]);
   expect(edited.sources).toEqual(BRIEF.sources);
+});
+
+it("gives the id of a removed item to no other, so that nobody changes the wrong one", () => {
+  const without = editBrief(BRIEF, editOf(BRIEF, { criteria: [] }));
+  const added = (before: Brief, briefVersion: number) =>
+    editBrief(before, { ...editOf(before, { criteria: [{ text: "New" }] }), briefVersion });
+  const first = added(without, 2);
+  const second = added(editBrief(first, editOf(first, { criteria: [] })), 4);
+  const ids = [BRIEF, first, second].flatMap(({ criteria }) => criteria.map(({ id }) => id));
+  expect(new Set(ids).size).toBe(5);
 });
 
 it("holds no secret, from a model or from a person", () => {
