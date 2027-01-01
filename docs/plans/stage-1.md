@@ -168,12 +168,12 @@ Task 12 was split into four parts on January 1, 2027, which are done in order. H
 
 - [ ] **12c. Screens for a brief. Plan first.** Start a run, and read, edit and approve its brief, with the mouse or the keyboard. The live view approves a brief without showing it so far. Agree a mockup before starting.
   - Needs: 12b
-  - Done when: a person can go from an idea to an approved brief without the API, and sees where each item is from.
+  - Done when: the whole path from an idea to an approved brief works in the browser, by mouse and by keyboard, and shows where each item is from.
 
 - [ ] **12d. Screens for repos and runs.** Add a repo, change its settings, and list runs, which so far open only by their address.
   - Needs: 12c
   - The settings include a preview command and port ([decision 18](../decisions/0018-app-preview.md)), and those for looking things up: the sites, the whole web, and how many questions an attempt may ask, where 0 means off ([decision 27](../decisions/0027-web-reader.md)). The screen says that one lookup can go past the spending limit, with the amounts, and that the person's own API key pays.
-  - Done when: a new repo can be added and used for a run without the database, and a setting that holds a secret is refused ([decision 12](../decisions/0012-api-and-secret-removal.md)).
+  - Done when: a repo can be added and every setting changed there, and a setting that holds a secret is refused ([decision 12](../decisions/0012-api-and-secret-removal.md)).
 
 - [x] **13a. Move code in and out of sandboxes. Plan first.** Implement `CodeTransfer` from `packages/core` with git: download a repo into a copy that the harness keeps, load a commit from it into a sandbox, and save an agent's files as a commit of the harness's own ([decision 23](../decisions/0023-code-transfer.md)).
   - Needs: 9a, 10
