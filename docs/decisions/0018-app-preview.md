@@ -25,7 +25,7 @@ With Chromium 159 and a normal profile, a page with only the policy looked up ev
 - A page gets nothing from other servers, such as fonts or scripts from a public address.
 - Browsers give the page no cookies, because it is a frame from another site. An app that needs them, such as for signing in, does not work in the preview. Local storage works, and starts empty for each agent.
 - The preview needs Chromium 152 or later, which Chrome and Edge are built on. Other browsers show a message in its place.
-- The web app cannot see what happens in the frame, so it goes by the pointer and the Tab key to tell a person from a page that takes the focus. On a touch screen it sees neither. Someone there who goes from the app to the message box and back within six seconds has the app loaded again.
+- The web app cannot see what happens in the frame, so it goes by the pointer and the Tab key to tell a person from a page that takes the focus. On a touch screen it sees neither. Someone there who goes from the app to the message box and back within six seconds has the app loaded again. So does someone who leaves the app with Shift+Tab and clicks in it again within that time, without moving the mouse out of it. A page that takes the focus then looks the same, so this keeps what is typed safe and loses the app's state.
 - A key that is pressed in the few milliseconds before a page that took the focus is reset can be lost.
 - The app shares the sandbox's memory and ports with the agent. If the agent starts the same app, one of the two may not get its port.
 - The gate passes requests on over plain HTTP, which is what the Docker provider needs. A hosted provider with addresses of its own needs more (task 16).
