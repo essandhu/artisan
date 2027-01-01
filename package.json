@@ -15,7 +15,8 @@
     "agent:image": "docker build --tag artisan-agent packages/runner/image",
     "try:agent": "node apps/control-plane/dev/try-agent.ts",
     "try:github": "node apps/control-plane/dev/try-github.ts",
-    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
+    "check": "pnpm check:code && pnpm test",
+    "check:code": "pnpm format:check && pnpm lint && pnpm typecheck",
     "test": "vitest run",
     "lint": "eslint . --max-warnings 0",
     "typecheck": "tsc && tsc -p apps/web && tsc -p apps/control-plane/src/in-page",
@@ -34,6 +35,7 @@
     "prettier": "^3.10.3",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.79.0",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "yaml": "2.9.1"
   }
 }

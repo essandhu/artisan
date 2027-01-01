@@ -155,6 +155,7 @@ it("starts an app that ended again, and says so meanwhile", async () => {
   await runs.until("it was tried again", () => Promise.resolve(starts.length > 2));
   isBroken = false;
   await untilReady(runId);
+  expect((await ask(runId)).state).toBe("ready");
   await runs.stop(runId);
 });
 
@@ -177,6 +178,7 @@ it("starts the app at once after a restart, however often it had failed before",
     // Less than the waits for two of those failures.
     2500,
   );
+  expect((await later.open(runId)).state).toBe("ready");
   later.close();
   await runs.stop(runId);
 });
