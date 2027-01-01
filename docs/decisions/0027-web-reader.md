@@ -1,4 +1,4 @@
-# 26. Let Claude's own web tools do the looking up, in a request that holds only the question
+# 27. Let Claude's own web tools do the looking up, in a request that holds only the question
 
 **Choice:**
 - The reader of [decision 21](0021-web-lookup.md) is one request to Claude Haiku 5.5, with the web search and web fetch tools of the Claude API. Anthropic's servers search and open the pages. Neither the harness nor a sandbox connects to them. `WebReader` in `packages/core` is the interface, and `ClaudeWebReader` in `packages/sandbox` the first reader.

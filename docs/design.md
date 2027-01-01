@@ -156,7 +156,7 @@ The agent's own events come from inside the sandbox, so the control plane checks
 
 The Claude Agent SDK is the first real runner. It runs inside the sandbox as one command, whose output the harness turns into events. Its transcript is kept with the run, and only a later agent of the same run can go on from it ([decision 25](decisions/0025-claude-agent.md)). A fake runner replays recorded runs at normal or full speed, so tests use no tokens. A recording holds the run's event log and each agent's own events. A custom agent loop could later sit behind the same interface and be compared with it.
 
-If the repo's settings list sites to look at, and allow at least one question for each attempt, the agent also has a tool to ask a question about the world outside the repo. The question goes to the egress proxy. The harness checks it, and a `WebReader` that gets only the question and the sites answers it with its sources ([decision 26](decisions/0026-web-reader.md)). The question and the answer are events of the run, so the live run shows them.
+If the repo's settings list sites to look at, and allow at least one question for each attempt, the agent also has a tool to ask a question about the world outside the repo. The question goes to the egress proxy. The harness checks it, and a `WebReader` that gets only the question and the sites answers it with its sources ([decision 27](decisions/0027-web-reader.md)). The question and the answer are events of the run, so the live run shows them.
 
 ### Input source
 
@@ -236,7 +236,7 @@ The control plane serves its commands and events over HTTP, on localhost only un
 | --- | --- |
 | `POST /runs` | Creates a run |
 | `POST /runs/{id}/approve` | Approves the brief version seen, with limits |
-| `POST /runs/{id}/messages` | Steers the run with a message |
+| `POST /runs/{id}/messages` | Steers the run with a message, which can name an element of the preview |
 | `POST /runs/{id}/pause`, `/resume`, `/stop` | Asks the run to pause, resume or stop |
 | `POST /runs/{id}/limits` | Changes the run's limits |
 | `POST /month-limit` | Changes the limit for all runs together |
@@ -327,7 +327,7 @@ Every run has limits on money, time and number of sandboxes. The defaults are $1
 
 In stage 1 a run has one task, so an attempt reserves all that is left of the run's limit, or of the month's if that is less. What it does not spend is released when it ends. Minutes count agents and checks at work, not setup, time when the server was down, or time spent waiting for a person. A sandbox ends 30 minutes after the time that its agent was given, whatever that went on. So an agent also stops, and its work is saved, ten minutes before its sandbox ends. The egress proxy refuses a request whose highest possible cost does not fit in what the attempt has left, and the agent is then stopped. So an attempt never passes its limit, and ends with a little of it unused ([decision 22](decisions/0022-attempt-limits.md)). Budgets count what the proxy measured, even if an agent reports nothing. A request that never ended counts as the most it could have cost.
 
-Looking something up counts against the attempt too. It holds $0.15 while it is under way, and is refused if that does not fit, without stopping the agent. That amount is a guess and not a proven maximum, so a lookup is the one thing that could take an attempt past its limit. In theory that could be by about $5.50. Only one runs at a time for each run. Nothing more is looked up after one that went over, or whose cost is not known. The web app warns of this where a run is approved and under Usage ([decision 26](decisions/0026-web-reader.md)).
+Looking something up counts against the attempt too. It holds $0.15 while it is under way, and is refused if that does not fit, without stopping the agent. That amount is a guess and not a proven maximum, so a lookup is the one thing that could take an attempt past its limit. In theory that could be by about $5.50. Only one runs at a time for each run. Nothing more is looked up after one that went over, or whose cost is not known. The web app warns of this where a run is approved and under Usage ([decision 27](decisions/0027-web-reader.md)).
 
 ### Models and cost
 
@@ -468,19 +468,21 @@ The playback adds real events when a person pauses, stops or resumes, so a recor
 
 The Preview tab shows the app in the agent's sandbox, which changes as the agent edits. The control plane starts the app when the view asks for it, and passes the page on through a gate, because an agent wrote it ([decision 18](decisions/0018-app-preview.md)).
 
+A person can pick an element there and write what should change. The agent gets their words, and the element with its file and component as quoted data ([decision 26](decisions/0026-preview-comments.md)).
+
 ### Several people at once
 
 - **Plans have versions.** Approving or editing names the version seen. If someone has changed it since, the harness rejects the action and shows the difference.
 - **Anyone can steer, pause or stop a run,** and the event log records who did. Starting a run makes you its owner, who is asked first when it pauses.
 - **Overlap warnings cross runs.** If two people's runs touch the same file, both see it before either is merged.
 - **Presence is temporary.** Who is viewing what is shared live and never stored in the event log.
-- **Preview comments attach to an element.** They keep its file, component and a screenshot, and can be sent to the agent as an instruction.
+- **Preview comments attach to an element.** They keep its file and component, and go to the agent with the person's words as the instruction. A screenshot can be added later.
 
 ### Frontend choices
 
 - React Flow draws the plan canvas, and a D3 treemap draws the repo map.
 - Server-sent events carry live updates, and ordinary HTTP requests carry commands.
-- Linking an element to its file uses a development build plugin, so it covers React projects only at first.
+- Linking an element to its file uses what React keeps in development mode, so it covers React projects only at first.
 - The app uses plain CSS modules and a few small components of its own. It is dark unless the person picks light.
 - Every graphic has keyboard access, an equivalent list, and labels or icons as well as color.
 - A recorded sample run is published as a public replay, with private content removed.
@@ -494,12 +496,12 @@ The harness treats everything inside a sandbox as untrusted, including the repo'
 | Code in the sandbox steals a key | Real keys stay in the harness; the egress proxy adds them to matching requests. Sandboxes for checks get none | Code can still spend through the proxy, up to the attempt's limit |
 | Instructions hidden in an issue or file mislead the agent | Outside content is marked as data, people approve the brief, and the agent has little authority | An agent can still be misled into writing bad code, so review matters |
 | Repo content is sent elsewhere | Only listed hosts are reachable, by name and never by IP range. Each repo lists its own for its agents, and its checks do not get them. The agent has no web search. It can ask short questions, which a separate reader that cannot see the repo looks up ([decision 21](decisions/0021-web-lookup.md)) | An allowed host, such as a package registry, could still receive data, and a question can carry a little code to the search provider |
-| A web page misleads the agent | Only the reader sees pages, by default only on sites that the repo lists. It never opens an address from a question, and has nothing to give away. Its answer is short and marked as data ([decision 26](decisions/0026-web-reader.md)) | An answer can still be wrong or harmful, so review matters |
+| A web page misleads the agent | Only the reader sees pages, by default only on sites that the repo lists. It never opens an address from a question, and has nothing to give away. Its answer is short and marked as data ([decision 27](decisions/0027-web-reader.md)) | An answer can still be wrong or harmful, so review matters |
 | The agent weakens its own checks | Workflow comes from main; checks run in a clean sandbox against locked tests | Weak tests still pass weak code |
 | Bad code reaches main | Only the integrator can push, and only to its own branches; main is protected on GitHub | A person can approve a bad change |
 | Files from a sandbox attack the harness | They are only read as data and put in a commit, never written out as files or run. Paths and links that leave the repo, and too much at once, are refused ([decision 23](decisions/0023-code-transfer.md)) | A security bug in git itself, so keep git up to date |
 | Pushed code runs in GitHub Actions before review | Work that changes a workflow or an action is not pushed ([decision 24](decisions/0024-integrator.md)) | Workflows also run scripts and tests that an agent can change, so those that run for `artisan/` branches should get no secrets that matter |
-| A preview page attacks the web app | Each preview has a site of its own, a sandboxed frame, a link that ends with its sandbox, and rules that let the page connect only to its own app ([decision 18](decisions/0018-app-preview.md)) | Anyone on this machine who holds a live link can open it until then |
+| A preview page attacks the web app | Each preview has a site of its own, a sandboxed frame, a link that ends with its sandbox, and rules that let the page connect only to its own app ([decision 18](decisions/0018-app-preview.md)). What it says about an element that a person picks is checked for its form and quoted as data | Anyone on this machine who holds a live link can open it until then. A page can name the wrong element or file |
 
 - **GitHub access:** a GitHub App installed only on chosen repos. Sandboxes get no access, because the harness brings them the code. Downloads use a token that can only read. The integrator gets write access to code and pull requests, and not to GitHub Actions files ([decision 24](decisions/0024-integrator.md)).
 - **Sign-in:** GitHub login with an allowlist of accounts.

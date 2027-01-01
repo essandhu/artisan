@@ -13,6 +13,7 @@ import {
 } from "./agent.ts";
 import { runInputSchema } from "./input.ts";
 import { lookupResultSchema, MAX_LOOKUP_QUESTION } from "./lookup.ts";
+import { previewElementSchema } from "./preview-element.ts";
 import {
   artifactRefSchema,
   commitSchema,
@@ -45,17 +46,19 @@ export const pauseReasonSchema = z.enum([
 export type PauseReason = z.infer<typeof pauseReasonSchema>;
 
 /**
- * Defines version 1 of an event type and who may record it. To change a payload once runs have
- * been recorded, add a new version instead of editing the old one.
+ * Defines an event type and who may record it, in version 1 unless it says otherwise. To change a
+ * payload once runs have been recorded, add a new version instead of editing the old one.
  */
 const event = <
   const T extends string,
   const A extends "user" | "agent" | "system",
   P extends z.ZodType,
+  const V extends number = 1,
 >(
   type: T,
   recordedBy: A[],
   payload: P,
+  version: V = 1 as V,
 ) =>
   z.strictObject({
     runId: id,
@@ -63,13 +66,14 @@ const event = <
     taskId: z.exactOptional(id),
     attemptId: z.exactOptional(id),
     type: z.literal(type),
-    version: z.literal(1),
+    version: z.literal(version),
     payload,
   });
 
 const inTask = { taskId: id };
 const inAttempt = { attemptId: id };
 const note = z.strictObject({ note: z.exactOptional(text(5000)) });
+const message = { messageId: id, text: text(20_000) };
 const branch = text(255);
 const durationMs = count;
 
@@ -137,7 +141,11 @@ export const newRunEventSchema = z.discriminatedUnion("type", [
       .strictObject({ version: positive, replaces: positive })
       .refine((edit) => edit.version > edit.replaces, "version must be higher than replaces"),
   ),
-  event("steer.sent", ["user"], z.strictObject({ messageId: id, text: text(20_000) })),
+  z.discriminatedUnion("version", [
+    event("steer.sent", ["user"], z.strictObject(message)),
+    /** One that was written on the preview, about an element there. */
+    event("steer.sent", ["user"], z.strictObject({ ...message, element: previewElementSchema }), 2),
+  ]),
   event("steer.delivered", ["system"], z.strictObject({ messageId: id })).extend(inAttempt),
 
   // Work.

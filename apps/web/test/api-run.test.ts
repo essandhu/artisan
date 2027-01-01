@@ -163,6 +163,11 @@ const limits = { microUsd: 1, minutes: 1, sandboxes: 1 };
 it.each<[RunCommand, string, unknown]>([
   [{ type: "approve", key: "k", briefVersion: 2, limits }, "approve", { briefVersion: 2, limits }],
   [{ type: "steer", messageId: "k", text: "Hi" }, "messages", { text: "Hi" }],
+  [
+    { type: "steer", messageId: "k", text: "Hi", element: { tag: "h1", page: "/" } },
+    "messages",
+    { text: "Hi", element: { tag: "h1", page: "/" } },
+  ],
   [{ type: "pause", key: "k" }, "pause", {}],
   [{ type: "resume", key: "k" }, "resume", {}],
   [{ type: "stop", key: "k" }, "stop", {}],

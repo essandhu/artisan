@@ -1,13 +1,22 @@
 "use client";
 
-import { useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useId, useState, type ReactNode } from "react";
 
-import { buttonClass } from "../ui/button.ts";
 import { Icon } from "../ui/icon.tsx";
-import { newKey } from "./new-key.ts";
 import styles from "./activity.module.css";
+import { ElementNote } from "./element-note.tsx";
+import { MessageForm } from "./message-form.tsx";
 import type { Send } from "./run-screen.tsx";
-import type { Attempt, AttemptItem, Check, Lookup, Message, RunView, Segment } from "./view.ts";
+import {
+  messagingOf,
+  type Attempt,
+  type AttemptItem,
+  type Check,
+  type Lookup,
+  type Message,
+  type RunView,
+  type Segment,
+} from "./view.ts";
 import {
   agentName,
   attemptStatus,
@@ -26,10 +35,8 @@ export function Activity({ view, send }: { view: RunView; send: Send }) {
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
   // Kept here, so that a half-written message outlives the form.
   const [draft, setDraft] = useState("");
-  const { status, requested } = view;
-  const canMessage = status === "running" || status === "paused";
-  // It stays during the checks, because the work may be sent back to the agent.
-  const hasForm = requested !== "stop" && (canMessage || status === "checking");
+  const { status } = view;
+  const messaging = messagingOf(view);
 
   return (
     <section aria-labelledby="activity" className={styles.activity}>
@@ -55,14 +62,17 @@ export function Activity({ view, send }: { view: RunView; send: Send }) {
           </li>
         ))}
       </ol>
-      {hasForm && (
-        <MessageForm
-          label={status === "paused" ? "Add a message for when it resumes" : "Message the agent"}
-          canSend={canMessage}
-          text={draft}
-          setText={setDraft}
-          send={send}
-        />
+      {messaging !== "over" && (
+        <div className={styles.form}>
+          <MessageForm
+            label={status === "paused" ? "Add a message for when it resumes" : "Message the agent"}
+            placeholder="Tell it what to change"
+            canSend={messaging === "open"}
+            text={draft}
+            setText={setDraft}
+            send={send}
+          />
+        </div>
       )}
     </section>
   );
@@ -192,6 +202,7 @@ function MessageRow({ message }: { message: Message }) {
       <div className={styles.message}>
         <strong>You</strong>
         {!message.isDelivered && <span>Not read yet</span>}
+        {message.element && <ElementNote element={message.element} />}
         <p>{message.text}</p>
       </div>
     </Row>
@@ -244,68 +255,5 @@ function CheckLine({ check }: { check: Check }) {
       <strong>{result ? CHECK_WORDS[result] : "Checks running"}</strong>
       {check.isSentBack && <span>sent back to the agent</span>}
     </p>
-  );
-}
-
-function MessageForm(props: {
-  label: string;
-  canSend: boolean;
-  text: string;
-  setText: Dispatch<SetStateAction<string>>;
-  send: Send;
-}) {
-  const { canSend, text, setText, send } = props;
-  const noteId = useId();
-  const [isSending, setIsSending] = useState(false);
-  /** Kept until the message is accepted, so that trying again cannot send it twice. */
-  const messageId = useRef<string | null>(null);
-
-  const submit = async () => {
-    const message = text.trim();
-    if (message === "" || isSending || !canSend) return;
-    setIsSending(true);
-    messageId.current ??= newKey();
-    const isSent = await send({ type: "steer", messageId: messageId.current, text: message });
-    setIsSending(false);
-    if (!isSent) return;
-    messageId.current = null;
-    // More may have been typed since, and only what was sent may go.
-    setText((now) => (now.startsWith(text) ? now.slice(text.length).trimStart() : now));
-  };
-
-  return (
-    <form
-      className={styles.form}
-      onSubmit={(event) => {
-        event.preventDefault();
-        void submit();
-      }}
-    >
-      <label htmlFor="message">{props.label}</label>
-      {!canSend && <p id={noteId}>You can send this if the work goes back to the agent.</p>}
-      <div>
-        <textarea
-          id="message"
-          rows={1}
-          maxLength={20_000}
-          placeholder="Tell it what to change"
-          value={text}
-          aria-describedby={canSend ? undefined : noteId}
-          onChange={(event) => {
-            setText(event.target.value);
-            // Different words are a different message.
-            messageId.current = null;
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-            event.preventDefault();
-            void submit();
-          }}
-        />
-        <button type="submit" className={buttonClass("accent")} disabled={!canSend}>
-          Send
-        </button>
-      </div>
-    </form>
   );
 }

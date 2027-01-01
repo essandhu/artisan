@@ -1,10 +1,12 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   request,
   type IncomingHttpHeaders,
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
+import { stripTypeScriptTypes } from "node:module";
 import type { Duplex } from "node:stream";
 
 import type { PreviewUrl } from "@artisan/core";
@@ -63,6 +65,20 @@ const NOTHING_ALLOWED = {
 /** They keep the app out of the frame or send reports too. */
 const DIRECTIVES_NOT_PASSED_BACK = ["frame-ancestors", "report-uri", "report-to"];
 
+/** Where each app has the script that lets a person comment on an element of its page. */
+const PICK_PATH = "/__artisan/pick.js";
+/** After the page, where it needs no look at what the app wrote, and moves nothing in it. */
+const PICK_TAG = `\n<script type="module" src="${PICK_PATH}"></script>`;
+let pick: string | undefined;
+const readPick = () =>
+  (pick ??= stripTypeScriptTypes(
+    readFileSync(new URL("./in-page/pick.ts", import.meta.url), "utf8"),
+  ));
+/** An answer from before would come without the script, or make one with it look unchanged. */
+const ABOUT_OLD_ANSWERS = ["if-none-match", "if-modified-since"];
+/** These are about the page as the app sent it. */
+const ABOUT_UNCHANGED_PAGE = ["content-length", "etag", "last-modified", "accept-ranges"];
+
 /** One of ours, whether or not there is still an app behind it. */
 const NAME = /^([0-9a-f]{32})\.localhost(?::\d+)?$/;
 
@@ -114,7 +130,16 @@ export function createPreviewGate(origins: string[]): PreviewGate {
       refuse(res, 403, "A preview cannot use service workers.");
       return;
     }
-    const onward = pass(req, door, without(req.headers, HOP_BY_HOP));
+    if (req.url === PICK_PATH) {
+      const headers = { ...NOTHING_ALLOWED, "content-type": "text/javascript; charset=utf-8" };
+      res.writeHead(200, { ...headers, "cache-control": "no-store" }).end(readPick());
+      return;
+    }
+    // Only what a browser opens as a page gets the script, and not what a page asks for itself.
+    const isPage = /^(document|iframe|frame)$/.test(String(req.headers["sec-fetch-dest"]));
+    const asked = without(req.headers, [...HOP_BY_HOP, ...(isPage ? ABOUT_OLD_ANSWERS : [])]);
+    if (isPage) asked["accept-encoding"] = "identity";
+    const onward = pass(req, door, asked);
     const fail = () => {
       if (res.headersSent) {
         res.destroy();
@@ -131,7 +156,16 @@ export function createPreviewGate(origins: string[]): PreviewGate {
         onward.destroy();
         return;
       }
-      const headers = without(answer.headers, [...HOP_BY_HOP, ...NOT_PASSED_BACK]);
+      const takesScript =
+        isPage &&
+        /^text\/html\b/i.test(answer.headers["content-type"] ?? "") &&
+        /^(identity)?$/i.test(answer.headers["content-encoding"] ?? "");
+      const headers = without(answer.headers, [
+        ...HOP_BY_HOP,
+        ...NOT_PASSED_BACK,
+        ...(takesScript ? ABOUT_UNCHANGED_PAGE : []),
+      ]);
+      if (takesScript) headers["cache-control"] = "no-store";
       const own = policyOf(req.headers.host ?? "", origins);
       headers["connection-allowlist"] = OWN_SERVER_ONLY;
       headers["content-security-policy"] = [own, ...cleanPolicies(answer)];
@@ -146,7 +180,8 @@ export function createPreviewGate(origins: string[]): PreviewGate {
       }
       // An app may keep a stream open for long before it has anything to say.
       res.flushHeaders();
-      answer.pipe(res);
+      answer.pipe(res, { end: !takesScript });
+      if (takesScript) answer.on("end", () => res.end(PICK_TAG));
     });
     onward.on("error", fail);
     // Such as when the app wants to change to another protocol that nobody asked for.

@@ -31,6 +31,29 @@ const allowedActors = (type: string) => {
   return type === "run.paused" ? ["user", "system"] : ["system"];
 };
 
+describe("a message", () => {
+  const element = { tag: "button", page: "/orders", file: "src/app.tsx", line: 3 };
+  const about = (change: object) => ({
+    ...withPayload("steer.sent", { element: { ...element, ...change } }),
+    version: 2,
+  });
+
+  it("says what it is about from version 2", () => {
+    expect(newRunEventSchema.parse(about({}))).toEqual(about({}));
+    expect(accepts(withPayload("steer.sent", { element }))).toBe(false);
+    expect(accepts({ ...examples["steer.sent"], version: 2 })).toBe(false);
+    expect(accepts({ ...examples["run.stopped"], version: 2 })).toBe(false);
+  });
+
+  it("names no file outside the repo, and holds no long text from the page", () => {
+    for (const file of ["/etc/passwd", "../other/app.ts", "a".repeat(501)]) {
+      expect(accepts(about({ file })), file).toBe(false);
+    }
+    expect(accepts(about({ text: "a".repeat(201) }))).toBe(false);
+    expect(accepts(about({ note: "x" }))).toBe(false);
+  });
+});
+
 describe("every event type", () => {
   it("has 30 types", () => {
     expect(all).toHaveLength(30);

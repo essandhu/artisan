@@ -165,6 +165,23 @@ describe("commands", () => {
     expect(people[2]?.payload).toEqual({ messageId, text: "Keep the old order" });
   });
 
+  it("take a message about an element, and no details that it should not have", async () => {
+    const runId = randomUUID();
+    world.script(runId, { attempts: [endless()], speed: "normal" });
+    await runs.begin(runId);
+    await runs.untilEvent(runId, "spend.recorded");
+    const element = { tag: "button", page: "/", text: "Save", file: "src/save.tsx", line: 4 };
+    const comment = (change: object) =>
+      send(`/runs/${runId}/messages`, { text: "Greener", element: { ...element, ...change } });
+    expect((await comment({ file: "../../etc/passwd" })).status).toBe(400);
+    expect((await comment({ note: "x" })).status).toBe(400);
+    expect((await comment({})).status).toBe(204);
+    expect(await runs.find(runId, "steer.sent")).toMatchObject([
+      { version: 2, payload: { text: "Greener", element } },
+    ]);
+    await runs.stop(runId);
+  });
+
   it("act on both runs when two are sent the same key", async () => {
     const [a, b, key] = [randomUUID(), randomUUID(), randomUUID()];
     for (const runId of [a, b]) {

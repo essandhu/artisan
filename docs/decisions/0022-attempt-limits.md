@@ -1,7 +1,7 @@
 # 22. Refuse a request to the model unless the most it could cost fits in the attempt's limit
 
 **Choice:**
-- The egress proxy sends a request only if its highest possible cost fits in what its attempt has left. What requests under way could cost counts as used. So a request that is broken off can take no more than the attempt had reserved, and a limit is never passed. The user chose this over letting one last request go over. Looking something up on the web is the only exception ([decision 26](0026-web-reader.md)).
+- The egress proxy sends a request only if its highest possible cost fits in what its attempt has left. What requests under way could cost counts as used. So a request that is broken off can take no more than the attempt had reserved, and a limit is never passed. The user chose this over letting one last request go over. Looking something up on the web is the only exception ([decision 27](0027-web-reader.md)).
 - An attempt can use only its own model, and nothing once it has ended.
 - The size of a request limits its cost, but is often several times too high. If a request does not fit by its size, the proxy has the API count its tokens, which is free, and assumes 5% more than the count. The count is of what is left after the API clears old content, if the request asks for that.
 - Keeping text in the cache counts at the price for five minutes, unless the request asks for longer.

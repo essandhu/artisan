@@ -6,6 +6,7 @@ import { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
+  SANDBOX_HOME as HOME,
   SandboxError,
   type Command,
   type ExecRef,
@@ -29,7 +30,6 @@ const STDERR = 2;
 const DONE = 3;
 const ERROR = 4;
 const USER = 1000;
-const HOME = "/workspace";
 const STATE = "/artisan";
 const PORT_IN_USE = 4;
 const PORT_TAKEN = 5;

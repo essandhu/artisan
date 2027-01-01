@@ -1,5 +1,6 @@
 "use client";
 
+import type { PreviewElement } from "@artisan/core";
 import Link from "next/link";
 import {
   useCallback,
@@ -21,6 +22,7 @@ import { CommandKeys, type Ask } from "./command-keys.ts";
 import { ApprovalPanel } from "./approval.tsx";
 import { Activity } from "./activity.tsx";
 import { Chart } from "./chart.tsx";
+import { CommentForm } from "./comment.tsx";
 import { PauseAskPanel } from "./pause-ask.tsx";
 import { canKeepIn, Preview, PreviewTools } from "./preview.tsx";
 import { Changes, Checks } from "./results.tsx";
@@ -28,7 +30,7 @@ import styles from "./run-screen.module.css";
 import { CommandRefusedError, type RunSource } from "./source.ts";
 import { UsagePanel } from "./usage.tsx";
 import { usePreview } from "./use-preview.ts";
-import { buildRunView, isActive, workingAgent } from "./view.ts";
+import { buildRunView, isActive, messagingOf, workingAgent } from "./view.ts";
 import { detailOf, headlineOf, pauseAskOf } from "./words.ts";
 
 /** Sends a command, and says whether it was accepted. */
@@ -71,6 +73,21 @@ export function RunScreen(props: {
   const [size, setSize] = useState({ isPhone: false, isFull: false });
   const isPreviewShown = tab === "preview" && preview?.state === "ready" && canKeepIn();
   const isFull = isPreviewShown && size.isFull;
+
+  const messaging = messagingOf(view);
+  // The app that it goes for, because the next agent's app is another one.
+  const [pickingIn, setPickingIn] = useState<string | null>(null);
+  const isPicking = preview?.state === "ready" && preview.url === pickingIn && messaging !== "over";
+  // Kept here, so that a comment outlives the app that it is about.
+  const [picked, setPicked] = useState<{ element: PreviewElement; time: number } | null>(null);
+  const [comment, setComment] = useState("");
+  const commentButton = useRef<HTMLButtonElement>(null);
+  const leavePicking = (hasFocus = true) => {
+    // First, because what has the focus now is about to go.
+    if (hasFocus) commentButton.current?.focus();
+    setPickingIn(null);
+    setPicked(null);
+  };
 
   const send: Send = async (ask) => {
     try {
@@ -216,21 +233,72 @@ export function RunScreen(props: {
               label="Results"
               selected={tab}
               onSelect={setChosenTab}
-              tools={isPreviewShown && <PreviewTools size={size} onChange={setSize} />}
+              tools={
+                isPreviewShown && (
+                  <PreviewTools size={size} onChange={setSize}>
+                    {messaging !== "over" && (
+                      <button
+                        ref={commentButton}
+                        type="button"
+                        className={buttonClass("quiet")}
+                        data-wide
+                        aria-pressed={isPicking}
+                        onClick={() => {
+                          if (isPicking) leavePicking();
+                          else {
+                            // One from an earlier app is not in this one. Its words are kept.
+                            setPicked(null);
+                            setPickingIn(preview.url);
+                          }
+                        }}
+                      >
+                        <Icon name="comment" />
+                        Comment
+                      </button>
+                    )}
+                  </PreviewTools>
+                )
+              }
               tabs={[
                 {
                   id: "preview",
                   label: "Preview",
                   content: (
-                    <Preview
-                      preview={preview}
-                      isPhone={size.isPhone}
-                      empty={
-                        source.openPreview
-                          ? "The app shows here while an agent is working on it."
-                          : "A recorded run has no preview."
-                      }
-                    />
+                    <>
+                      <Preview
+                        pick={
+                          isPicking
+                            ? {
+                                isPicked: picked !== null,
+                                button: commentButton,
+                                onPick: (element) => {
+                                  setPicked({ element, time: Date.now() });
+                                },
+                                onLeave: leavePicking,
+                              }
+                            : null
+                        }
+                        preview={preview}
+                        isPhone={size.isPhone}
+                        empty={
+                          source.openPreview
+                            ? "The app shows here while an agent is working on it."
+                            : "A recorded run has no preview."
+                        }
+                      />
+                      {picked && messaging !== "over" && (
+                        <CommentForm
+                          key={JSON.stringify(picked.element)}
+                          element={picked.element}
+                          pickedAt={picked.time}
+                          canSend={messaging === "open"}
+                          text={comment}
+                          setText={setComment}
+                          send={send}
+                          onClose={leavePicking}
+                        />
+                      )}
+                    </>
                   ),
                 },
                 {

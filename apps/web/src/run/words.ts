@@ -4,6 +4,7 @@ import {
   type ActionKind,
   type Limits,
   type PauseReason,
+  type PreviewElement,
 } from "@artisan/core";
 
 import {
@@ -20,7 +21,7 @@ const MINUTE_MS = 60_000;
 
 export const formatMoney = (microUsd: number): string => `$${(microUsd / 1_000_000).toFixed(2)}`;
 
-/** Shown wherever a person sees or sets what a run may spend. See decision 26 for the amounts. */
+/** Shown wherever a person sees or sets what a run may spend. See decision 27 for the amounts. */
 export const LOOKUP_WARNING =
   "If this repo allows web lookups, one lookup can go past the spending limit, charged to your API key. " +
   `A lookup is estimated to cost about ${formatMoney(LOOKUP_COST.usual)}, and a very long page could in theory make it about ${formatMoney(LOOKUP_COST.worst)}. ` +
@@ -332,4 +333,14 @@ export function problemWith(
   }
   if (short.sandboxes) return `Enter at least ${String(usage.sandboxes + 1)} sandboxes.`;
   return null;
+}
+
+/** An element as a person would point at it, such as `button “Download CSV”`. */
+export const nameElement = ({ tag, text }: PreviewElement): string =>
+  text === undefined ? tag : `${tag} “${text.length > 60 ? `${text.slice(0, 59)}…` : text}”`;
+
+/** Where the element is in the code. Null when the app does not say. */
+export function placeElement({ component, file, line }: PreviewElement): string | null {
+  const where = line === undefined ? file : `${String(file)}:${String(line)}`;
+  return [component, where].filter((part) => part !== undefined).join(" in ") || null;
 }

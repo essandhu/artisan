@@ -17,7 +17,7 @@
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
     "test": "vitest run",
     "lint": "eslint . --max-warnings 0",
-    "typecheck": "tsc && tsc -p apps/web",
+    "typecheck": "tsc && tsc -p apps/web && tsc -p apps/control-plane/src/in-page",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "db:up": "docker compose up --detach --wait",

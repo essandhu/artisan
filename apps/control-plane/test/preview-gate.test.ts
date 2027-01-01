@@ -156,6 +156,45 @@ it("lets the web app show the page, and keeps the page from connecting elsewhere
   expect(JSON.stringify(headers)).not.toMatch(/evil|report/);
 });
 
+it("adds the script for comments to a page, and to nothing that the page asks for", async () => {
+  let got: IncomingMessage["headers"] = {};
+  const page = "<h1>Orders</h1>";
+  let sent: Record<string, string> = {};
+  respond = (req, res) => {
+    got = req.headers;
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", etag: '"1"', ...sent });
+    res.end(page);
+  };
+  const url = gate.open("script", address(), gone.signal);
+  const old = { "if-none-match": '"1"', "accept-encoding": "gzip" };
+  const opened = { ...old, "sec-fetch-dest": "iframe" };
+  sent = { "content-length": String(page.length) };
+  const answer = await ask(url, { headers: opened });
+  const src = /^<h1>Orders<\/h1>\n<script type="module" src="([^"]+)"><\/script>$/.exec(
+    answer.text,
+  );
+  expect(got).not.toHaveProperty("if-none-match");
+  expect(got["accept-encoding"]).toBe("identity");
+  // A page from before, or one that was fetched without the script, must not be used in its place.
+  expect(answer.headers).not.toHaveProperty("etag");
+  expect(answer.headers["cache-control"]).toBe("no-store");
+  expect(answer.headers["connection-allowlist"]).toBe("(response-origin); redirects=allow");
+
+  const script = await ask(new URL(src?.[1] ?? "", url).href);
+  expect(script.headers["content-type"]).toContain("text/javascript");
+  expect(script.headers["connection-allowlist"]).toBe("(response-origin); redirects=allow");
+  expect(script.text).toContain("artisan-picked");
+  expect(script.text).not.toContain("interface ");
+
+  const fetched = await ask(url, { headers: { ...old, "sec-fetch-dest": "empty" } });
+  expect(fetched).toMatchObject({ text: page, headers: { etag: '"1"' } });
+  expect(got).toMatchObject(old);
+  for (const other of [{ "content-type": "image/svg+xml" }, { "content-encoding": "br" }]) {
+    sent = other;
+    expect((await ask(url, { headers: opened })).text).toBe(page);
+  }
+});
+
 it("passes on redirects within the app, and refuses those to another server", async () => {
   respond = (req, res) => {
     res.writeHead(302, { location: decodeURIComponent(req.url?.slice(2) ?? "") }).end();

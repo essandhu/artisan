@@ -1,4 +1,4 @@
-import type { ActiveStatus, Limits, RunInput } from "@artisan/core";
+import type { ActiveStatus, Limits, PreviewElement, RunInput } from "@artisan/core";
 import {
   inTransaction,
   joinTransaction,
@@ -81,6 +81,8 @@ export interface ControlPlane {
     userId: string;
     messageId: string;
     text: string;
+    /** What it is about, when it was written on the preview. */
+    element?: PreviewElement;
   }): Promise<void>;
   approveRun(
     key: string,
@@ -379,17 +381,17 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
           payload: { repoId, inputs, limits },
         });
       }),
-    steerRun: ({ runId, userId, messageId, text }) =>
+    steerRun: ({ runId, userId, messageId, text, element }) =>
       inTransaction(pool, async (tx) => {
         await lockRun(tx, runId);
         if ((await readMessage(tx, runId, messageId)) !== undefined) return;
-        await recordRunEvent(tx, {
-          type: "steer.sent",
-          version: 1,
-          runId,
-          actor: user(userId),
-          payload: { messageId, text },
-        });
+        const sent = { type: "steer.sent", runId, actor: user(userId) } as const;
+        await recordRunEvent(
+          tx,
+          element
+            ? { ...sent, version: 2, payload: { messageId, text, element } }
+            : { ...sent, version: 1, payload: { messageId, text } },
+        );
       }),
     approveRun: command("approve", approve),
     pauseRun: command("pause", pause),

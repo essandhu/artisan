@@ -1,0 +1,8 @@
+.comment {
+  padding-top: 14px;
+}
+
+.quiet {
+  color: var(--muted);
+  font-size: 14px;
+}

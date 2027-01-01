@@ -13,7 +13,7 @@ export const MAX_LOOKUP_PAGES = 20;
 /** A reader has a minute. After longer than this, its answer is lost. */
 export const MAX_LOOKUP_MS = 90_000;
 
-/** What a lookup costs, in millionths of a dollar. People are told all three. See decision 26. */
+/** What a lookup costs, in millionths of a dollar. People are told all three. See decision 27. */
 export const LOOKUP_COST = {
   /** What is expected, mostly for searches. */
   usual: 30_000,
