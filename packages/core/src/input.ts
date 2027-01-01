@@ -2,9 +2,12 @@ import { z } from "zod";
 
 import { artifactRefSchema, positive, text } from "./values.ts";
 
+/** How many characters of text a run can start from. */
+export const MAX_TEXT = 20_000;
+
 /** What a person gives a run to start from. */
 export const runInputSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("text"), text: text(20_000) }),
+  z.strictObject({ kind: z.literal("text"), text: text(MAX_TEXT) }),
   z.strictObject({ kind: z.literal(["image", "file"]), artifact: artifactRefSchema }),
   z.strictObject({
     kind: z.literal("github-issue"),

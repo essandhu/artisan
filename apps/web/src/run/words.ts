@@ -49,6 +49,12 @@ export function formatDuration(ms: number): string {
 export const formatClock = (at: number): string =>
   new Date(at).toLocaleTimeString("en-GB", { hourCycle: "h23" });
 
+/** Why words cannot be sent, or null. A browser would cut them without a word. */
+export const tooLong = (what: string, { length }: string, most: number): string | null =>
+  length <= most
+    ? null
+    : `${what} has ${length.toLocaleString("en")} characters. It can have up to ${most.toLocaleString("en")}.`;
+
 export const plural = (count: number, thing: string): string =>
   `${String(count)} ${thing}${count === 1 ? "" : "s"}`;
 

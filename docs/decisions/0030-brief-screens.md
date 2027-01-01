@@ -3,7 +3,9 @@
 **Choice:**
 - The brief has no page of its own. It is the first tab of the live view, and the one that shows until an agent starts on the work. So a run has one address from its first draft to its pull request, and the same layout.
 - The first page of the web app starts a run. Recorded runs moved to `/recordings`. Every page has the same header with links to both, also those that say that something is missing.
-- A person changes one item at a time, and each change saves the next version of the brief. A change names the version that it began from. If someone else was faster, it is refused, the words stay in the form, and saving again puts them on the newest version. The form also says what the item says by now, or that it is gone, because it stands in the item's place. Nothing else can be changed while a change is being saved.
+- A person changes one item at a time, and each change saves the next version of the brief. A change names the version that it began from. If someone else was faster, it is refused, the words stay in the form, and saving again puts them on the newest version. The form also says what the item says by now, or that it is gone, because it stands in the item's place. Nothing else can be changed while a change is being saved, or while words are not saved yet. If the brief is approved or the run is stopped elsewhere, the words stay on the page to read and copy.
+- No id of an item is given out twice, so that an open change cannot hit an item that replaced its own. New ids are made from the number of the version.
+- Words that are too long are refused with their length, because a browser would cut them without a word.
 - An answer to an open question becomes a constraint, together with its question, because "No" alone says nothing to an agent. It is the question as the person read it, also if someone else changed or removed it meanwhile.
 - A brief can be approved only once it is on the page, and not while a change to it is open.
 - What a person gave is shown from the run's first event. Names and links come from the sources of the brief. Only the originals are fetched, from `GET /runs/{id}/uploads/{upload}`.

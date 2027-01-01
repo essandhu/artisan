@@ -14,6 +14,7 @@ import {
   type ListName,
 } from "./brief-edit.ts";
 import results from "./results.module.css";
+import { tooLong } from "./words.ts";
 import { CommandRefusedError, type BriefVersion } from "./source.ts";
 import type { Ask } from "./command-keys.ts";
 import type { ShownBrief } from "./use-brief.ts";
@@ -77,6 +78,11 @@ export function BriefPanel(props: {
     isAnswer = false,
   ) => {
     if (isSaving) return;
+    if (edit && edit.text !== (edit.isAnswer ? "" : edit.was)) {
+      setEdit({ ...edit, refusal: "Save or cancel this first." });
+      document.querySelector<HTMLElement>(`#${CSS.escape(`${id}-form`)} textarea`)?.focus();
+      return;
+    }
     setNews("");
     setEdit({
       ...{ at, id: item.id, isAnswer, text: isAnswer ? "" : item.text, was: item.text },
@@ -84,10 +90,14 @@ export function BriefPanel(props: {
     });
   };
   const close = ({ at, id: itemId, isAnswer }: OpenEdit) => {
-    setFocusNext([
-      ...(isAnswer ? [] : [itemId === null ? `add-${at}` : `edit-${itemId}`]),
-      `list-${at}`,
-    ]);
+    // Saving takes a while, and someone may have gone on to something else.
+    const form = document.getElementById(`${id}-form`);
+    if (isFocusLost() || form?.contains(document.activeElement)) {
+      setFocusNext([
+        ...(isAnswer ? [] : [itemId === null ? `add-${at}` : `edit-${itemId}`]),
+        `list-${at}`,
+      ]);
+    }
     setEdit(null);
   };
 
@@ -120,7 +130,7 @@ export function BriefPanel(props: {
     const isTitle = at === "title";
     /** What someone else did to the item, which this form hides. */
     const elsewhere = (): string | null => {
-      if (isSaving || itemId === null) return null;
+      if (isSaving || !canEdit || itemId === null) return null;
       if (!old) {
         return `It was removed in the meantime. ${isAnswer ? "Your answer can still be saved." : "Saving adds it again."}`;
       }
@@ -129,9 +139,16 @@ export function BriefPanel(props: {
         : `It was changed in the meantime, and now says “${old.text}”`;
     };
     const save = () => {
+      if (isSaving || !canEdit) return;
       const text = isTitle ? edit.text.replace(/\s+/g, " ").trim() : edit.text.trim();
       if (!isAnswer && old && text === old.text) {
         close(edit);
+        return;
+      }
+      const most = isTitle ? BRIEF_ROOM.title : isAnswer ? roomForAnswer(was) : BRIEF_ROOM.item;
+      const refusal = tooLong("This", text, most);
+      if (refusal !== null) {
+        setEdit({ ...edit, refusal });
         return;
       }
       const change: BriefChange =
@@ -146,11 +163,16 @@ export function BriefPanel(props: {
     };
     return (
       <EditForm
+        id={`${id}-form`}
         label={label}
         text={edit.text}
-        maxLength={isTitle ? BRIEF_ROOM.title : isAnswer ? roomForAnswer(was) : BRIEF_ROOM.item}
         isSaving={isSaving}
-        problem={edit.refusal}
+        isOver={!canEdit}
+        problem={
+          canEdit || isSaving
+            ? edit.refusal
+            : "The brief can’t be changed any more, so this can’t be saved. Close it to see what the brief says."
+        }
         elsewhere={elsewhere()}
         onChange={(text) => {
           setEdit({ ...edit, text });
@@ -160,7 +182,7 @@ export function BriefPanel(props: {
           if (!isSaving) close(edit);
         }}
       >
-        {itemId !== null && old && !isAnswer && at !== "title" && at !== "goal" && (
+        {canEdit && itemId !== null && old && !isAnswer && at !== "title" && at !== "goal" && (
           <button
             type="button"
             className={buttonClass("quiet")}
@@ -191,7 +213,7 @@ export function BriefPanel(props: {
     );
 
   const isOpen = (at: OpenEdit["at"], itemId: string | null) =>
-    canEdit && edit?.at === at && edit.id === itemId;
+    edit?.at === at && edit.id === itemId;
   const title = { id: "title", text: brief.title };
   const { goal } = brief;
 
@@ -228,9 +250,8 @@ export function BriefPanel(props: {
       {LISTS.map(({ name, title, add }) => {
         const items = brief[name];
         // Words for an item that someone else has removed are not lost.
-        const isHomeless =
-          canEdit && edit?.at === name && !items.some((item) => item.id === edit.id);
-        if (items.length === 0 && !canEdit) return null;
+        const isHomeless = edit?.at === name && !items.some((item) => item.id === edit.id);
+        if (items.length === 0 && !canEdit && !isHomeless) return null;
         return (
           <section key={name} aria-labelledby={`${id}-list-${name}`} className={styles.list}>
             <h2 id={`${id}-list-${name}`} tabIndex={-1}>
@@ -292,10 +313,15 @@ const answerLabel = ({ was }: OpenEdit) => `Your answer to “${was}” Both bec
 
 const shorten = (text: string) => (text.length > 80 ? `${text.slice(0, 79)}…` : text);
 
+const isFocusLost = () =>
+  document.activeElement === null || document.activeElement === document.body;
+
 function EditForm(props: {
+  id: string;
   label: string;
   text: string;
-  maxLength: number;
+  /** It can only be read and closed. */
+  isOver: boolean;
   isSaving: boolean;
   problem: string | null;
   elsewhere: string | null;
@@ -307,16 +333,20 @@ function EditForm(props: {
   const id = useId();
   const field = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
+    // The button that opened it is gone. It can also move, while the focus is somewhere else.
+    if (!isFocusLost()) return;
     const { current } = field;
     current?.focus();
     current?.setSelectionRange(current.value.length, current.value.length);
   }, []);
 
   const press = (event: KeyboardEvent) => {
+    // These keys also belong to the suggestions of an input method, such as for Japanese.
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
       props.onCancel();
-    } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    } else if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       props.onSave();
     }
@@ -324,6 +354,7 @@ function EditForm(props: {
 
   return (
     <form
+      id={props.id}
       className={styles.form}
       onSubmit={(event) => {
         event.preventDefault();
@@ -335,9 +366,8 @@ function EditForm(props: {
         ref={field}
         id={`${id}-text`}
         rows={2}
-        maxLength={props.maxLength}
         value={props.text}
-        readOnly={props.isSaving}
+        readOnly={props.isSaving || props.isOver}
         aria-describedby={`${id}-elsewhere ${id}-problem ${id}-keys`}
         aria-invalid={props.problem !== null}
         onChange={(event) => {
@@ -352,20 +382,22 @@ function EditForm(props: {
         {props.problem}
       </p>
       <div className={styles.row}>
-        <button type="submit" className={buttonClass("accent")}>
-          {props.isSaving ? "Saving" : "Save"}
-        </button>
+        {!props.isOver && (
+          <button type="submit" className={buttonClass("accent")}>
+            {props.isSaving ? "Saving" : "Save"}
+          </button>
+        )}
         <button
           type="button"
           className={buttonClass("outline")}
           aria-disabled={props.isSaving}
           onClick={props.onCancel}
         >
-          Cancel
+          {props.isOver ? "Close" : "Cancel"}
         </button>
         {props.children}
         <span id={`${id}-keys`} className={styles.note}>
-          Enter saves, Escape cancels
+          {props.isOver ? "Escape closes" : "Enter saves, Escape cancels"}
         </span>
       </div>
     </form>

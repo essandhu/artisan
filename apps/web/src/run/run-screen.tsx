@@ -76,7 +76,7 @@ export function RunScreen(props: {
     setHadPreview(true);
   }
   const [chosenTab, setChosenTab] = useState<string | null>(null);
-  const tab = chosenTab ?? (isBriefing ? "brief" : hadPreview ? "preview" : "changes");
+  const tab = chosenTab ?? (isBriefing || edit ? "brief" : hadPreview ? "preview" : "changes");
   const [size, setSize] = useState({ isPhone: false, isFull: false });
   const isPreviewShown = tab === "preview" && preview?.state === "ready" && canKeepIn();
   const isFull = isPreviewShown && size.isFull;

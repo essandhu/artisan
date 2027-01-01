@@ -2,6 +2,7 @@
 
 import {
   DEFAULT_LIMITS,
+  MAX_TEXT,
   MAX_UPLOAD_BYTES,
   type ApiAddresses,
   type Limits,
@@ -15,7 +16,14 @@ import { useId, useRef, useState, type ReactNode } from "react";
 import { parseCount } from "../run/limits-form.tsx";
 import { newKey } from "../run/new-key.ts";
 import columns from "../run/run-screen.module.css";
-import { formatMoney, LOOKUP_WARNING, needsOf, parseMoney, problemWith } from "../run/words.ts";
+import {
+  formatMoney,
+  LOOKUP_WARNING,
+  needsOf,
+  parseMoney,
+  problemWith,
+  tooLong,
+} from "../run/words.ts";
 import { buttonClass } from "../ui/button.ts";
 import { useKeptFocus } from "../ui/use-kept-focus.ts";
 import { createRun, StartRefusedError, uploadFile } from "./start-api.ts";
@@ -121,12 +129,14 @@ export function StartForm(props: {
     closeIssue();
   };
 
+  const lengthProblem = tooLong("The description", text.trim(), MAX_TEXT);
   /** What is missing before a brief can be written, or null. */
   const whyNot = (limits: { [K in keyof Limits]: Limits[K] | null }): string | null => {
     if (issue && issue.typed.trim() !== "") return "Add the issue first, or close its field.";
     if (text.trim() === "" && added.length === 0) {
       return "Describe what should be built, or add an image, a file or an issue.";
     }
+    if (lengthProblem !== null) return lengthProblem;
     if (files.some(({ state }) => state.is === "uploading")) {
       return "Wait until every file is uploaded.";
     }
@@ -152,7 +162,8 @@ export function StartForm(props: {
     const why = whyNot(limits);
     setProblem(why);
     if (why !== null) {
-      if (text.trim() === "" && added.length === 0 && !issue?.typed) words.current?.focus();
+      const isEmpty = text.trim() === "" && added.length === 0 && !issue?.typed;
+      if (isEmpty || why === lengthProblem) words.current?.focus();
       return;
     }
     const inputs: RunInput[] = [
@@ -194,7 +205,6 @@ export function StartForm(props: {
           ref={words}
           id={`${id}-text`}
           rows={4}
-          maxLength={20_000}
           value={text}
           onChange={(event) => {
             setText(event.target.value);
@@ -300,8 +310,9 @@ export function StartForm(props: {
                     setIssue({ typed: event.target.value, problem: null });
                   }}
                   onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
                     if (event.key === "Escape") closeIssue();
-                    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+                    if (event.key !== "Enter") return;
                     event.preventDefault();
                     addIssue();
                   }}

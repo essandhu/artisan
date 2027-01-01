@@ -331,7 +331,7 @@ describe("a brief through the API", () => {
       brief: {
         ...first.brief,
         title: "A better title",
-        criteria: [{ id: "a1", text: "Quotes are escaped", from: { kind: "edited" } }],
+        criteria: [{ id: "a100", text: "Quotes are escaped", from: { kind: "edited" } }],
       },
     });
     expect((await runs.events(runId)).at(-1)).toMatchObject({
@@ -350,7 +350,7 @@ describe("a brief through the API", () => {
     await runs.untilOpen(runId);
     expect(world.pullRequests.get(`artisan/${runId}`)?.title).toBe("A better title");
     expect(world.workOf(runId)[0]?.acceptanceCriteria).toEqual([
-      { id: "a1", text: "Quotes are escaped" },
+      { id: "a100", text: "Quotes are escaped" },
     ]);
     const late = send(`/runs/${runId}/brief`, { ...edit, briefVersion: 2 });
     expect(await refusal(await late)).toEqual([409, "not_allowed_now"]);

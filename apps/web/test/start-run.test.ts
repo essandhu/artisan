@@ -367,7 +367,11 @@ describe("starting a run", { timeout: 60_000 }, () => {
     await button(page, "Approve and start").click();
     await problem(page, "Save or cancel your change to the brief first.");
     expect(await runs.status(runId)).toBe("awaiting_approval");
-    // A look at another tab does not lose the words.
+    // Neither another change nor a look at another tab loses the words.
+    await button(page, "Add a check").click();
+    await problem(page, "Save or cancel this first.");
+    await page.locator("textarea:focus").waitFor();
+    expect(await field(page, "Title").inputValue()).toBe("Hold back more");
     await page.getByRole("tab", { name: "Checks" }).click();
     await page.getByRole("tab", { name: "Brief" }).click();
     expect(await field(page, "Title").inputValue()).toBe("Hold back more");
@@ -486,6 +490,101 @@ describe("starting a run", { timeout: 60_000 }, () => {
     await button(page, "Save").click();
     await button(page, "Edit: the title").waitFor();
     expect((await plane.readBrief(runId)).brief.title).toBe("Mine and more");
+  });
+
+  /** Keeps back what is saved to the brief until `go` is called. */
+  const holdSaves = async (page: Page) => {
+    let go = (): void => undefined;
+    const isHeld = new Promise<void>((resolve) => {
+      go = resolve;
+    });
+    await page.route("**/brief", async (route) => {
+      if (route.request().method() !== "GET") await isHeld;
+      await route.continue();
+    });
+    return () => {
+      go();
+    };
+  };
+
+  test("leaves the focus with someone who has moved on, and the form open until it is saved", async () => {
+    const page = await openPage();
+    const runId = await openBrief(page, "Moved on");
+    await changeElsewhere(runId, { questions: [{ text: "On a phone too?" }] });
+    const go = await holdSaves(page);
+    await button(page, "Edit: On a phone too?").click();
+    await button(page, "Remove").click();
+    await button(page, "Saving").waitFor();
+    // Its words are as they were, but there is still something under way.
+    await field(page, "Open questions").press("Enter");
+    await button(page, "Saving").click();
+    await field(page, "Open questions").waitFor();
+    await button(page, "Approve and start").click();
+    await problem(page, "Save or cancel your change to the brief first.");
+
+    await page.getByLabel("Budget").fill("");
+    go();
+    await page.keyboard.type("$1");
+    await expect.poll(() => items(page, "Open questions").count()).toBe(0);
+    await field(page, "Open questions").waitFor({ state: "detached" });
+    await page.keyboard.type("2");
+    expect(await page.getByLabel("Budget").inputValue()).toBe("$12");
+  });
+
+  it("keeps the words when Escape only closes the suggestions of an input method", async ({
+    page,
+  }) => {
+    const escape = (name: string) =>
+      field(page, name).dispatchEvent("keydown", { key: "Escape", isComposing: true });
+    await page.goto(address);
+    await button(page, "Add an issue").click();
+    await field(page, "Number or address").fill("41");
+    await escape("Number or address");
+    expect(await field(page, "Number or address").inputValue()).toBe("41");
+
+    await openBrief(page, "Composed");
+    await button(page, "Edit: the title").click();
+    await field(page, "Title").fill("本の検索");
+    await escape("Title");
+    expect(await field(page, "Title").inputValue()).toBe("本の検索");
+  });
+
+  test("keeps an open change to read and copy after the run was approved elsewhere", async () => {
+    const page = await openPage();
+    const runId = await openBrief(page, "Approved elsewhere");
+    await button(page, "Add a check").click();
+    await field(page, "Done when").fill("Mine");
+    await plane.approveRun(randomUUID(), {
+      ...{ runId, userId: "other", briefVersion: 1 },
+      limits: { microUsd: 1_000_000, minutes: 60, sandboxes: 8 },
+    });
+    await headline(page, "Building");
+    await problem(page, "The brief can’t be changed any more, so this can’t be saved.");
+    const mine = field(page, "Done when");
+    expect(await mine.inputValue()).toBe("Mine");
+    expect(await mine.evaluate((area: HTMLTextAreaElement) => area.readOnly)).toBe(true);
+    await page.locator("textarea:focus").waitFor();
+    expect(await problemsForAccessibility(page)).toEqual([]);
+    await page.keyboard.press("Escape");
+    await mine.waitFor({ state: "detached" });
+    await page.locator("h1:focus, h2:focus").waitFor();
+    await runs.stop(runId);
+  });
+
+  test("says when words are too long, and cuts nothing off", async () => {
+    const page = await openPage();
+    await page.goto(address);
+    await page.getByLabel("Describe it").fill("x".repeat(20_001));
+    await button(page, "Write the brief").click();
+    await problem(page, "The description has 20,001 characters. It can have up to 20,000.");
+    await page.locator("textarea:focus").waitFor();
+    const runId = await openBrief(page, "Too long");
+    await button(page, "Edit: the title").click();
+    await field(page, "Title").fill("x".repeat(201));
+    await button(page, "Save").click();
+    await problem(page, "This has 201 characters. It can have up to 200.");
+    expect((await field(page, "Title").inputValue()).length).toBe(201);
+    expect((await plane.readBrief(runId)).version).toBe(1);
   });
 
   test("makes one run and one change, though the first answers are lost", async () => {
