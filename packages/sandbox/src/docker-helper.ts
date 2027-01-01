@@ -59,6 +59,8 @@ const HEADER_BYTES = 5;
 const CHUNK_BYTES = 64 * 1024;
 /** The longest time a timer can hold, about 24 days. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
+/** What a shell gives for a program that SIGKILL ended, as the system does when memory runs out. */
+const KILLED_CODE = 128 + system.signals.SIGKILL;
 
 /** Starts the program without a shell reading its arguments. */
 const START = `cd -P "$1" || exit 126
@@ -98,13 +100,17 @@ function frame(kind: number, content: Uint8Array): Buffer {
 /**
  * Waits for a pipe that is full or empty. Node makes its standard pipes fail instead of wait once
  * anything touches `process.stdin` or `process.stdout`, which importing `node:process` also does.
+ *
+ * Also waits up to two seconds for memory. When it runs out, calls fail until the command that the
+ * system ended has given its own back, even in a process that the system spares.
  */
-function whenReady(work: () => number): number {
-  for (;;) {
+function whenReady<T>(work: () => T): T {
+  for (let triesForMemory = 400; ;) {
     try {
       return work();
     } catch (error) {
-      if (systemCode(error) !== "EAGAIN") throw error;
+      const code = systemCode(error);
+      if (code !== "EAGAIN" && (code !== "ENOMEM" || triesForMemory-- === 0)) throw error;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
     }
   }
@@ -256,7 +262,9 @@ function writeOnce(path: string, content: string) {
 }
 
 const recordExit = (id: string, exit: Exit) => {
-  writeOnce(`${folderOf(id)}/exit`, JSON.stringify(exit));
+  whenReady(() => {
+    writeOnce(`${folderOf(id)}/exit`, JSON.stringify(exit));
+  });
 };
 
 async function start(id: string) {
@@ -325,15 +333,14 @@ function claim(id: string): boolean {
 
 async function isWatched(id: string): Promise<boolean> {
   if (!existsSync(folderOf(id))) return true;
-  const { connection, gone } = watchSupervisor(id);
-  const answers = new Promise<boolean>((resolve) => {
-    connection.on("connect", () => {
+  return new Promise((resolve) => {
+    const gone = waitUntilUnwatched(id, () => {
       resolve(true);
     });
+    void gone.then(() => {
+      resolve(false);
+    });
   });
-  const isAlive = await Promise.race([answers, gone.then(() => false)]);
-  connection.destroy();
-  return isAlive;
 }
 
 /** Runs `work` with a score that what it starts will keep. Only a process with rights can lower it. */
@@ -372,14 +379,14 @@ async function supervise(id: string) {
     readFileSync(`${folder}/command`, "utf8"),
   ) as StoredCommand;
   const log = openSync(`${folder}/log`, "a");
-  let isFull = false;
+  /** Output with a gap would mislead, so nothing more is kept after one. */
+  let hasGap = false;
   const record = (kind: number) => (data: Uint8Array) => {
-    if (isFull) return;
+    if (hasGap) return;
     try {
       writeAll(log, frame(kind, data));
     } catch {
-      // Output with a gap would mislead, so nothing more is kept.
-      isFull = true;
+      hasGap = true;
       void end({ code: null, reason: "killed" });
     }
   };
@@ -390,19 +397,26 @@ async function supervise(id: string) {
   const end = async (exit: Exit) => {
     if (isEnding) return;
     isEnding = true;
-    if (child?.pid !== undefined) await killAll(child.pid);
-    // The last output may still be on its way. A process that got away could hold it open.
-    await Promise.race([closed, delay(1000)]);
     try {
+      if (child?.pid !== undefined) await killAll(child.pid);
+      // The last output may still be on its way. A process that got away could hold it open.
+      await Promise.race([closed, delay(1000)]);
       rmSync(`${folder}/spare`, { force: true });
-      recordExit(id, exit);
+      // With a gap, the code could pass for the result of a command whose output is whole. Only the
+      // system's own kill is still told, which says that memory may have run out.
+      const isMisleading = hasGap && exit.reason === "exited" && exit.code !== KILLED_CODE;
+      recordExit(id, isMisleading ? { code: null, reason: "killed" } : exit);
     } finally {
-      // Without room for the record this must still end, so that a reader finds out and can try.
+      // Whatever went wrong, this must still end, so that a reader finds out and can try.
       process.exit();
     }
   };
-  // Without this process nothing would keep the command to its time.
-  process.on("uncaughtException", () => void end({ code: null, reason: "killed" }));
+  // Without this process nothing would keep the command to its time. If the cause is that memory ran
+  // out, the system may have just ended the command, so that gets a moment to be noticed first.
+  const endSoon = () => {
+    setTimeout(() => void end({ code: null, reason: "killed" }), 1000);
+  };
+  process.on("uncaughtException", endSoon);
   const fail = (error: unknown) => {
     record(STDERR)(Buffer.from(`${String(error)}\n`));
     return end({ code: 126, reason: "exited" });
@@ -412,6 +426,10 @@ async function supervise(id: string) {
   const server = createServer((connection) => {
     connection.on("error", () => undefined);
     connection.on("data", () => void end({ code: null, reason: "killed" }));
+  });
+  // It could not take a connection for lack of memory. Readers try again.
+  server.on("error", (error) => {
+    if (systemCode(error) !== "ENOMEM") throw error;
   });
   await new Promise<void>((resolve) => server.listen(`${folder}/socket`, resolve));
 
@@ -437,18 +455,29 @@ async function supervise(id: string) {
   closed = new Promise((resolve) => running.on("close", resolve));
   child.stdout?.on("data", record(STDOUT));
   child.stderr?.on("data", record(STDERR));
+  for (const stream of [child.stdout, child.stderr]) {
+    stream?.on("error", () => {
+      hasGap = true;
+      endSoon();
+    });
+  }
   child.on("error", (error) => void fail(error));
   child.on("exit", (code, signal) => {
     // The same number that a shell gives.
     const number = code ?? 128 + (signal ? system.signals[signal] : 0);
     void end({ code: number, reason: "exited" });
   });
-  if (child.pid !== undefined) writeOnce(`${folder}/pid`, String(child.pid));
+  const { pid } = child;
+  if (pid !== undefined) {
+    whenReady(() => {
+      writeOnce(`${folder}/pid`, String(pid));
+    });
+  }
   // Looks from here, because with no process left, nothing that could end the command would start.
   setInterval(() => {
     if (countFreeProcesses() >= MIN_FREE_PROCESSES || isEnding) return;
     record(STDERR)(Buffer.from("The sandbox ran out of processes, so its commands were ended\n"));
-    void end({ code: 128 + system.signals.SIGKILL, reason: "exited" });
+    void end({ code: KILLED_CODE, reason: "exited" });
   }, 250);
   setTimeout(
     () => void end({ code: null, reason: "timed_out" }),
@@ -457,11 +486,11 @@ async function supervise(id: string) {
 }
 
 function listProcesses() {
-  return readdirSync("/proc")
+  return whenReady(() => readdirSync("/proc"))
     .filter((name) => /^\d+$/.test(name))
     .flatMap((name) => {
       try {
-        const line = readFileSync(`/proc/${name}/stat`, "utf8");
+        const line = whenReady(() => readFileSync(`/proc/${name}/stat`, "utf8"));
         // The program's name comes before this, and may hold anything, including brackets.
         const fields = line.slice(line.lastIndexOf(")") + 2).split(" ");
         const [state, parent, , session] = fields;
@@ -523,17 +552,24 @@ function countFreeProcesses(): number {
   return Infinity;
 }
 
-/** Connects to a command's supervisor. The promise settles once the supervisor is gone. */
-function watchSupervisor(id: string): { connection: Socket; gone: Promise<void> } {
-  const connection = connect(`${folderOf(id)}/socket`);
-  connection.on("error", () => undefined);
-  connection.resume();
-  const gone = new Promise<void>((resolve) => {
-    connection.on("close", () => {
-      resolve();
+/**
+ * Waits until a command's supervisor is gone, and calls `onConnect` for each connection to it. A
+ * connection can also fail or end because memory ran out, or because too many others are waiting.
+ * So only the system's answer that nobody listens any more shows that the supervisor is gone.
+ */
+async function waitUntilUnwatched(id: string, onConnect: (connection: Socket) => void = () => {}) {
+  for (;;) {
+    const connection = connect(`${folderOf(id)}/socket`);
+    let problem: unknown;
+    connection.on("error", (error) => (problem = error));
+    connection.on("connect", () => {
+      onConnect(connection);
     });
-  });
-  return { connection, gone };
+    connection.resume();
+    await new Promise((resolve) => connection.on("close", resolve));
+    if (["ECONNREFUSED", "ENOENT"].includes(String(systemCode(problem)))) return;
+    await delay(10);
+  }
 }
 
 /** Ends a command whose supervisor died without saying how it ended, such as for lack of memory. */
@@ -548,9 +584,7 @@ async function endOrphan(id: string) {
 async function kill(id: string) {
   await waitUntilStarted(id);
   if (existsSync(`${folderOf(id)}/exit`)) return;
-  const { connection, gone } = watchSupervisor(id);
-  connection.write("kill");
-  await gone;
+  await waitUntilUnwatched(id, (connection) => connection.write("kill"));
   await endOrphan(id);
 }
 
@@ -565,7 +599,7 @@ async function follow(id: string, afterByte: number) {
   const log = openSync(`${folderOf(id)}/log`, "r");
   let isGone = existsSync(`${folderOf(id)}/exit`);
   if (!isGone) {
-    void watchSupervisor(id).gone.then(() => {
+    void waitUntilUnwatched(id).then(() => {
       isGone = true;
     });
   }
@@ -578,14 +612,15 @@ async function follow(id: string, afterByte: number) {
     const isLast = isGone;
     const { size } = fstatSync(log);
     while (position + HEADER_BYTES <= size) {
-      readSync(log, header, 0, HEADER_BYTES, position);
+      const from = position;
+      whenReady(() => readSync(log, header, 0, HEADER_BYTES, from));
       const length = header.readUInt32BE(1);
       const content = position + HEADER_BYTES;
       if (content + length > size) break;
       const skip = Math.max(0, afterByte - offset);
       if (skip < length) {
         const data = Buffer.alloc(length - skip);
-        readSync(log, data, 0, data.length, content + skip);
+        whenReady(() => readSync(log, data, 0, data.length, content + skip));
         answer(header.readUInt8(), data);
         // Lets the end of the input be noticed while there is a lot to send.
         await delay(0);
