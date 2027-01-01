@@ -36,5 +36,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [30](0030-brief-screens.md) | Show the brief on the run's own page, and change one item at a time |
 | [31](0031-repo-settings.md) | Save all settings of a repo at once, merge what two people changed, and keep what is typed in memory |
 | [32](0032-parallel-check.md) | Run GitHub's check in parallel, with one result that cannot be skipped |
+| [33](0033-real-program.md) | Start everything real with one command, and search each agent's sandbox from outside |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.

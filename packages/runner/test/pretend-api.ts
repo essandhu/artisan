@@ -51,6 +51,13 @@ export class PretendApi {
           response.end(JSON.stringify({ type: "error", error }));
           return;
         }
+        // An agent streams its answers, and the writer of a brief does not.
+        if (!body.stream) {
+          response.writeHead(200, { "content-type": "application/json" });
+          const content = { content: answer, stop_reason: "end_turn", usage: this.usage };
+          response.end(JSON.stringify({ type: "message", model: body.model, ...content }));
+          return;
+        }
         response.writeHead(200, { "content-type": "text/event-stream" });
         for (const event of toEvents(body.model, answer, this.usage)) {
           response.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);

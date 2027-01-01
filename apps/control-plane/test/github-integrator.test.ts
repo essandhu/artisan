@@ -446,6 +446,12 @@ describe("the GitHub App", () => {
     await expect(app.token(repo, "read")).rejects.toMatchObject({ code: "unavailable" });
   });
 
+  it("removes its private key from what is stored, also a part of it", () => {
+    const [, first = "", second = ""] = github.privateKey.split("\n");
+    expect(removeSecrets(`It says ${second}.`)).toBe("It says [removed].");
+    expect(removeSecrets(`${first}\n${second}`)).not.toContain(second);
+  });
+
   it("does not quote a private key that it cannot read", () => {
     const make = () => new GitHubApp({ id: "1", privateKey: "-----BEGIN secret-text" });
     expect(make).toThrow("not a valid .pem file");

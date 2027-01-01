@@ -9,5 +9,7 @@ next-env.d.ts
 .env
 .env.*
 !.env.example
-# What `pnpm try:agent` writes. It may hold private content until someone has read it.
+# Copies of repos that `pnpm dev:real` works on.
+.artisan/
+# What `pnpm try:agent` and `pnpm dev:real` write. It may hold private content until someone has read it.
 trial-results/
