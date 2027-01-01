@@ -559,8 +559,9 @@ describe("a pause", () => {
 });
 
 describe("a stop", () => {
-  const stopsWith = async (runId: string) => {
+  const stopsWith = async (runId: string, afterAsking?: () => void) => {
     await runs.stop(runId);
+    afterAsking?.();
     await runs.untilStatus(runId, "stopped");
     const log = await runs.events(runId);
     expect(log.at(-1)).toMatchObject({ type: "run.stopped", actor: { kind: "user", id: "erick" } });
@@ -574,24 +575,31 @@ describe("a stop", () => {
   });
 
   it("works while drafting, also after a pause", async () => {
-    // A draft that is done before the pause is noticed would wait for approval instead.
-    world.scriptDraft("Draft slowly", {
+    // Each draft waits before its request, because one that is under way would still bring a brief.
+    const held = [1, 2].map(() => ({
+      reached: Promise.withResolvers<undefined>(),
+      released: Promise.withResolvers<undefined>(),
+    }));
+    let drafts = 0;
+    world.scriptDraft("Stop this draft", {
       prepare: async () => {
-        await runs.until("the draft was asked to end", async () => {
-          const last = (await runs.events("stop-draft")).at(-1);
-          return last?.type === "run.pause_requested" || last?.type === "run.stop_requested";
-        });
+        const draft = held[drafts++];
+        draft?.reached.resolve(undefined);
+        await draft?.released.promise;
         return undefined;
       },
     });
-    const inputs = [{ kind: "text" as const, text: "Draft slowly" }];
+    const inputs = [{ kind: "text" as const, text: "Stop this draft" }];
     const run = { runId: "stop-draft", userId: "erick", repoId: "repo-1", inputs };
     await plane.createRun(run);
+    await held[0]?.reached.promise;
     await runs.pause("stop-draft");
+    held[0]?.released.resolve(undefined);
     await runs.untilStatus("stop-draft", "paused");
     await runs.resume("stop-draft");
+    await held[1]?.reached.promise;
     expect(await runs.status("stop-draft")).toBe("drafting");
-    await stopsWith("stop-draft");
+    await stopsWith("stop-draft", () => held[1]?.released.resolve(undefined));
   });
 
   it("ends an agent", async () => {
@@ -981,6 +989,7 @@ describe("a run pauses and says why", () => {
     try {
       await runs.begin("hangs-destroy");
       await runs.untilOpen("hangs-destroy");
+      expect(calls).toBeGreaterThan(1);
     } finally {
       sandboxes.destroy = destroy;
     }
