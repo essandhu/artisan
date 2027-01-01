@@ -1168,6 +1168,11 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
         if (inside) inside.innerHTML = "<button><slot></slot></button>";
       });
       await button(page, "Comment").click();
+      const hint = page.getByRole("status").filter({ hasText: /“|arrow keys/ });
+      for (const words of ["h1 “Orders”", "button “Orders”", "button “Download CSV"]) {
+        await page.keyboard.press("ArrowDown");
+        await hint.getByText(words).waitFor({ timeout: 5000 });
+      }
       // Its edge, because the word on it belongs to the heading.
       const box = await frame.locator("h1 button").boundingBox();
       await page.mouse.click((box?.x ?? 0) + 3, (box?.y ?? 0) + 3);

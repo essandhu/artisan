@@ -81,9 +81,18 @@ function parentOf(element: Element): Element | null {
   return element.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
 }
 
+/** Every element, in the order of the page, also those inside web components. */
+function* elementsIn(parent: Element | ShadowRoot): Generator<Element> {
+  for (const element of parent.children) {
+    yield element;
+    if (element.shadowRoot) yield* elementsIn(element.shadowRoot);
+    yield* elementsIn(element);
+  }
+}
+
 /** The next or the previous element, in the order of the page. */
 function step(by: 1 | -1): Element | null {
-  const all = [...document.body.querySelectorAll("*")].filter(
+  const all = [...elementsIn(document.body)].filter(
     (element) =>
       element === current ||
       ((element.matches(CHOICES) || hasOwnText(element)) &&
