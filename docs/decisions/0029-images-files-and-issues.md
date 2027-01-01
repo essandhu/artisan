@@ -6,7 +6,7 @@
 - A GitHub issue must be from the run's own repo. Its title and text are one source, and each comment is another. Pictures in it are left out. It is fetched when the brief is drafted, by `GitHubIssues` behind `InputSource`, and then kept with the run. So the agent gets what the brief was drafted from, even if the issue has changed since.
 - Everything that the person did not type in Artisan is `outside`, also an issue or a file that they wrote.
 - `unchecked` is a new mark for where an item of a brief is from. The model says that the item is from an image or a PDF, and the harness cannot read those to check.
-- The model gets images and PDFs themselves, each right after the JSON line that names it. An agent gets them as files in `/tmp/artisan-inputs`, outside the repo, under names that the harness makes up. Its task names the files in the same quoted lines as the other sources.
+- The model gets images and PDFs themselves, each right after the JSON line that names it. An agent gets them as files in `/tmp/artisan-inputs`, outside the repo, under names that the harness makes up. The agent image has `poppler-utils`, which the Agent SDK needs to open a PDF of more than ten pages. Its task names the files in the same quoted lines as the other sources.
 - The GitHub App needs read access to issues for a private repo. Each read uses a token with only that. If the app does not have it, the harness asks with the token that it uses for downloads, which is enough for a public repo.
 
 **Why:** The one thing that protects a run from a hidden instruction is that a person reads the brief, so the brief must never claim more than was checked. Keeping the inputs with the run means that a restart, another draft and the agent all work from the same thing.
