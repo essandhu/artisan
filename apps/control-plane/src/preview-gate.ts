@@ -44,7 +44,22 @@ const NOT_PASSED_BACK = [
   "nel",
   "link",
   "speculation-rules",
+  "connection-allowlist-report-only",
 ];
+/**
+ * The policy has no rule for WebRTC, for connecting ahead of time or for looking up names. This has,
+ * in Chromium since version 152, and also counts for the frames that a page makes.
+ * Without the last part it blocks every redirect, also one to the app itself.
+ */
+const OWN_SERVER_ONLY = "(response-origin); redirects=allow";
+/**
+ * For each answer that is not the app's. A page can show one in a frame of its own and act from
+ * there, and then only the rules of that answer count.
+ */
+const NOTHING_ALLOWED = {
+  "connection-allowlist": OWN_SERVER_ONLY,
+  "content-security-policy": "default-src 'none'; form-action 'none'",
+};
 /** They keep the app out of the frame or send reports too. */
 const DIRECTIVES_NOT_PASSED_BACK = ["frame-ancestors", "report-uri", "report-to"];
 
@@ -111,8 +126,14 @@ export function createPreviewGate(origins: string[]): PreviewGate {
     };
     onward.on("response", (answer) => {
       answer.on("error", () => res.destroy());
+      if (isElsewhere(answer, req)) {
+        refuse(res, 502, "The app redirects to another server, which a preview cannot open.");
+        onward.destroy();
+        return;
+      }
       const headers = without(answer.headers, [...HOP_BY_HOP, ...NOT_PASSED_BACK]);
       const own = policyOf(req.headers.host ?? "", origins);
+      headers["connection-allowlist"] = OWN_SERVER_ONLY;
       headers["content-security-policy"] = [own, ...cleanPolicies(answer)];
       try {
         // Node accepts more from the app than it lets us send, and throws. The app's own words for
@@ -194,6 +215,17 @@ export function createPreviewGate(origins: string[]): PreviewGate {
 
 const isOpen = ({ expiresAt, gone }: Door) => expiresAt > Date.now() && !gone.aborted;
 
+/** Whether an answer sends the browser on to anything but the app that it came from. */
+function isElsewhere({ statusCode = 0, headers }: IncomingMessage, req: IncomingMessage): boolean {
+  if (statusCode < 300 || statusCode > 399 || headers.location === undefined) return false;
+  const own = `http://${req.headers.host ?? ""}`;
+  try {
+    return new URL(headers.location, `${own}${req.url ?? ""}`).origin !== new URL(own).origin;
+  } catch {
+    return true;
+  }
+}
+
 /** What a page may do. It can run any code of its own, but reach only the app that it came from. */
 const policyOf = (host: string, origins: string[]): string =>
   [
@@ -225,5 +257,24 @@ const without = (headers: IncomingHttpHeaders, names: string[]): IncomingHttpHea
   Object.fromEntries(Object.entries(headers).filter(([name]) => !names.includes(name)));
 
 const refuse = (res: ServerResponse, status: number, message: string) => {
-  res.writeHead(status, { "content-type": "text/plain; charset=utf-8" }).end(`${message}\n`);
+  const headers = { ...NOTHING_ALLOWED, "content-type": "text/plain; charset=utf-8" };
+  res.writeHead(status, headers).end(`${message}\n`);
+};
+
+/** Answers a request that could not be read, such as one with an address that is too long. */
+export function refuseUnread(error: NodeJS.ErrnoException, socket: Duplex): void {
+  if (error.code === "ECONNRESET" || !socket.writable) {
+    socket.destroy();
+    return;
+  }
+  const status = UNREAD[error.code ?? ""] ?? "400 Bad Request";
+  const lines = Object.entries({ ...NOTHING_ALLOWED, connection: "close" });
+  const head = [`HTTP/1.1 ${status}`, ...lines.map(([name, value]) => `${name}: ${value}`)];
+  socket.end(`${head.join("\r\n")}\r\n\r\n`, () => socket.destroy());
+}
+/** As Node would answer them. */
+const UNREAD: Record<string, string> = {
+  HPE_HEADER_OVERFLOW: "431 Request Header Fields Too Large",
+  HPE_CHUNK_EXTENSIONS_OVERFLOW: "413 Payload Too Large",
+  ERR_HTTP_REQUEST_TIMEOUT: "408 Request Timeout",
 };

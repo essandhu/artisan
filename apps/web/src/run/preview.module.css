@@ -5,11 +5,18 @@
 }
 
 .stage {
+  position: relative;
   height: var(--preview-height, 600px);
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
+}
+
+/* Nothing to see, so that the app looks the same with and without it. */
+.cover {
+  position: absolute;
+  inset: 0;
 }
 
 /* Apps expect a white page behind them, also when this one is dark. */

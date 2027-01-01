@@ -388,6 +388,22 @@ export async function countAgentText(
   return rows[0]?.count ?? 0;
 }
 
+/**
+ * Saves how long an agent under way has been followed. The times of its events would not do, because
+ * the server may have been down between two of them. This changes no state, so it has no event.
+ */
+export async function saveWorkedTime(
+  tx: Transaction,
+  runId: string,
+  attemptId: string,
+  workedMs: number,
+): Promise<void> {
+  await tx.query(
+    `update attempt set worked_ms = $3 where run_id = $1 and id = $2 and finished_at is null`,
+    [runId, attemptId, workedMs],
+  );
+}
+
 /** Work that has started and not ended, according to the log. */
 export interface UnfinishedWork {
   attempts: {
@@ -395,7 +411,7 @@ export interface UnfinishedWork {
     taskId: string | null;
     branch: string | null;
     sandbox: SandboxRef | null;
-    /** From its start to the last that was heard of it. */
+    /** How long it had been followed when that was last saved. */
     workedMs: number;
   }[];
   checks: { id: string; sandbox: SandboxRef | null }[];
@@ -414,8 +430,7 @@ export async function readUnfinishedWork(
     `select attempt.id, task_id as "taskId", task.branch,
        (select ${SANDBOX} from event where run_id = $1 and type = 'sandbox.created'
           and attempt_id = attempt.id) as sandbox,
-       (select greatest(0, floor(extract(epoch from max(at) - attempt.started_at) * 1000))::float8
-          from event where run_id = $1 and attempt_id = attempt.id) as "workedMs"
+       coalesce(worked_ms, 0)::float8 as "workedMs"
      from attempt
      left join task on task.run_id = attempt.run_id and task.id = attempt.task_id
      where attempt.run_id = $1 and finished_at is null`,

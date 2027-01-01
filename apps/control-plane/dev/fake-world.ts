@@ -49,7 +49,8 @@ ${hasButton ? "<button>Download CSV</button>" : ""}
   const hasButton = document.querySelector("button") !== null;
   setInterval(async () => {
     const page = await fetch("/").then((response) => response.text(), () => null);
-    if (page?.startsWith("<!doctype") && page.includes("<button>") !== hasButton) location.reload();
+    // With a letter after it, because this script is in the page too.
+    if (page?.startsWith("<!doctype") && /<button>[A-Z]/.test(page) !== hasButton) location.reload();
   }, 300);
 </script>
 `;

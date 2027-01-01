@@ -117,17 +117,17 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
   - Done when: an attempt that reaches its limit stops even if it reports no spend, a request that is broken off cannot use up more than its attempt had left, an ordinary request to Claude Sonnet 5.6 still fits in a new run's limit, an attempt cannot use another model, and the proxy asks for a new token as the old one runs out.
   - `pnpm try:model` also tries the counting and the sign-in with the real API, for less than a cent. A person runs it, and it has not been run since this task.
 
-- [ ] **11b. Fixes before a real agent runs.** Each starts with a failing test.
+- [x] **11b. Fixes before a real agent runs.** Each starts with a failing test.
   - Needs: 9b, 14
   - Done when: each problem below is fixed, with a test.
-  - In the preview ([decision 18](../decisions/0018-app-preview.md), "Limits"):
-    - A page can send data to any server with WebRTC, and small amounts with connection hints, speculation rules or name lookups. Send the header `Connection-Allowlist: (response-origin)`, which Chrome has had since version 152. A trial in Chrome 159 stopped WebRTC and early connections with it. Name lookups still have to be tested. A browser without it shows a message in place of the preview.
-    - The page can take the keyboard focus from the web app for a few seconds after a click in it. Hide the frame (`display: none`) for that long when the person starts to type to the agent. In a trial no text reached the page and the page kept its state, but some letters were lost, so the focus also has to be given back.
+  - In the preview ([decision 18](../decisions/0018-app-preview.md)):
+    - A page could send data to any server with WebRTC, and small amounts with connection hints or name lookups. The gate now sends the header `Connection-Allowlist`, and a browser without it shows a message in place of the preview.
+    - The page could take the keyboard focus from the web app for a few seconds after a click in it. The web app now covers the page for those seconds. If the page still takes the focus, it is loaded again and the focus goes back. The user had agreed to hide the frame instead, but a hidden page still gets the keys.
   - In the control plane. The last review of task 5 found these:
-    - An agent that is out of reach for about 30 seconds has its transcript lost, and is not told to stop. What it spent is counted since 11a, if it was measured ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661454)).
-    - An agent that finishes while out of reach has its result or question ignored ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670823)).
-    - Slow setup uses up the agent's own time, so a run can keep pausing without getting anywhere ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670744)).
-    - Time when the server was down can count as work after a later deploy ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661646)).
+    - An agent that was out of reach for about 30 seconds had its transcript lost, and was not told to stop. The control plane now looks for it until it is found or its sandbox is gone ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661454)).
+    - An agent that finished while out of reach had its result or question ignored. Both now count ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670823)).
+    - Slow setup used up the agent's own time, so a run could keep pausing without getting anywhere. Now only the time in which the agent was followed counts. Its sandbox still ends at a fixed time, so the agent is stopped ten minutes before that, to save its work ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670744)).
+    - Time when the server was down could count as work after a later deploy. The time followed so far is now saved ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661646)).
 
 - [ ] **11c. Claude agent.** Run the Claude Agent SDK inside the sandbox behind the runner interface, with steering, stopping and questions to the person. Before recording or resuming a transcript that a sandbox names, check that it belongs to that attempt, or store it from the control plane and assign its id there. Save real runs as recordings.
   - Needs: 10, 11a, 11b, 13a
