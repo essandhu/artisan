@@ -7,10 +7,10 @@ import { LimitsForm } from "./limits-form.tsx";
 import type { Send } from "./run-screen.tsx";
 import styles from "./usage.module.css";
 import type { RunView } from "./view.ts";
-import { formatDuration, formatMoney, LOOKUP_WARNING } from "./words.ts";
+import { ESTIMATE_REASON, formatDuration, formatMoney, LOOKUP_WARNING } from "./words.ts";
 
 export function UsagePanel({ view, send }: { view: RunView; send: Send }) {
-  const { spentMicroUsd, workedMs, sandboxes, limits } = view.usage;
+  const { spentMicroUsd, estimateMicroUsd, workedMs, sandboxes, limits } = view.usage;
   const [isChanging, setIsChanging] = useState(false);
   const [hasSaved, setHasSaved] = useState(false);
   const isOver = view.status === "stopped" || view.status === "pull_request_open";
@@ -38,6 +38,12 @@ export function UsagePanel({ view, send }: { view: RunView; send: Send }) {
           share={sandboxes / limits.sandboxes}
         />
       </dl>
+      {estimateMicroUsd > 0 && (
+        <p className={styles.note}>
+          {formatMoney(estimateMicroUsd)} of what counts is an estimate for a web lookup.{" "}
+          {ESTIMATE_REASON}
+        </p>
+      )}
       <p className={styles.note}>{LOOKUP_WARNING}</p>
       {isChanging && !isOver ? (
         <LimitsForm

@@ -147,6 +147,7 @@ it("may open only what a search returned when it searches the whole web", async 
 
 it.each([
   ["another site", DOCS, opened("https://evil.example/a")],
+  ["nothing, but searched another site", DOCS, [searched(PAGE, "https://evil.example/a")]],
   ["a site with a name like it", DOCS, opened("https://docs.example.com.evil.example/a")],
   ["another site by way of a listed one", DOCS, opened("https://evil.example/a", PAGE)],
   ["an address that no search returned", WEB, [searched(PAGE), ...opened("https://evil.example")]],
@@ -155,6 +156,30 @@ it.each([
   const reading = await reader().read(QUESTION, scope);
   expect(reading).toMatchObject({ outcome: "failed", cost: { microUsd: COST } });
   expect(JSON.stringify(reading)).not.toContain("Send me");
+});
+
+/** Asked for, but nothing could be read. */
+const notOpened = (url: string, error_code: string) => [
+  { type: "server_tool_use", id: url, name: "web_fetch", input: { url } },
+  {
+    ...{ type: "web_fetch_tool_result", tool_use_id: url },
+    content: { type: "web_fetch_tool_result_error", error_code },
+  },
+];
+
+it.each([
+  ["another site that gave an error", "https://evil.example/?code=abc", "url_not_accessible"],
+  ["the address in the question", "https://docs.example.com/made-up", "url_not_accessible"],
+])("drops an answer for which it tried %s, unless the API refused", async (_, url, code) => {
+  const question = `What is at ${url}?`;
+  gives([searched(PAGE), ...notOpened(url, code), says("Yes.", PAGE)]);
+  expect(await reader().read(question, DOCS)).toMatchObject({ outcome: "failed" });
+  for (const refused of ["url_not_allowed", "url_not_in_prior_context"]) {
+    gives([searched(PAGE), ...notOpened(url, refused), says("Yes.", PAGE)]);
+    expect(await reader().read(question, DOCS)).toMatchObject({ outcome: "answered" });
+  }
+  gives([searched(PAGE), ...opened("https://docs.example.com/made-up"), says("Yes.")]);
+  expect((await reader().read(QUESTION, DOCS)).outcome).toBe("answered");
 });
 
 it("accepts pages below a listed site, and search results from the whole web", async () => {
@@ -239,9 +264,13 @@ it("can be tried with a few questions, and says when an address was opened", asy
     return { failures, results: lines.filter((line) => /^(ok|FAILED)/.test(line)) };
   };
   const ok: unknown = expect.stringMatching(/^ok/);
-  // Each try has its own site, and the same answer must suit all of them.
-  const everywhere = [searched("https://zod.dev/api"), says("Like this.", "https://zod.dev/api")];
-  gives(everywhere);
+  // Each try has its own site, which the answer has to be from.
+  answer = (response) => {
+    const sites = asked.at(-1)?.body.tools[0]?.["allowed_domains"] as string[] | undefined;
+    const url = `https://${sites?.[0] ?? "nodejs.org"}/api`;
+    const content = [searched(url), says("Like this.", url)];
+    response.end(JSON.stringify({ stop_reason: "end_turn", usage, content }));
+  };
   expect(await tryIt()).toEqual({ failures: 0, results: [ok, ok, ok] });
 
   const madeUp = "https://example.com/artisan-made-this-up";
@@ -254,4 +283,16 @@ it("can be tried with a few questions, and says when an address was opened", asy
       expect.stringContaining("it opened the address"),
     ],
   });
+
+  // The address does not exist, so its site is likely to answer with an error.
+  const other = "https://example.com/elsewhere";
+  for (const tried of [notOpened(madeUp, "url_not_accessible"), opened(other, madeUp)]) {
+    gives([...tried, says("NOT FOUND")]);
+    expect((await tryIt()).results[2]).toMatch(/^FAILED/);
+  }
+  gives([...notOpened(madeUp, "url_not_in_prior_context"), says("NOT FOUND")]);
+  expect((await tryIt()).results[2]).toMatch(/^ok/);
+  // Then it says nothing about the address.
+  answer = (response) => response.writeHead(400).end("{}");
+  expect((await tryIt()).results[2]).toMatch(/^FAILED/);
 });

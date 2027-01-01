@@ -11,6 +11,20 @@ const MAX_REASON = 500;
 const MAX_TITLE = 300;
 export const MAX_LOOKUP_PAGES = 20;
 
+/** What a lookup costs, in millionths of a dollar. People are told all three. See decision 26. */
+export const LOOKUP_COST = {
+  /** What is expected, mostly for searches. */
+  usual: 30_000,
+  /**
+   * What is held back for one, and counted if its real cost is not known. The API does not say how
+   * long the results of a search are, or how often it reads all of them again. So this is a generous
+   * guess and not a maximum: 3 searches, and 220,000 tokens at the higher price for long prompts.
+   */
+  held: 150_000,
+  /** In theory: everything read again 10 times, with a million tokens each time. */
+  worst: 5_500_000,
+} as const;
+
 /** A page that the reader read. Its title is whatever the page says. */
 export const lookupPageSchema = z.strictObject({
   url: text(2000).pipe(z.url({ protocol: /^https?$/ })),
@@ -20,18 +34,20 @@ export type LookupPage = z.infer<typeof lookupPageSchema>;
 
 const pages = z.array(lookupPageSchema).max(MAX_LOOKUP_PAGES);
 const reason = text(MAX_REASON);
+/** What it cost. An estimate is what was held back for it, because the real cost is not known. */
+const cost = { microUsd, isEstimate: z.exactOptional(z.literal(true)) };
 /** How a question ended. The answer was written from web pages, so it is untrusted. */
 export const lookupResultSchema = z.discriminatedUnion("outcome", [
   z.strictObject({
     outcome: z.literal("answered"),
     answer: text(MAX_LOOKUP_ANSWER),
     pages: pages.min(1),
-    microUsd,
+    ...cost,
   }),
-  z.strictObject({ outcome: z.literal("not_found"), pages, microUsd }),
+  z.strictObject({ outcome: z.literal("not_found"), pages, ...cost }),
   /** It never reached the reader. */
   z.strictObject({ outcome: z.literal("refused"), reason }),
-  z.strictObject({ outcome: z.literal("failed"), reason, pages, microUsd }),
+  z.strictObject({ outcome: z.literal("failed"), reason, pages, ...cost }),
 ]);
 export type LookupResult = z.infer<typeof lookupResultSchema>;
 
@@ -53,6 +69,7 @@ export interface LookupScope {
 }
 
 export type Reading = {
+  /** Without tokens, the cost is not known, unless it is 0. */
   cost: { microUsd: number; tokens?: TokenCounts };
   pages: LookupPage[];
 } & (
@@ -70,6 +87,19 @@ export interface WebReader {
   read(question: string, scope: LookupScope): Promise<Reading>;
 }
 
+/**
+ * An address, with or without the `https:` before it. Without, only a path or a query tells it from
+ * a name such as `next.config.js`, and the last part must not be a kind of file, as in
+ * `Node.js/TypeScript`.
+ */
+const ADDRESS = new RegExp(
+  [
+    String.raw`[a-z][a-z0-9+.-]*:\/\/|\bwww\.|\/\/[\w-]+\.[\w-]`,
+    String.raw`(?<![\w./-])(?:(?:[\w-]+\.)+(?!(?:[cm]?[jt]s|[jt]sx|json|css|html)\b)[a-z]{2,}|\d+(?:\.\d+){3})(?::\d+)?(?:\/|\?\w)`,
+  ].join("|"),
+  "i",
+);
+
 /** Says why a question may not leave the harness, or returns null if it may. */
 export function whyNotAsk(question: string): string | null {
   if (question.trim() === "") return "The question is empty.";
@@ -77,7 +107,7 @@ export function whyNotAsk(question: string): string | null {
     return `The question is longer than ${String(MAX_LOOKUP_QUESTION)} characters. Ask for one thing, in your own words.`;
   }
   if (hasSecret(question)) return "The question seems to hold a secret, such as a key.";
-  if (/[a-z][a-z0-9+.-]*:\/\/|\bwww\./i.test(question)) {
+  if (ADDRESS.test(question)) {
     return "The question holds a web address. Ask what you want to know, and the reader finds the page.";
   }
   return null;

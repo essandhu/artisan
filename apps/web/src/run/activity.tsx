@@ -13,6 +13,7 @@ import {
   attemptStatus,
   formatClock,
   formatDuration,
+  ESTIMATE_REASON,
   formatMoney,
   plural,
   workOf,
@@ -145,7 +146,7 @@ const LOOKUP_WORDS = { answered: "", not_found: "Not found", refused: "Refused",
 
 /** The answer and the titles were written by strangers, so they are only ever shown as text. */
 function LookupRow({ lookup }: { lookup: Lookup }) {
-  const { question, result, isRunning } = lookup;
+  const { question, result, isRunning, estimateMicroUsd } = lookup;
   const words = result ? LOOKUP_WORDS[result.outcome] : isRunning ? "Now" : "Cut off";
   const pages = result && "pages" in result ? result.pages : [];
   return (
@@ -153,11 +154,16 @@ function LookupRow({ lookup }: { lookup: Lookup }) {
       <div className={styles.lookup}>
         <strong>Looked up</strong>
         {words !== "" && <span>{words}</span>}
-        {result && "microUsd" in result && result.microUsd > 0 && (
-          <span>{formatMoney(result.microUsd)}</span>
+        {estimateMicroUsd !== null ? (
+          <span>Estimated {formatMoney(estimateMicroUsd)}</span>
+        ) : (
+          result &&
+          "microUsd" in result &&
+          result.microUsd > 0 && <span>{formatMoney(result.microUsd)}</span>
         )}
         <p>{question}</p>
         {result && "reason" in result && <p className={styles.reason}>{result.reason}</p>}
+        {estimateMicroUsd !== null && <p className={styles.reason}>{ESTIMATE_REASON}</p>}
         {result?.outcome === "answered" && (
           <details>
             <summary>Answer</summary>

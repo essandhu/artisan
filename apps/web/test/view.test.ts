@@ -57,6 +57,7 @@ describe("a run that is building", () => {
   it("adds up what it used", () => {
     expect(view.usage).toEqual({
       spentMicroUsd: 21_800 + 96_400,
+      estimateMicroUsd: 0,
       workedMs: 10_000 + 41_000,
       sandboxes: 2,
       limits: { microUsd: 1_000_000, minutes: 60, sandboxes: 3 },
@@ -154,6 +155,42 @@ describe("something that was looked up", () => {
     const result: LookupResult = { outcome: "not_found", pages: [], microUsd: 1 };
     const done = itemsOf(asked, { type: "lookup.finished", payload: { lookupId: "l", result } });
     expect(done.items).toMatchObject([{ isRunning: false, result }]);
+  });
+
+  it("is over once its agent does something else, or after longer than one can take", () => {
+    const action = {
+      type: "agent.action_started",
+      actor: { kind: "agent", id: "attempt-2" },
+      payload: { actionId: "a", kind: "command", summary: "pnpm test" },
+    } as const;
+    const { view, items } = itemsOf(asked, action);
+    expect(items).toMatchObject([{ isRunning: false, result: null }, {}]);
+    expect(detailOf(view).text).toBe("pnpm test");
+    // A late answer still shows.
+    const result: LookupResult = { outcome: "not_found", pages: [], microUsd: 1 };
+    const late = { type: "lookup.finished", payload: { lookupId: "l", result } } as const;
+    expect(itemsOf(asked, action, late).items).toMatchObject([{ result }, {}]);
+
+    // Not an estimate yet, because the answer may still come.
+    expect(items).toMatchObject([{ estimateMicroUsd: null }, {}]);
+
+    const later = buildRunView(log(asked), [], now + 2 * 60_000);
+    expect(detailOf(later).text).toBe("The agent is thinking");
+  });
+
+  it("says how much of what counts is an estimate", () => {
+    const known: LookupResult = { outcome: "not_found", pages: [], microUsd: 31_000 };
+    const guess: LookupResult = { ...known, microUsd: 150_000, isEstimate: true };
+    const finished = (result: LookupResult) =>
+      ({ type: "lookup.finished", payload: { lookupId: "l", result } }) as const;
+    expect(itemsOf(asked, finished(known)).view.usage.estimateMicroUsd).toBe(0);
+    const { view, items } = itemsOf(asked, finished(guess));
+    expect(view.usage.estimateMicroUsd).toBe(150_000);
+    expect(items).toMatchObject([{ estimateMicroUsd: 150_000 }]);
+    // No answer came, so what was held for it still counts.
+    expect(itemsOf(asked).view.usage.estimateMicroUsd).toBe(0);
+    const lost = buildRunView(log(asked), [], now + 2 * 60_000);
+    expect(lost.usage.estimateMicroUsd).toBe(150_000);
   });
 
   it("does not go on once its agent has ended", () => {

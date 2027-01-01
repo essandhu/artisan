@@ -1,5 +1,6 @@
 import {
   applyRunEvent,
+  LOOKUP_COST,
   type ActionKind,
   type ActiveStatus,
   type AgentRole,
@@ -43,6 +44,8 @@ export interface Lookup {
   /** Null while the reader is at work, or when that was cut off. */
   result: LookupResult | null;
   isRunning: boolean;
+  /** What counts for it, if its real cost is not known. */
+  estimateMicroUsd: number | null;
 }
 
 export type AttemptItem =
@@ -93,6 +96,8 @@ export interface ChangedFile {
 export interface Usage {
   /** What agents reported, or what the harness counted when the run last paused if that is more. */
   spentMicroUsd: number;
+  /** How much of what counts is only what was held for lookups whose real cost is not known. */
+  estimateMicroUsd: number;
   workedMs: number;
   sandboxes: number;
   limits: Limits;
@@ -175,6 +180,9 @@ function combine(
   if (before === "deleted" && after === "added") return "modified";
   return after;
 }
+
+/** The reader has a minute. After longer than this, nobody is waiting for an answer any more. */
+const MAX_LOOKUP_MS = 90_000;
 
 /** What an agent writes arrives in chunks, and only an action or a message ends a text. */
 function joinTexts(items: AttemptItem[]): AttemptItem[] {
@@ -334,6 +342,10 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
         };
         // Two attempts may use the same action id, because agents choose them.
         actions.set(`${event.attemptId}/${actionId}`, action);
+        // If the harness was away for too long, the agent has gone on without an answer.
+        for (const item of attempts.get(event.attemptId)?.items ?? []) {
+          if (item.kind === "lookup") item.isRunning = false;
+        }
         places.set(action, [event.seq, 0]);
         attempts.get(event.attemptId)?.items.push(action);
         break;
@@ -347,7 +359,8 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
       }
       case "lookup.asked": {
         const { lookupId, question } = event.payload;
-        const common = { at, question, result: null, isRunning: true };
+        const isRunning = now - at < MAX_LOOKUP_MS;
+        const common = { at, question, result: null, isRunning, estimateMicroUsd: null };
         const lookup: Lookup = { kind: "lookup", id: lookupId, ...common };
         lookups.set(lookupId, lookup);
         places.set(lookup, [event.seq, 0]);
@@ -430,6 +443,19 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
     attempt.items = joinTexts(attempt.items);
   }
 
+  let estimateMicroUsd = 0;
+  for (const attempt of attempts.values()) {
+    for (const item of attempt.items) {
+      if (item.kind !== "lookup") continue;
+      const { result, at } = item;
+      // Without a result by now, nobody will say what it cost, and what was held for it counts.
+      const isLost = !result && (!attempt.isOpen || now - at >= MAX_LOOKUP_MS);
+      if (isLost) item.estimateMicroUsd = LOOKUP_COST.held;
+      else if (result && "isEstimate" in result) item.estimateMicroUsd = result.microUsd;
+      estimateMicroUsd += item.estimateMicroUsd ?? 0;
+    }
+  }
+
   const workedMs = segments
     .filter((segment) => segment.kind !== "wait")
     .reduce((sum, { id, from, to }) => sum + (worked.get(id) ?? to - from), 0);
@@ -445,6 +471,7 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
     files: [...files].map(([path, change]) => ({ path, change })),
     usage: {
       spentMicroUsd: reported() + unreported,
+      estimateMicroUsd,
       workedMs,
       sandboxes,
       limits,

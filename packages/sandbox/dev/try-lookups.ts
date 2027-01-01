@@ -62,6 +62,9 @@ export async function tryLookups(
     if (outcome !== undefined && reading.outcome !== outcome) {
       problems.push(`it is ${reading.outcome}`);
     }
+    // The reader also fails if it went to an address from the question, or was led on from there. Any
+    // other failure shows nothing about the address.
+    if (never !== undefined && reading.outcome === "failed") problems.push("it is failed");
     if (pages.some(({ url }) => url === never)) problems.push("it opened the address");
     // Then the highest cost was counted in place of the real one.
     if (!cost.tokens) problems.push("what it used is not known");

@@ -1,4 +1,10 @@
-import { LEAST_ATTEMPT, type ActionKind, type Limits, type PauseReason } from "@artisan/core";
+import {
+  LEAST_ATTEMPT,
+  LOOKUP_COST,
+  type ActionKind,
+  type Limits,
+  type PauseReason,
+} from "@artisan/core";
 
 import {
   actionsOf,
@@ -16,7 +22,13 @@ export const formatMoney = (microUsd: number): string => `$${(microUsd / 1_000_0
 
 /** Shown wherever a person sees or sets what a run may spend. See decision 26 for the amounts. */
 export const LOOKUP_WARNING =
-  "If this repo allows web lookups, one lookup can go past the spending limit. It should cost about $0.03, but a very long page could in theory make it about $5.50, charged to your API key. The run then spends nothing more until you raise the limit.";
+  "If this repo allows web lookups, one lookup can go past the spending limit, charged to your API key. " +
+  `A lookup is estimated to cost about ${formatMoney(LOOKUP_COST.usual)}, and a very long page could in theory make it about ${formatMoney(LOOKUP_COST.worst)}. ` +
+  `If its real cost is not known, such as after a timeout, it counts as ${formatMoney(LOOKUP_COST.held)}, which is an estimate. ` +
+  "In both cases, nothing more is looked up in the run, unless one went past the limit and you raise it.";
+
+/** Says that what counts for a lookup is not what it really cost. */
+export const ESTIMATE_REASON = `What it really cost is not known, because no count of what it used was saved. It could be more, in theory about ${formatMoney(LOOKUP_COST.worst)}.`;
 
 /** Reads an amount such as "$1.50" or "2". Null when it is not one. */
 export function parseMoney(typed: string): number | null {

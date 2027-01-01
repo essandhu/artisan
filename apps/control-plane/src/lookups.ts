@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 
 import {
   MAX_LOOKUP_QUESTION,
@@ -10,7 +10,13 @@ import {
   type ModelLedger,
   type WebReader,
 } from "@artisan/core";
-import { beginLookup, canLookUp, finishLookup, readLookupSettings } from "@artisan/db";
+import {
+  beginLookup,
+  canLookUp,
+  finishLookup,
+  readLookupSettings,
+  readLookupsOfUnknownCost,
+} from "@artisan/db";
 import type { Pool } from "pg";
 
 export interface RunLookupsOptions {
@@ -30,7 +36,7 @@ export class RunLookups implements Lookups {
   readonly #options: RunLookupsOptions;
   /** Questions that are being answered now. */
   readonly #open = new Map<string, Promise<LookupResult>>();
-  /** Attempts that the reader is at work for. */
+  /** Runs that the reader is at work for. */
   readonly #reading = new Set<string>();
 
   constructor(options: RunLookupsOptions) {
@@ -72,8 +78,13 @@ export class RunLookups implements Lookups {
     }
     if (begun !== "begun") {
       // Whoever was answering it is gone, and may have paid for it already.
-      const reason = "The answer was lost. Ask again if you still need it.";
-      return begun.repeat ?? finish({ outcome: "failed", reason, pages: [], microUsd: 0 });
+      const reason = "The answer was lost. Go on without.";
+      if (begun.repeat) return begun.repeat;
+      const unknown = await readLookupsOfUnknownCost(database, chargedTo.runId);
+      const cost = unknown.includes(lookupId)
+        ? ({ microUsd: this.#options.reader.maxMicroUsd, isEstimate: true } as const)
+        : { microUsd: 0 };
+      return finish({ outcome: "failed", reason, pages: [], ...cost });
     }
 
     const why = whyNotAsk(question);
@@ -81,15 +92,21 @@ export class RunLookups implements Lookups {
     if (!canLookUp(settings)) return refuse("This repo lists no sites to look at.");
 
     // One lookup can cost more than is held for it. With several at once, each of them could.
-    const attempt = JSON.stringify([chargedTo.runId, chargedTo.attemptId]);
-    if (this.#reading.has(attempt)) {
+    const { runId } = chargedTo;
+    if (this.#reading.has(runId)) {
       return refuse("Ask one question at a time. Wait for the answer, and then ask this again.");
     }
-    this.#reading.add(attempt);
+    this.#reading.add(runId);
     try {
-      return await finish(await this.#read(question, scope, chargedTo));
+      // It may have gone over the limit already, and another could do so again.
+      if ((await readLookupsOfUnknownCost(database, runId)).length > 0) {
+        return await refuse(
+          "What an earlier lookup cost is not known, so there are no more in this run. Go on without.",
+        );
+      }
+      return await finish(await this.#read(question, scope, chargedTo, lookupId));
     } finally {
-      this.#reading.delete(attempt);
+      this.#reading.delete(runId);
     }
   }
 
@@ -97,9 +114,9 @@ export class RunLookups implements Lookups {
     question: string,
     scope: LookupScope,
     chargedTo: Question["chargedTo"],
+    id: string,
   ): Promise<LookupResult> {
     const { ledger, reader } = this.#options;
-    const id = randomUUID();
     const { model, maxMicroUsd } = reader;
     const admission = await ledger.start({ id, chargedTo, model, maxMicroUsd, isLookup: true });
     if (!admission.isAllowed) {
@@ -110,10 +127,14 @@ export class RunLookups implements Lookups {
       return { outcome: "refused", reason };
     }
     const { cost, ...reading } = await reader.read(question, scope);
-    // If this fails, the highest cost stays.
-    await ledger.end(id, cost).catch((error: unknown) => {
+    try {
+      await ledger.end(id, cost);
+    } catch (error) {
       console.error("Could not save what a lookup cost:", error);
-    });
-    return { ...reading, microUsd: cost.microUsd };
+      // So what was held for it goes on counting.
+      return { ...reading, microUsd: maxMicroUsd, isEstimate: true };
+    }
+    const isEstimate = cost.microUsd > 0 && !cost.tokens;
+    return { ...reading, microUsd: cost.microUsd, ...(isEstimate && { isEstimate }) };
   }
 }

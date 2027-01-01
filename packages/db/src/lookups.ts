@@ -2,7 +2,7 @@ import { type LookupResult } from "@artisan/core";
 import type { Pool } from "pg";
 
 import { recordRunEvent } from "./run-log.ts";
-import { inTransaction, type Transaction } from "./transaction.ts";
+import { inTransaction, type Queryable, type Transaction } from "./transaction.ts";
 
 interface Lookup {
   runId: string;
@@ -62,6 +62,23 @@ export const finishLookup = (
     if (event.type !== "lookup.finished") throw new Error("Another event was recorded");
     return event.payload.result;
   });
+
+/**
+ * The lookups of a run that never ended, or ended without a count of what they used. Each counts only
+ * as what was held for it, and may have cost far more. They have the same ids in `model_request`.
+ */
+export async function readLookupsOfUnknownCost(
+  database: Queryable,
+  runId: string,
+): Promise<string[]> {
+  const { rows } = await database.query<{ id: string }>(
+    `select id from model_request
+     where run_id = $1 and starts_with(id, 'lookup-')
+       and (ended_at is null or (tokens is null and micro_usd > 0))`,
+    [runId],
+  );
+  return rows.map(({ id }) => id);
+}
 
 /** Nothing if there is no such question. */
 async function readResult(tx: Transaction, runId: string, lookupId: string) {

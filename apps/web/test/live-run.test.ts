@@ -415,7 +415,10 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     await page.goto(await offerRun(4));
     await headline(page, "Waiting for approval");
     await page.getByText("It can spend up to $1.00 and work for up to 60 minutes.").waitFor();
-    await page.getByText("one lookup can go past the spending limit").waitFor();
+    const warning = await page.getByText("one lookup can go past the spending limit").innerText();
+    for (const amount of ["about $0.03", "counts as $0.15", "about $5.50", "API key"]) {
+      expect(warning).toContain(amount);
+    }
     expect(await problemsForAccessibility(page)).toEqual([]);
     await button(page, "Approve and start").click();
     await headline(page, "Building");
@@ -460,10 +463,24 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
       ...{ pages: [{ url: "https://docs.example.com/csv" }], microUsd: 31_000 },
     });
     await words(page, "$0.03").waitFor();
+    expect(await page.getByText(/estimate/i).count()).toBe(0);
     const source = page.getByRole("link", { name: "https://docs.example.com/csv" });
     expect(await source.getAttribute("href")).toBe("https://docs.example.com/csv");
     await page.getByText("Answer", { exact: true }).click();
     await words(page, "<img src=x> Quotes are doubled.").waitFor();
+    expect(await problemsForAccessibility(page)).toEqual([]);
+
+    const slow = { ...attempt, lookupId: "lookup-2" };
+    await beginLookup(database.pool, slow, "How long can a CSV field be?", 10);
+    await finishLookup(database.pool, slow, {
+      ...{ outcome: "failed", reason: "The reader took too long.", pages: [] },
+      ...{ microUsd: 150_000, isEstimate: true },
+    });
+    await words(page, "Estimated $0.15").waitFor();
+    await words(page, "What it really cost is not known").waitFor();
+    await button(page, "Usage").click();
+    const usage = await page.getByRole("dialog", { name: "Usage for this run" }).innerText();
+    expect(usage).toContain("$0.15 of what counts is an estimate");
     expect(await problemsForAccessibility(page)).toEqual([]);
   });
 

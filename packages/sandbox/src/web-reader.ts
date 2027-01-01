@@ -3,6 +3,7 @@ import type { LookupFunction } from "node:net";
 import { buffer } from "node:stream/consumers";
 
 import {
+  LOOKUP_COST,
   lookupPageSchema,
   MAX_LOOKUP_ANSWER,
   MAX_LOOKUP_PAGES,
@@ -17,7 +18,7 @@ import { z } from "zod";
 
 import type { Credential } from "./credentials.ts";
 import { secretOf } from "./egress-proxy.ts";
-import { costOfLookup, SEARCH_MICRO_USD } from "./model-requests.ts";
+import { costOfLookup } from "./model-requests.ts";
 
 const MODEL = "claude-haiku-5-5";
 const MAX_SEARCHES = 3;
@@ -25,12 +26,7 @@ const MAX_FETCHES = 3;
 /** Of each page. The API does not hold PDFs to it. */
 const MAX_PAGE_TOKENS = 8000;
 const MAX_OUTPUT_TOKENS = 4000;
-/**
- * What is held back while it reads. The API does not say how long the results of a search are, or
- * how often it reads all of them again. So this is a generous guess and not a proven maximum: the
- * searches, and 220,000 tokens at the higher price for long prompts. What it really cost is counted.
- */
-const MAX_MICRO_USD = MAX_SEARCHES * SEARCH_MICRO_USD + 120_000;
+const MAX_MICRO_USD = LOOKUP_COST.held;
 /** The control plane waits only a little longer for requests to end once a sandbox is gone. */
 const MAX_MS = 60_000;
 const MAX_TITLE = 300;
@@ -65,10 +61,19 @@ const blockSchema = z.union([
       content: z.object({ title: z.string().nullish() }),
     }),
   }),
-  // What failed. The API only tells its model about that.
+  // A page that could not be read. Its site may have been asked for it all the same.
+  z.object({
+    type: z.literal("web_fetch_tool_result"),
+    tool_use_id: z.string(),
+    content: z.object({
+      type: z.literal("web_fetch_tool_result_error"),
+      error_code: z.string(),
+    }),
+  }),
+  // A search that failed. The API only tells its model about that.
   z
     .object({
-      type: z.enum(["web_search_tool_result", "web_fetch_tool_result"]),
+      type: z.literal("web_search_tool_result"),
       content: z.object({ type: z.string().endsWith("_error") }),
     })
     .transform(() => ({ type: "other" as const })),
@@ -129,7 +134,7 @@ export class ClaudeWebReader implements WebReader {
       const reason =
         status === 400
           ? "The API refused the request. A listed site may not allow it, or web search may be off in the Claude Console."
-          : "The API could not answer. Try again later.";
+          : `The API could not answer. ${isFree ? "Try again later." : "Go on without."}`;
       return failed(reason, isFree ? 0 : MAX_MICRO_USD);
     }
     const json = parse(body);
@@ -138,7 +143,7 @@ export class ClaudeWebReader implements WebReader {
     };
     const parsed = answerSchema.safeParse(json);
     if (!parsed.success) return { ...failed("The reader's answer made no sense.", 0), cost };
-    return { ...understand(parsed.data, scope), cost };
+    return { ...understand(parsed.data, question, scope), cost };
   }
 
   /** Fails only if nothing was sent. Without a status, nobody knows how far the API got. */
@@ -219,7 +224,17 @@ function toRequest(question: string, { sites, isWholeWeb }: LookupScope) {
 
 type Understood = Reading extends infer R ? (R extends Reading ? Omit<R, "cost"> : never) : never;
 
-function understand({ stop_reason, content }: z.infer<typeof answerSchema>, scope: LookupScope) {
+/** Why the API opens no page at all. With any other error, it may have asked the site for it. */
+const NOT_ASKED = new Set([
+  ...["invalid_tool_input", "url_too_long", "url_not_allowed", "url_not_in_prior_context"],
+  ...["too_many_requests", "max_uses_exceeded"],
+]);
+
+function understand(
+  { stop_reason, content }: z.infer<typeof answerSchema>,
+  question: string,
+  scope: LookupScope,
+) {
   const found = new Map<string, Found>();
   const asked = new Map<string, string>();
   const read: Found[] = [];
@@ -227,20 +242,29 @@ function understand({ stop_reason, content }: z.infer<typeof answerSchema>, scop
   for (const block of content) {
     switch (block.type) {
       case "web_search_tool_result":
-        for (const page of block.content) found.set(plain(page.url), page);
+        for (const page of block.content) {
+          found.set(plain(page.url), page);
+          // It has read a part of each.
+          isAllowed &&= scope.isWholeWeb || isOnSite(page.url, scope.sites);
+        }
         break;
       case "server_tool_use":
         asked.set(block.id, block.input.url);
         break;
       case "web_fetch_tool_result": {
-        const { url, content: page } = block.content;
+        const result = block.content;
+        const isError = result.type === "web_fetch_tool_result_error";
+        if (isError && NOT_ASKED.has(result.error_code)) break;
         const from = asked.get(block.tool_use_id);
+        const urls = isError ? [from] : [from, result.url];
         // The API keeps to these rules already. This would show that it does not.
+        const wasFound = from !== undefined && found.has(plain(from));
         const mayOpen = scope.isWholeWeb
-          ? from !== undefined && found.has(plain(from))
-          : [from, url].every((one) => one !== undefined && isOnSite(one, scope.sites));
+          ? wasFound
+          : urls.every((url) => url !== undefined && isOnSite(url, scope.sites)) &&
+            (wasFound || !isFrom(question, from ?? ""));
         isAllowed &&= mayOpen;
-        read.push({ url, title: page.title });
+        if (!isError) read.push({ url: result.url, title: result.content.title });
         break;
       }
     }
@@ -256,7 +280,7 @@ function understand({ stop_reason, content }: z.infer<typeof answerSchema>, scop
   const pages = toPages(read);
   const fail = (reason: string): Understood => ({ outcome: "failed", reason, pages });
   if (!isAllowed)
-    return fail("The reader opened a page that it may not, so its answer is dropped.");
+    return fail("The reader went to a page that it may not, so its answer is dropped.");
   if (stop_reason === "refusal") return fail("The reader refused to answer this question.");
   if (stop_reason !== "end_turn") return fail("The reader did not finish. Ask for less at once.");
   const answer = cut(
@@ -271,6 +295,12 @@ function understand({ stop_reason, content }: z.infer<typeof answerSchema>, scop
 }
 
 type Found = Extract<Block, { type: "web_search_tool_result" }>["content"][number];
+
+/** Whether an address with a path or a query stands in the question, with or without `https:`. */
+function isFrom(question: string, url: string): boolean {
+  const address = plain(url).replace(/^[a-z]+:\/\//i, "");
+  return /[/?]/.test(address) && question.toLowerCase().includes(address.toLowerCase());
+}
 
 /** Each page once. One whose address cannot be stored is left out. */
 function toPages(read: Found[]): LookupPage[] {

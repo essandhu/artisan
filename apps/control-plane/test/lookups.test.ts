@@ -129,12 +129,40 @@ it("does not ask again what a harness was asking when it was killed", async () =
   await vi.waitFor(() => {
     expect(reader.read).toHaveBeenCalled();
   });
-  expect(await ask()).toMatchObject({ outcome: "failed" });
+  const estimate = { microUsd: reader.maxMicroUsd, isEstimate: true };
+  expect(await ask()).toMatchObject({ outcome: "failed", ...estimate });
+  expect(reader.read).toHaveBeenCalledTimes(1);
+  // Nobody knows what it cost, so there is no other.
+  expect(await ask(QUESTION, "q-2")).toMatchObject({ outcome: "refused" });
   expect(reader.read).toHaveBeenCalledTimes(1);
   // What it may have cost stays held.
   expect(await readAttemptSpending(pool, runId, attemptId)).toMatchObject({
     heldMicroUsd: reader.maxMicroUsd,
   });
+});
+
+it("looks up nothing more in a run once the cost of a lookup is not known", async () => {
+  const failed = { outcome: "failed" as const, reason: "It took too long.", pages: [] };
+  reader.read.mockResolvedValueOnce({ ...failed, cost: { microUsd: 0 } });
+  expect(await ask(QUESTION, "q-1")).toEqual({ ...failed, microUsd: 0 });
+  // That one was free, so it does not count.
+  reader.read.mockResolvedValueOnce({ ...failed, cost: { microUsd: reader.maxMicroUsd } });
+  const estimate = { microUsd: 150_000, isEstimate: true };
+  expect(await ask(QUESTION, "q-2")).toEqual({ ...failed, ...estimate });
+  const reason: unknown = expect.stringContaining("not known");
+  expect(await ask(QUESTION, "q-3")).toEqual({ outcome: "refused", reason });
+  expect(reader.read).toHaveBeenCalledTimes(2);
+});
+
+it("looks up nothing more when the cost of a lookup could not be saved", async () => {
+  const end = vi.spyOn(ledger, "end").mockRejectedValueOnce(new Error("The database is away"));
+  const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  // It counts as what is held, although the reader knew what it cost.
+  const estimate = { microUsd: reader.maxMicroUsd, isEstimate: true };
+  expect(await ask(QUESTION, "q-1")).toMatchObject({ outcome: "answered", ...estimate });
+  end.mockRestore();
+  said.mockRestore();
+  expect(await ask(QUESTION, "q-2")).toMatchObject({ outcome: "refused" });
 });
 
 it("answers ten questions of an attempt at most, also when they come at once", async () => {
