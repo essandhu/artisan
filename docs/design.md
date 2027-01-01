@@ -156,6 +156,8 @@ The agent's own events come from inside the sandbox, so the control plane checks
 
 The Claude Agent SDK is the first real runner. It runs inside the sandbox as one command, whose output the harness turns into events. Its transcript is kept with the run, and only a later agent of the same run can go on from it ([decision 25](decisions/0025-claude-agent.md)). A fake runner replays recorded runs at normal or full speed, so tests use no tokens. A recording holds the run's event log and each agent's own events. A custom agent loop could later sit behind the same interface and be compared with it.
 
+If the repo's settings list sites to look at, and allow at least one question for each attempt, the agent also has a tool to ask a question about the world outside the repo. The question goes to the egress proxy. The harness checks it, and a `WebReader` that gets only the question and the sites answers it with its sources ([decision 27](decisions/0027-web-reader.md)). The question and the answer are events of the run, so the live run shows them.
+
 ### Input source
 
 ```ts
@@ -211,7 +213,7 @@ interface RunEvent {
 }
 ```
 
-Stage 1 has 28 event types, defined with their schemas in `packages/core/src/events.ts`. An event with a missing, unknown or invalid field is rejected.
+Stage 1 has 30 event types, defined with their schemas in `packages/core/src/events.ts`. An event with a missing, unknown or invalid field is rejected.
 
 Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, artifact, applied command, agent text, model request and model refusal, in `packages/db/migrations`. The other records arrive with the features that need them.
 
@@ -325,9 +327,11 @@ Every run has limits on money, time and number of sandboxes. The defaults are $1
 
 In stage 1 a run has one task, so an attempt reserves all that is left of the run's limit, or of the month's if that is less. What it does not spend is released when it ends. Minutes count agents and checks at work, not setup, time when the server was down, or time spent waiting for a person. A sandbox ends 30 minutes after the time that its agent was given, whatever that went on. So an agent also stops, and its work is saved, ten minutes before its sandbox ends. The egress proxy refuses a request whose highest possible cost does not fit in what the attempt has left, and the agent is then stopped. So an attempt never passes its limit, and ends with a little of it unused ([decision 22](decisions/0022-attempt-limits.md)). Budgets count what the proxy measured, even if an agent reports nothing. A request that never ended counts as the most it could have cost.
 
+Looking something up counts against the attempt too. It holds $0.15 while it is under way, and is refused if that does not fit, without stopping the agent. That amount is a guess and not a proven maximum, so a lookup is the one thing that could take an attempt past its limit. In theory that could be by about $5.50. Only one runs at a time for each run. Nothing more is looked up after one that went over, or whose cost is not known. The web app warns of this where a run is approved and under Usage ([decision 27](decisions/0027-web-reader.md)).
+
 ### Models and cost
 
-Tests of the harness's own mechanics use Claude Haiku 5.5, and real planning and coding start with Claude Sonnet 5.6. A 40-step task is estimated at about $0.05 on Haiku and $0.80 on Sonnet. That assumes 60,000 cached tokens read per step, plus 100,000 tokens written to the cache and 30,000 tokens of output in total. In the first real runs, on a small app with Haiku, a bug fix took 8 requests and cost $0.004, and a small feature took 14 requests and cost $0.019. For as many steps, the estimate gives $0.010 and $0.018.
+Tests of the harness's own mechanics use Claude Haiku 5.5, and real planning and coding start with Claude Sonnet 5.6. A 40-step task is estimated at about $0.05 on Haiku and $0.80 on Sonnet. That assumes 60,000 cached tokens read per step, plus 100,000 tokens written to the cache and 30,000 tokens of output in total. In the first real runs, on a small app with Haiku, a bug fix took 8 requests and cost $0.004, and a small feature took 14 requests and cost $0.019. For as many steps, the estimate gives $0.010 and $0.018. Looking something up is estimated at $0.03, mostly for the searches. The first two real lookups cost $0.013 and $0.014, with one search each.
 
 Stage 1 replaces these estimates with measurements. The $1 default suits development, so a run with several Sonnet tasks will need a higher limit, set when its plan is approved. Even one Sonnet task can need $1.50, because its last request has to fit in full.
 
@@ -491,7 +495,8 @@ The harness treats everything inside a sandbox as untrusted, including the repo'
 | --- | --- | --- |
 | Code in the sandbox steals a key | Real keys stay in the harness; the egress proxy adds them to matching requests. Sandboxes for checks get none | Code can still spend through the proxy, up to the attempt's limit |
 | Instructions hidden in an issue or file mislead the agent | Outside content is marked as data, people approve the brief, and the agent has little authority | An agent can still be misled into writing bad code, so review matters |
-| Repo content is sent elsewhere | Only listed hosts are reachable, by name and never by IP range. Each repo lists its own for its agents, and its checks do not get them. The agent has no web search, and a separate reader that cannot see the repo will look things up ([decision 21](decisions/0021-web-lookup.md)) | An allowed host, such as a package registry, could still receive data |
+| Repo content is sent elsewhere | Only listed hosts are reachable, by name and never by IP range. Each repo lists its own for its agents, and its checks do not get them. The agent has no web search. It can ask short questions, which a separate reader that cannot see the repo looks up ([decision 21](decisions/0021-web-lookup.md)) | An allowed host, such as a package registry, could still receive data, and a question can carry a little code to the search provider |
+| A web page misleads the agent | Only the reader sees pages, by default only on sites that the repo lists. It never opens an address from a question, and has nothing to give away. Its answer is short and marked as data ([decision 27](decisions/0027-web-reader.md)) | An answer can still be wrong or harmful, so review matters |
 | The agent weakens its own checks | Workflow comes from main; checks run in a clean sandbox against locked tests | Weak tests still pass weak code |
 | Bad code reaches main | Only the integrator can push, and only to its own branches; main is protected on GitHub | A person can approve a bad change |
 | Files from a sandbox attack the harness | They are only read as data and put in a commit, never written out as files or run. Paths and links that leave the repo, and too much at once, are refused ([decision 23](decisions/0023-code-transfer.md)) | A security bug in git itself, so keep git up to date |

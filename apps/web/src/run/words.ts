@@ -1,5 +1,6 @@
 import {
   LEAST_ATTEMPT,
+  LOOKUP_COST,
   type ActionKind,
   type Limits,
   type PauseReason,
@@ -19,6 +20,16 @@ import {
 const MINUTE_MS = 60_000;
 
 export const formatMoney = (microUsd: number): string => `$${(microUsd / 1_000_000).toFixed(2)}`;
+
+/** Shown wherever a person sees or sets what a run may spend. See decision 27 for the amounts. */
+export const LOOKUP_WARNING =
+  "If this repo allows web lookups, one lookup can go past the spending limit, charged to your API key. " +
+  `A lookup is estimated to cost about ${formatMoney(LOOKUP_COST.usual)}, and a very long page could in theory make it about ${formatMoney(LOOKUP_COST.worst)}. ` +
+  `If its real cost is not known, such as after a timeout, it counts as ${formatMoney(LOOKUP_COST.held)}, which is an estimate. ` +
+  "In both cases, nothing more is looked up in the run, unless one went past the limit and you raise it.";
+
+/** Says that what counts for a lookup is not what it really cost. */
+export const ESTIMATE_REASON = `What it really cost is not known, because no count of what it used was saved. It could be more, in theory about ${formatMoney(LOOKUP_COST.worst)}.`;
 
 /** Reads an amount such as "$1.50" or "2". Null when it is not one. */
 export function parseMoney(typed: string): number | null {
@@ -156,10 +167,12 @@ export function detailOf(view: RunView): { text: string; isCode: boolean; isLive
         return { text: current.command, isCode: true, isLive: true };
       }
       if (current?.kind !== "attempt" || !current.isOpen) return say("Getting ready", true);
-      const action = current.items.findLast((item) => item.kind === "action");
-      return action?.isRunning
-        ? { text: action.summary, isCode: true, isLive: true }
-        : say("The agent is thinking", true);
+      // The last one, because an agent may do something else beside a lookup, or go on without it.
+      const item = current.items.findLast(
+        (one) => (one.kind === "action" || one.kind === "lookup") && one.isRunning,
+      );
+      if (item?.kind === "action") return { text: item.summary, isCode: true, isLive: true };
+      return say(item ? "Looking something up on the web" : "The agent is thinking", true);
     }
   }
 }

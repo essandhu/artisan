@@ -13,6 +13,7 @@ import { recordings } from "@artisan/runner";
 import { chromium, type Browser, type Locator, type Page } from "playwright";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 
+import { beginLookup, finishLookup } from "../../../packages/db/src/index.ts";
 import { useEmptyDatabase } from "../../../packages/db/test/test-database.ts";
 import {
   startApi,
@@ -355,6 +356,7 @@ describe.concurrent("a recorded run", { timeout: 60_000 }, () => {
     await button(page, "Usage").click();
     const usage = page.getByRole("dialog", { name: "Usage for this run" });
     expect(await usage.innerText()).toContain("of $0.20");
+    expect(await usage.innerText()).toContain("one lookup can go past the spending limit");
   });
 
   it.for(["dark", "light"])("has no known accessibility problem in %s", async (theme, { page }) => {
@@ -400,6 +402,8 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     await once(free, "close");
   });
   afterEach(async () => {
+    // First, because a page whose run goes on would report that the control plane is gone.
+    for (const context of browser?.contexts() ?? []) await context.close();
     if (fake?.exitCode === null) {
       fake.kill();
       await once(fake, "exit");
@@ -427,6 +431,10 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     await page.goto(await offerRun(4));
     await headline(page, "Waiting for approval");
     await page.getByText("It can spend up to $1.00 and work for up to 60 minutes.").waitFor();
+    const warning = await page.getByText("one lookup can go past the spending limit").innerText();
+    for (const amount of ["about $0.03", "counts as $0.15", "about $5.50", "API key"]) {
+      expect(warning).toContain(amount);
+    }
     expect(await problemsForAccessibility(page)).toEqual([]);
     await button(page, "Approve and start").click();
     await headline(page, "Building");
@@ -451,6 +459,45 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     await page.reload();
     await headline(page, "Stopped");
     expect(await page.getByRole("region", { name: "Activity" }).innerText()).toBe(activity);
+  });
+
+  it("shows what was looked up, with its sources and cost, as plain text", async ({ page }) => {
+    await page.goto(await offerRun(4));
+    await button(page, "Approve and start").click();
+    await headline(page, "Building");
+    await words(page, "I'll write a test for the CSV text first").waitFor();
+    const { rows } = await database.pool.query<{ runId: string; attemptId: string }>(
+      `select run_id as "runId", id as "attemptId" from attempt where finished_at is null`,
+    );
+    const [attempt] = rows;
+    if (!attempt) throw new Error("There is no attempt");
+    const lookup = { ...attempt, lookupId: "lookup-1" };
+    await beginLookup(database.pool, lookup, "How are quotes escaped in CSV?", 10);
+    await words(page, "How are quotes escaped in CSV?").waitFor();
+    await finishLookup(database.pool, lookup, {
+      ...{ outcome: "answered", answer: "<img src=x> Quotes are doubled." },
+      ...{ pages: [{ url: "https://docs.example.com/csv" }], microUsd: 31_000 },
+    });
+    await words(page, "$0.03").waitFor();
+    expect(await page.getByText(/estimate/i).count()).toBe(0);
+    const source = page.getByRole("link", { name: "https://docs.example.com/csv" });
+    expect(await source.getAttribute("href")).toBe("https://docs.example.com/csv");
+    await page.getByText("Answer", { exact: true }).click();
+    await words(page, "<img src=x> Quotes are doubled.").waitFor();
+    expect(await problemsForAccessibility(page)).toEqual([]);
+
+    const slow = { ...attempt, lookupId: "lookup-2" };
+    await beginLookup(database.pool, slow, "How long can a CSV field be?", 10);
+    await finishLookup(database.pool, slow, {
+      ...{ outcome: "failed", reason: "The reader took too long.", pages: [] },
+      ...{ microUsd: 150_000, isEstimate: true },
+    });
+    await words(page, "Estimated $0.15").waitFor();
+    await words(page, "What it really cost is not known").waitFor();
+    await button(page, "Usage").click();
+    const usage = await page.getByRole("dialog", { name: "Usage for this run" }).innerText();
+    expect(usage).toContain("$0.15 of what counts is an estimate");
+    expect(await problemsForAccessibility(page)).toEqual([]);
   });
 
   /** The page that the agent is changing, once it shows. */

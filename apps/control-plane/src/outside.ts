@@ -26,7 +26,9 @@ import {
 import {
   countAgentText,
   hasOpenRequests,
+  canLookUp,
   readAllowedHosts,
+  readLookupSettings,
   readApprovedBrief,
   readArtifact,
   readAttemptSpending,
@@ -64,6 +66,8 @@ export interface OutsideOptions {
     allowedHosts: string[];
     /** Each attempt pays for what it uses of them. */
     injectedCredentials: Omit<CredentialRef, "chargedTo">[];
+    /** Whether the egress proxy has lookups. Then agents of repos that allow them can ask. */
+    canLookUp?: boolean;
   };
   /**
    * What the sandbox of a check can reach. It gets no credentials, because it runs code that an
@@ -205,6 +209,8 @@ export class Outside {
                   ...(await readAllowedHosts(this.#database, runId)),
                 ]),
               ],
+              ...(canLookUp(await readLookupSettings(this.#database, runId)) &&
+                agentNetwork.canLookUp && { lookupsFor: chargedTo }),
               injectedCredentials: agentNetwork.injectedCredentials.map((credential) => ({
                 ...credential,
                 chargedTo,

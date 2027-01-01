@@ -4,7 +4,7 @@ import { buttonClass } from "../ui/button.ts";
 import styles from "./pause-ask.module.css";
 import type { Send } from "./run-screen.tsx";
 import type { RunView } from "./view.ts";
-import { formatMoney, plural } from "./words.ts";
+import { formatMoney, LOOKUP_WARNING, plural } from "./words.ts";
 
 /** Lets a person start the work. Task 12 adds the brief itself, to read and to edit. */
 export function ApprovalPanel({ view, send }: { view: RunView; send: Send }) {
@@ -19,6 +19,7 @@ export function ApprovalPanel({ view, send }: { view: RunView; send: Send }) {
           It can spend up to {formatMoney(limits.microUsd)} and work for up to{" "}
           {plural(limits.minutes, "minute")}.
         </p>
+        <p>{LOOKUP_WARNING}</p>
       </div>
       <button
         type="button"

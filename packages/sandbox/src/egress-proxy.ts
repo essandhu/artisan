@@ -26,6 +26,8 @@ import {
   holdSecrets,
   limitRefusal,
   type ChargedTo,
+  type LookupResult,
+  type Lookups,
   type ModelLedger,
   type SandboxSpec,
 } from "@artisan/core";
@@ -65,6 +67,12 @@ const OVERLOADED = 529;
 const COUNT_MS = 30_000;
 /** How long an answer that nobody waits for may take to begin. */
 const BEGIN_MS = 60_000;
+/** A question is at most 500 characters. More than this is not even read for what is wrong with it. */
+const MAX_QUESTION_BYTES = 10_000;
+/** Where a program in the sandbox asks the harness to look something up. */
+const LOOKUP_PATH = "/lookup";
+/** Tells the agent's program where that is. */
+const LOOKUP_VARIABLE = "ARTISAN_LOOKUP_URL";
 
 type Network = SandboxSpec["network"];
 
@@ -73,6 +81,8 @@ export interface EgressProxyOptions {
   credentials?: Record<string, Credential>;
   /** Where the cost of using the model is kept. Needed with any credential. */
   ledger?: ModelLedger;
+  /** Answers questions about the world outside the repo, for sandboxes that may ask any. */
+  lookups?: Lookups;
   /** Tests use these to put a server of their own in place of the internet. */
   outside?: { lookup?: LookupFunction; port?: number; ca?: string };
   /** How long a request to a model may take to arrive. */
@@ -85,9 +95,10 @@ export interface EgressProxyOptions {
  * Decides what leaves a sandbox. It runs in the harness, so keys are never anywhere else, and a
  * sandbox without a network reaches it only through a `wire` that its provider lays.
  *
- * A program in the sandbox can ask it for two things. One is an encrypted connection to a listed
- * host, in the way of any HTTPS proxy. The other is a request that needs a key, sent to
- * `/<name of the credential>/…` on the proxy itself, which passes it on with the key.
+ * A program in the sandbox can ask it for three things. One is an encrypted connection to a listed
+ * host, in the way of any HTTPS proxy. Another is a request that needs a key, sent to
+ * `/<name of the credential>/…` on the proxy itself, which passes it on with the key. The last is a
+ * question, sent to `/lookup`, which the harness has answered by someone who cannot see the repo.
  */
 export class EgressProxy {
   readonly #credentials: Map<string, Credential>;
@@ -95,6 +106,7 @@ export class EgressProxy {
   readonly #port: number;
   readonly #agent: https.Agent;
   readonly #ledger: ModelLedger | undefined;
+  readonly #lookups: Lookups | undefined;
   /** From all sandboxes together. */
   readonly #waiting = { bytes: 0 };
   readonly #arrivalMs: number;
@@ -103,6 +115,7 @@ export class EgressProxy {
   constructor({
     credentials = {},
     ledger,
+    lookups,
     outside = {},
     arrivalMs = ARRIVAL_MS,
     beginMs = BEGIN_MS,
@@ -113,6 +126,7 @@ export class EgressProxy {
       throw new Error("The egress proxy needs a ledger to use a credential");
     }
     this.#ledger = ledger;
+    this.#lookups = lookups;
     this.#credentials = new Map(Object.entries(credentials));
     for (const [name, { host }] of this.#credentials) {
       if (!/^[a-z0-9-]+$/.test(name)) throw new Error(`"${name}" cannot name a credential`);
@@ -130,7 +144,8 @@ export class EgressProxy {
   }
 
   /** Fails if a sandbox could not be given this network, or would get more than it seems to. */
-  check({ allowedHosts, injectedCredentials }: Network): void {
+  check({ allowedHosts, injectedCredentials, lookupsFor }: Network): void {
+    if (lookupsFor && !this.#lookups) throw new Error("The egress proxy cannot look things up");
     allowedHosts.forEach(requireHost);
     for (const { name, host, chargedTo } of injectedCredentials) {
       const credential = this.#credentials.get(name);
@@ -149,7 +164,7 @@ export class EgressProxy {
   }
 
   /** The variables that make ordinary programs in the sandbox use the proxy. */
-  variables({ allowedHosts, injectedCredentials }: Network): Record<string, string> {
+  variables({ allowedHosts, injectedCredentials, lookupsFor }: Network): Record<string, string> {
     const url = `http://127.0.0.1:${String(PROXY_PORT)}`;
     const own = "localhost,127.0.0.1,::1";
     const variables = injectedCredentials.flatMap(({ name }) => {
@@ -164,6 +179,7 @@ export class EgressProxy {
       ...(allowedHosts.length > 0 && {
         ...{ HTTPS_PROXY: url, https_proxy: url, NO_PROXY: own, no_proxy: own },
       }),
+      ...(lookupsFor && { [LOOKUP_VARIABLE]: `${url}${LOOKUP_PATH}` }),
       ...(Object.fromEntries(variables) as Record<string, string>),
     };
   }
@@ -176,7 +192,8 @@ export class EgressProxy {
   serve(wire: Duplex, network: Network, onReady = () => {}): () => void {
     const waiting = { bytes: 0 };
     const server = http.createServer((request, response) => {
-      this.#addCredential(request, response, network, waiting);
+      if (request.url === LOOKUP_PATH) this.#lookUp(request, response, network, waiting);
+      else this.#addCredential(request, response, network, waiting);
     });
     server.on("connect", (request: IncomingMessage, client: Duplex, first: Buffer) => {
       this.#connect(request.url ?? "", client, first, network);
@@ -265,6 +282,58 @@ export class EgressProxy {
     });
   }
 
+  #lookUp(
+    request: IncomingMessage,
+    response: ServerResponse,
+    { lookupsFor: chargedTo }: Network,
+    waiting: Waiting,
+  ) {
+    const lookups = this.#lookups;
+    if (!lookups || !chargedTo || request.method !== "POST") {
+      sendError(response, 403, "This sandbox cannot have anything looked up");
+      return;
+    }
+    const answer = async (): Promise<LookupResult> => {
+      const { hold, release } = this.#holder(waiting);
+      let content: Buffer;
+      try {
+        content = await this.#readBody(request, hold, MAX_QUESTION_BYTES);
+      } finally {
+        release();
+      }
+      return lookups.ask({ ...readQuestion(content), chargedTo });
+    };
+    answer().then(
+      (result) => {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify(result));
+      },
+      (error: unknown) => {
+        if (error instanceof RefusedRequest) sendError(response, 400, error.message);
+        else if (error instanceof NotNow) sendError(response, error.status, error.message);
+        else {
+          console.error("Could not look something up:", error);
+          sendError(response, 503, "The harness could not look this up");
+        }
+      },
+    );
+  }
+
+  /** Keeps count of what is in memory for a sandbox. `hold` says whether there was room. */
+  #holder(waiting: Waiting) {
+    let held = 0;
+    const hold = (bytes: number) => {
+      held += bytes;
+      waiting.bytes += bytes;
+      this.#waiting.bytes += bytes;
+      return waiting.bytes <= MAX_SANDBOX_BYTES && this.#waiting.bytes <= MAX_WAITING_BYTES;
+    };
+    const release = () => {
+      hold(-held);
+    };
+    return { hold, release };
+  }
+
   #addCredential(
     request: IncomingMessage,
     response: ServerResponse,
@@ -318,16 +387,7 @@ export class EgressProxy {
     response: ServerResponse,
     { waiting, ...call }: ModelCall,
   ): Promise<void> {
-    let held = 0;
-    const hold = (bytes: number) => {
-      held += bytes;
-      waiting.bytes += bytes;
-      this.#waiting.bytes += bytes;
-      return waiting.bytes <= MAX_SANDBOX_BYTES && this.#waiting.bytes <= MAX_WAITING_BYTES;
-    };
-    const release = () => {
-      hold(-held);
-    };
+    const { hold, release } = this.#holder(waiting);
     try {
       const outgoing = await this.#sendToModel(
         await this.#readBody(request, hold),
@@ -541,7 +601,11 @@ export class EgressProxy {
   }
 
   /** The whole request has to be here before it can be checked. */
-  async #readBody(request: IncomingMessage, hold: (bytes: number) => boolean): Promise<Buffer> {
+  async #readBody(
+    request: IncomingMessage,
+    hold: (bytes: number) => boolean,
+    maxBytes = MAX_REQUEST_BYTES,
+  ): Promise<Buffer> {
     const pieces: Buffer[] = [];
     let size = 0;
     let timer: NodeJS.Timeout | undefined;
@@ -555,7 +619,7 @@ export class EgressProxy {
         add = (piece) => {
           size += piece.length;
           const hasRoom = hold(piece.length);
-          if (size > MAX_REQUEST_BYTES) {
+          if (size > maxBytes) {
             reject(new RefusedRequest("The request is too large for the egress proxy"));
           } else if (!hasRoom) {
             reject(new NotNow(OVERLOADED, "The egress proxy has too many large requests at once"));
@@ -577,7 +641,7 @@ export class EgressProxy {
 }
 
 /** Also makes sure that the secret is removed from whatever is stored, before it is first used. */
-async function secretOf({ value }: Credential): Promise<string> {
+export async function secretOf({ value }: Credential): Promise<string> {
   if (typeof value === "string") return value;
   try {
     const secret = await value();
@@ -587,6 +651,19 @@ async function secretOf({ value }: Credential): Promise<string> {
     console.error("Could not sign in to the model's API:", error);
     throw new NotNow(503, "The egress proxy could not sign in to the model's API");
   }
+}
+
+/** The key is the program's own, so that it can ask again after a lost answer. */
+function readQuestion(content: Buffer): { idempotencyKey: string; question: string } {
+  try {
+    const { id, question } = JSON.parse(content.toString("utf8")) as Record<string, unknown>;
+    if (typeof question === "string" && typeof id === "string" && /^[\w-]{1,100}$/.test(id)) {
+      return { idempotencyKey: id, question };
+    }
+  } catch {
+    // Said below.
+  }
+  throw new RefusedRequest("This is not a question with an id");
 }
 
 function readCount(content: string): number | undefined {

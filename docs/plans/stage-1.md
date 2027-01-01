@@ -141,17 +141,19 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
   - Built, and tested with the real SDK in Docker and a pretend model ([decision 25](../decisions/0025-claude-agent.md)). In a real run with `pnpm try:agent`, Claude Haiku 5.5 fixed the planted bug for $0.004, less than half of the estimate. That run is the `realFix` recording. A second run was meant to reach its limit of $0.05, but finished a small feature for $0.019. So no real model has been stopped at a limit yet, only the pretend one. That trial now gets one minute instead.
   - Spends tokens: up to $1 in all on Claude Haiku 5.5, agreed, of which $0.023 is spent. The user runs it on their own computer or in GitHub Codespaces, in a Claude workspace of its own with a spending limit. Say so before each run.
 
-- [ ] **11d. Controlled web lookup. Plan first.** Let the agent ask a question about something outside the repo, such as how a library works. A separate reader, which cannot see the repo, looks it up and returns a short answer with its sources ([decision 21](../decisions/0021-web-lookup.md)).
+- [x] **11d. Controlled web lookup. Plan first.** Let the agent ask a question about something outside the repo, such as how a library works. A separate reader, which cannot see the repo, looks it up and returns a short answer with its sources ([decision 21](../decisions/0021-web-lookup.md)).
   - Needs: 11c
   - The reader runs outside the agent's sandbox. By default it reads only the documentation sites that the repo's settings list. Searching the whole web is a setting for each repo, and is off at first.
   - It opens only listed sites and pages that a search returned, and never an address from the agent.
   - Questions are short, checked for known secrets, and recorded with the pages that were read. The cost counts against the run's budget.
   - Done when: a question gets an answer with its sources, an address made up by the agent is never opened, a question that holds a known secret is refused, the cost shows in the run's spending, and the reader has no access to the repo. Each has a test.
   - Spends tokens: agree an amount first.
+  - Built, and tested with a pretend API ([decision 27](../decisions/0027-web-reader.md)). `pnpm try:lookup` asks the real one three questions. A person ran it on January 1, 2027, and all three passed for $0.028, of the $0.50 agreed. The two real questions cost $0.013 and $0.014, and the made-up address stayed closed. For the one about Node.js, the reader could not open the official docs, said so, and answered from other sites. No real agent has used `look_up` yet.
+  - Nothing writes the three settings yet: the sites, the whole web, and how many questions an attempt may ask, where 0 means off. A screen for them is part of task 12. It must say that one can go past the spending limit, and that their own API key pays for it. Task 15 can list sites with `lookupSites` in the program that `pnpm try:agent` uses.
 
 ### Brief to pull request
 
-- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)) and can include a preview command and port ([decision 18](../decisions/0018-app-preview.md)). It cannot list runs either, so a live run is opened by its address. The live view approves a brief without showing it, and calls the work after the run's id, until the brief has a title.
+- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)) and can include a preview command and port ([decision 18](../decisions/0018-app-preview.md)) and the settings for looking things up, which need a screen ([decision 27](../decisions/0027-web-reader.md)). It cannot list runs either, so a live run is opened by its address. The live view approves a brief without showing it, and calls the work after the run's id, until the brief has a title.
   - Needs: 7c, 11c
   - Done when: each input type produces a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
   - Spends tokens.
@@ -183,6 +185,7 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
 - [ ] **15. Full run.** Turn a real issue in the sample app into a pull request and check all three "done when" items for the stage. Also run the same few issues with and without web lookup, to see how much it helps.
   - Needs: 11c, 11d, 12, 13b, 14, 14b
   - Done when: the evidence is saved in the repo with private content removed, and measured costs replace the estimates in the design, and the results with and without web lookup are compared.
+  - See how often agents look things up. Only then decide whether a person should be able to approve each lookup first ([decision 27](../decisions/0027-web-reader.md)).
   - Spends tokens.
 
 - [ ] **16. Provider trial.** Run the same small job on Vercel Sandbox and E2B, comparing the points listed in the [design](../design.md#stages).

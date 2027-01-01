@@ -1,8 +1,9 @@
-import type { AgentTextChunk, NewRunEvent, RunEvent } from "@artisan/core";
+import type { AgentTextChunk, LookupResult, NewRunEvent, RunEvent } from "@artisan/core";
 import { recordings, type Recording } from "@artisan/runner";
 import { describe, expect, it } from "vitest";
 
 import { buildRunView, checksOf } from "../src/run/view.ts";
+import { detailOf } from "../src/run/words.ts";
 
 const textsOf = (recording: Recording): AgentTextChunk[] =>
   recording.attempts.flatMap(({ attemptId, timeline }) => {
@@ -56,6 +57,7 @@ describe("a run that is building", () => {
   it("adds up what it used", () => {
     expect(view.usage).toEqual({
       spentMicroUsd: 21_800 + 96_400,
+      estimateMicroUsd: 0,
       workedMs: 10_000 + 41_000,
       sandboxes: 2,
       limits: { microUsd: 1_000_000, minutes: 60, sandboxes: 3 },
@@ -133,6 +135,80 @@ it.each([
   expect(buildRunView(events, [], now).files.map((file) => file.change)).toEqual(expected);
 });
 
+describe("something that was looked up", () => {
+  const asked = {
+    type: "lookup.asked",
+    payload: { lookupId: "l", question: "Why?" },
+  } as const;
+  const itemsOf = (...added: Partial<NewRunEvent>[]) => {
+    const view = buildRunView(log(...added), [], now);
+    const last = view.segments.at(-1);
+    return { view, items: last?.kind === "attempt" ? last.items : [] };
+  };
+
+  it("is shown while the reader is at work, and then with its result", () => {
+    const { view, items } = itemsOf(asked);
+    expect(items).toMatchObject([
+      { kind: "lookup", question: "Why?", isRunning: true, result: null },
+    ]);
+    expect(detailOf(view).text).toBe("Looking something up on the web");
+    const result: LookupResult = { outcome: "not_found", pages: [], microUsd: 1 };
+    const done = itemsOf(asked, { type: "lookup.finished", payload: { lookupId: "l", result } });
+    expect(done.items).toMatchObject([{ isRunning: false, result }]);
+  });
+
+  it("goes on beside another action, until after longer than one can take", () => {
+    const action = {
+      type: "agent.action_started",
+      actor: { kind: "agent", id: "attempt-2" },
+      payload: { actionId: "a", kind: "command", summary: "pnpm test" },
+    } as const;
+    const { view, items } = itemsOf(asked, action);
+    // The agent may have asked for both at once, or have gone on without an answer.
+    expect(items).toMatchObject([{ isRunning: true, result: null }, {}]);
+    expect(detailOf(view).text).toBe("pnpm test");
+    const ended = {
+      type: "agent.action_finished",
+      actor: action.actor,
+      payload: { actionId: "a", outcome: "ok", durationMs: 5 },
+    } as const;
+    expect(detailOf(itemsOf(asked, action, ended).view).text).toBe(
+      "Looking something up on the web",
+    );
+    // A late answer still shows.
+    const result: LookupResult = { outcome: "not_found", pages: [], microUsd: 1 };
+    const late = { type: "lookup.finished", payload: { lookupId: "l", result } } as const;
+    expect(itemsOf(asked, action, late).items).toMatchObject([{ result }, {}]);
+
+    // Not an estimate yet, because the answer may still come.
+    expect(items).toMatchObject([{ estimateMicroUsd: null }, {}]);
+
+    const later = buildRunView(log(asked), [], now + 2 * 60_000);
+    expect(detailOf(later).text).toBe("The agent is thinking");
+    expect(later.segments.at(-1)).toMatchObject({ items: [{ isRunning: false }] });
+  });
+
+  it("says how much of what counts is an estimate", () => {
+    const known: LookupResult = { outcome: "not_found", pages: [], microUsd: 31_000 };
+    const guess: LookupResult = { ...known, microUsd: 150_000, isEstimate: true };
+    const finished = (result: LookupResult) =>
+      ({ type: "lookup.finished", payload: { lookupId: "l", result } }) as const;
+    expect(itemsOf(asked, finished(known)).view.usage.estimateMicroUsd).toBe(0);
+    const { view, items } = itemsOf(asked, finished(guess));
+    expect(view.usage.estimateMicroUsd).toBe(150_000);
+    expect(items).toMatchObject([{ estimateMicroUsd: 150_000 }]);
+    // No answer came, so what was held for it still counts.
+    expect(itemsOf(asked).view.usage.estimateMicroUsd).toBe(0);
+    const lost = buildRunView(log(asked), [], now + 2 * 60_000);
+    expect(lost.usage.estimateMicroUsd).toBe(150_000);
+  });
+
+  it("does not go on once its agent has ended", () => {
+    const end = { type: "attempt.finished", payload: { outcome: "interrupted" } } as const;
+    expect(itemsOf(asked, end).items).toMatchObject([{ isRunning: false, result: null }]);
+  });
+});
+
 it("does not leave an action running when its agent has ended", () => {
   const events = log(
     {
@@ -164,7 +240,9 @@ describe("what an agent wrote", () => {
   const itemsOf = (events: RunEvent[], texts: AgentTextChunk[]) => {
     const last = buildRunView(events, texts, now).segments.at(-1);
     return last?.kind === "attempt"
-      ? last.items.map((item) => (item.kind === "action" ? item.summary : item.text))
+      ? last.items.map((item) =>
+          item.kind === "action" ? item.summary : item.kind === "text" ? item.text : item.kind,
+        )
       : [];
   };
 

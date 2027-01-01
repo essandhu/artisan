@@ -8,7 +8,7 @@ export function modelLedger(database: Pool): ModelLedger {
   /** Requests under way. Any other that has not ended is from a harness that was killed. */
   const open = new Set<string>();
   return {
-    start: ({ id, chargedTo: { runId, attemptId }, model, maxMicroUsd }) =>
+    start: ({ id, chargedTo: { runId, attemptId }, model, maxMicroUsd, isLookup }) =>
       inTransaction(database, async (tx) => {
         // Every change to a run locks it before its attempts. Saving a request needs the run too, so
         // taking it later could leave both sides waiting for each other. A shared lock would let new
@@ -38,7 +38,7 @@ export function modelLedger(database: Pool): ModelLedger {
         const refuse = (reason: "other_model" | "ended" | "over_limit" | "wait") =>
           ({ isAllowed: false, reason, leftMicroUsd }) as const;
         if (attempt.is_over) return refuse("ended");
-        if (attempt.model !== model) return refuse("other_model");
+        if (attempt.model !== model && !isLookup) return refuse("other_model");
         if (maxMicroUsd > leftMicroUsd) return refuse("over_limit");
         if (maxMicroUsd > leftMicroUsd - canBeFreed) return refuse("wait");
         await tx.query(

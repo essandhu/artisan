@@ -12,6 +12,7 @@ import {
   QUESTION_RULE,
 } from "./agent.ts";
 import { runInputSchema } from "./input.ts";
+import { lookupResultSchema, MAX_LOOKUP_QUESTION } from "./lookup.ts";
 import { previewElementSchema } from "./preview-element.ts";
 import {
   artifactRefSchema,
@@ -199,6 +200,17 @@ export const newRunEventSchema = z.discriminatedUnion("type", [
     "agent.action_finished",
     ["agent"],
     z.strictObject({ actionId: id, outcome: actionOutcomeSchema, durationMs }),
+  ).extend(inAttempt),
+  /** An agent wants to know something from outside the repo. What was asked has no secrets left. */
+  event(
+    "lookup.asked",
+    ["system"],
+    z.strictObject({ lookupId: id, question: text(MAX_LOOKUP_QUESTION) }),
+  ).extend(inAttempt),
+  event(
+    "lookup.finished",
+    ["system"],
+    z.strictObject({ lookupId: id, result: lookupResultSchema }),
   ).extend(inAttempt),
   event("file.changed", ["system"], fileChangeSchema).extend(inAttempt),
   event(

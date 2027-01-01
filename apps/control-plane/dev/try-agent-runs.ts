@@ -4,7 +4,7 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { GitCode, RunTranscripts, startControlPlane } from "@artisan/control-plane";
+import { GitCode, RunLookups, RunTranscripts, startControlPlane } from "@artisan/control-plane";
 import type { Integrator, TokenCounts } from "@artisan/core";
 import {
   inTransaction,
@@ -18,6 +18,7 @@ import {
 } from "@artisan/db";
 import { ClaudeAgentRunner, findPrivate, RecordingRunner } from "@artisan/runner";
 import {
+  ClaudeWebReader,
   DockerSandboxProvider,
   EgressProxy,
   type Credential,
@@ -39,7 +40,12 @@ export interface Trial {
 
 export interface TrialOptions {
   databaseUrl: string;
-  repo: Omit<RepoView, "id"> & { checkCommand: string; allowedHosts: string[] };
+  repo: Omit<RepoView, "id"> & {
+    checkCommand: string;
+    allowedHosts: string[];
+    /** Sites where a reader may look up what the agent asks. Without any, it cannot ask. */
+    lookupSites?: string[];
+  };
   /** Where to download the repo. Tests change this. */
   url?: string;
   credential: Credential;
@@ -95,10 +101,13 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
     },
     openPullRequest: () => Promise.resolve({ number: 1, url: "https://example.com/pull/1" }),
   };
+  const ledger = modelLedger(pool);
+  const reader = new ClaudeWebReader({ credential, ...(outside && { outside }) });
   const sandboxes = new DockerSandboxProvider(
     new EgressProxy({
       credentials: { model: credential },
-      ledger: modelLedger(pool),
+      ledger,
+      lookups: new RunLookups({ database: pool, ledger, reader }),
       ...(outside && { outside }),
     }),
   );
@@ -112,10 +121,14 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
   try {
     await migrate(pool);
     await pool.query(
-      `insert into repo (id, owner, name, default_branch, check_command, allowed_hosts)
-       values ($1, $2, $3, $4, $5, $6)
-       on conflict (id) do update set check_command = $5, allowed_hosts = $6`,
-      [REPO_ID, repo.owner, repo.name, repo.defaultBranch, repo.checkCommand, repo.allowedHosts],
+      `insert into repo (id, owner, name, default_branch, check_command, allowed_hosts,
+         lookup_sites)
+       values ($1, $2, $3, $4, $5, $6, $7)
+       on conflict (id) do update set check_command = $5, allowed_hosts = $6, lookup_sites = $7`,
+      [
+        ...[REPO_ID, repo.owner, repo.name, repo.defaultBranch],
+        ...[repo.checkCommand, repo.allowedHosts, repo.lookupSites ?? []],
+      ],
     );
     const total = await leftInAll(pool, options.totalMicroUsd);
     const leftovers = await stopLeftovers(pool);
@@ -128,6 +141,7 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
       agentNetwork: {
         allowedHosts: [],
         injectedCredentials: [{ name: "model", host: "api.anthropic.com" }],
+        canLookUp: true,
       },
       checkNetwork: { allowedHosts: repo.allowedHosts },
     });

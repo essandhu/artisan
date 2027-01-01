@@ -10,5 +10,6 @@ export {
   type ControlPlane,
   type ControlPlaneOptions,
 } from "./control-plane.ts";
+export { RunLookups, type RunLookupsOptions } from "./lookups.ts";
 export type { Timing } from "./outside.ts";
 export { RunTranscripts } from "./transcripts.ts";

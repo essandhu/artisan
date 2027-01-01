@@ -13,6 +13,8 @@ export interface ModelRequest {
   model: string;
   /** The most it could cost. */
   maxMicroUsd: number;
+  /** Only for one that the harness makes itself. It may use another model than the attempt's. */
+  isLookup?: true;
 }
 
 export type Admission =

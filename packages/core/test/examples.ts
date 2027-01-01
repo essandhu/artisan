@@ -93,6 +93,24 @@ export const examples: { [T in NewRunEvent["type"]]: Extract<NewRunEvent, { type
     type: "agent.action_finished",
     payload: { actionId: "action-1", outcome: "ok", durationMs: 1200 },
   },
+  "lookup.asked": {
+    ...inAttempt,
+    type: "lookup.asked",
+    payload: { lookupId: "lookup-1", question: "How does CSV quoting work?" },
+  },
+  "lookup.finished": {
+    ...inAttempt,
+    type: "lookup.finished",
+    payload: {
+      lookupId: "lookup-1",
+      result: {
+        outcome: "answered",
+        answer: "Quotes are doubled.",
+        pages: [{ url: "https://docs.example.com/csv", title: "CSV" }],
+        microUsd: 30_000,
+      },
+    },
+  },
   "file.changed": {
     ...inAttempt,
     type: "file.changed",

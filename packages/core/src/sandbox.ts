@@ -42,7 +42,12 @@ export interface SandboxSpec {
   idempotencyKey: string;
   source: SnapshotRef | ImageRef;
   resources: { cpus: number; memoryGb: number };
-  network: { allowedHosts: string[]; injectedCredentials: CredentialRef[] };
+  network: {
+    allowedHosts: string[];
+    injectedCredentials: CredentialRef[];
+    /** Set if programs in it may ask the harness to look something up, which this attempt pays for. */
+    lookupsFor?: ChargedTo;
+  };
   maxMinutes: number;
 }
 

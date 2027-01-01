@@ -55,8 +55,8 @@ describe("a message", () => {
 });
 
 describe("every event type", () => {
-  it("has 28 types", () => {
-    expect(all).toHaveLength(28);
+  it("has 30 types", () => {
+    expect(all).toHaveLength(30);
   });
 
   describe.each(all)("$type", (event) => {

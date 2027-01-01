@@ -12,11 +12,21 @@ import {
   type Attempt,
   type AttemptItem,
   type Check,
+  type Lookup,
   type Message,
   type RunView,
   type Segment,
 } from "./view.ts";
-import { agentName, attemptStatus, formatClock, formatDuration, plural, workOf } from "./words.ts";
+import {
+  agentName,
+  attemptStatus,
+  formatClock,
+  formatDuration,
+  ESTIMATE_REASON,
+  formatMoney,
+  plural,
+  workOf,
+} from "./words.ts";
 
 /** Everything the chart shows, in words and in order. */
 export function Activity({ view, send }: { view: RunView; send: Send }) {
@@ -120,6 +130,7 @@ function Item({ item }: { item: AttemptItem }) {
       </Row>
     );
   }
+  if (item.kind === "lookup") return <LookupRow lookup={item} />;
   const state = item.isRunning ? "now" : (item.outcome ?? "ended");
   return (
     <Row at={item.from}>
@@ -136,6 +147,50 @@ function Item({ item }: { item: AttemptItem }) {
             }[state]
           }
         </span>
+      </div>
+    </Row>
+  );
+}
+
+const LOOKUP_WORDS = { answered: "", not_found: "Not found", refused: "Refused", failed: "Failed" };
+
+/** The answer and the titles were written by strangers, so they are only ever shown as text. */
+function LookupRow({ lookup }: { lookup: Lookup }) {
+  const { question, result, isRunning, estimateMicroUsd } = lookup;
+  const words = result ? LOOKUP_WORDS[result.outcome] : isRunning ? "Now" : "Cut off";
+  const pages = result && "pages" in result ? result.pages : [];
+  return (
+    <Row at={lookup.at}>
+      <div className={styles.lookup}>
+        <strong>Looked up</strong>
+        {words !== "" && <span>{words}</span>}
+        {estimateMicroUsd !== null ? (
+          <span>Estimated {formatMoney(estimateMicroUsd)}</span>
+        ) : (
+          result &&
+          "microUsd" in result &&
+          result.microUsd > 0 && <span>{formatMoney(result.microUsd)}</span>
+        )}
+        <p>{question}</p>
+        {result && "reason" in result && <p className={styles.reason}>{result.reason}</p>}
+        {estimateMicroUsd !== null && <p className={styles.reason}>{ESTIMATE_REASON}</p>}
+        {result?.outcome === "answered" && (
+          <details>
+            <summary>Answer</summary>
+            <p>{result.answer}</p>
+          </details>
+        )}
+        {pages.length > 0 && (
+          <ul aria-label="Pages read">
+            {pages.map(({ url }) => (
+              <li key={url}>
+                <a href={url} target="_blank" rel="noreferrer">
+                  {url}
+                </a>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </Row>
   );

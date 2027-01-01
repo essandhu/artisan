@@ -1,11 +1,14 @@
 import {
   applyRunEvent,
+  LOOKUP_COST,
+  MAX_LOOKUP_MS,
   type ActionKind,
   type ActiveStatus,
   type AgentRole,
   type AgentTextChunk,
   type AttemptOutcome,
   type Limits,
+  type LookupResult,
   type PauseReason,
   type PreviewElement,
   type RunEvent,
@@ -36,7 +39,21 @@ export interface Message {
   isDelivered: boolean;
 }
 
-export type AttemptItem = Action | Message | { kind: "text"; id: string; at: number; text: string };
+/** Something that the agent had looked up outside the repo. */
+export interface Lookup {
+  kind: "lookup";
+  id: string;
+  at: number;
+  question: string;
+  /** Null while the reader is at work, or when that was cut off. */
+  result: LookupResult | null;
+  isRunning: boolean;
+  /** What counts for it, if its real cost is not known. */
+  estimateMicroUsd: number | null;
+}
+
+export type AttemptItem =
+  Action | Message | Lookup | { kind: "text"; id: string; at: number; text: string };
 
 interface Span {
   id: string;
@@ -83,6 +100,8 @@ export interface ChangedFile {
 export interface Usage {
   /** What agents reported, or what the harness counted when the run last paused if that is more. */
   spentMicroUsd: number;
+  /** How much of what counts is only what was held for lookups whose real cost is not known. */
+  estimateMicroUsd: number;
   workedMs: number;
   sandboxes: number;
   limits: Limits;
@@ -197,6 +216,7 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
   const checks = new Map<string, Check>();
   const actions = new Map<string, Action>();
   const messages = new Map<string, Message>();
+  const lookups = new Map<string, Lookup>();
   const costs = new Map<string, number>();
   const reported = () => [...costs.values()].reduce((sum, cost) => sum + cost, 0);
   /** What the harness had counted by the last pause, and agents had not reported. */
@@ -304,6 +324,7 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
           if (item.kind === "action" && item.isRunning) {
             Object.assign(item, { to: at, isRunning: false });
           }
+          if (item.kind === "lookup") item.isRunning = false;
         }
         break;
       }
@@ -331,6 +352,21 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
         if (action) {
           Object.assign(action, { to: at, outcome: event.payload.outcome, isRunning: false });
         }
+        break;
+      }
+      case "lookup.asked": {
+        const { lookupId, question } = event.payload;
+        const isRunning = now - at < MAX_LOOKUP_MS;
+        const common = { at, question, result: null, isRunning, estimateMicroUsd: null };
+        const lookup: Lookup = { kind: "lookup", id: lookupId, ...common };
+        lookups.set(lookupId, lookup);
+        places.set(lookup, [event.seq, 0]);
+        attempts.get(event.attemptId)?.items.push(lookup);
+        break;
+      }
+      case "lookup.finished": {
+        const lookup = lookups.get(event.payload.lookupId);
+        if (lookup) Object.assign(lookup, { result: event.payload.result, isRunning: false });
         break;
       }
       case "file.changed": {
@@ -408,6 +444,19 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
     attempt.items = joinTexts(attempt.items);
   }
 
+  let estimateMicroUsd = 0;
+  for (const attempt of attempts.values()) {
+    for (const item of attempt.items) {
+      if (item.kind !== "lookup") continue;
+      const { result, at } = item;
+      // Without a result by now, nobody will say what it cost, and what was held for it counts.
+      const isLost = !result && (!attempt.isOpen || now - at >= MAX_LOOKUP_MS);
+      if (isLost) item.estimateMicroUsd = LOOKUP_COST.held;
+      else if (result && "isEstimate" in result) item.estimateMicroUsd = result.microUsd;
+      estimateMicroUsd += item.estimateMicroUsd ?? 0;
+    }
+  }
+
   const workedMs = segments
     .filter((segment) => segment.kind !== "wait")
     .reduce((sum, { id, from, to }) => sum + (worked.get(id) ?? to - from), 0);
@@ -423,6 +472,7 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
     files: [...files].map(([path, change]) => ({ path, change })),
     usage: {
       spentMicroUsd: reported() + unreported,
+      estimateMicroUsd,
       workedMs,
       sandboxes,
       limits,

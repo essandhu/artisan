@@ -169,6 +169,30 @@ describe("a run", () => {
     ]);
   });
 
+  it("lets agents ask for lookups only if their repo lists where to look, and allows any", async () => {
+    const create = vi.spyOn(world.sandboxes, "create");
+    const site = "{docs.example.com}";
+    const settings = { asks: [site, 10], asks_not: ["{}", 10], asks_none: [site, 0] };
+    for (const [runId, [sites, most]] of Object.entries(settings)) {
+      world.script(runId, { attempts: [works()] });
+      await runs.draft(runId);
+      await database.pool.query(
+        "update repo set lookup_sites = $1, lookups_per_attempt = $2 where id = $3",
+        [sites, most, runId],
+      );
+      await runs.approve(runId);
+      await runs.untilOpen(runId);
+    }
+    const asking = create.mock.calls.flatMap(([{ idempotencyKey, network }]) =>
+      network.lookupsFor ? [[idempotencyKey, network.lookupsFor, network.allowedHosts]] : [],
+    );
+    create.mockRestore();
+    // Neither a check's sandbox, nor can the agent's own reach the site.
+    expect(asking).toEqual([
+      ["asks/attempt-1/sandbox", { runId: "asks", attemptId: "attempt-1" }, ["agents.example.com"]],
+    ]);
+  });
+
   it("gives a failed check's output to the next agent, then checks its work", async () => {
     let checks = 0;
     world.script("fails-once", {
