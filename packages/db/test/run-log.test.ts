@@ -23,6 +23,7 @@ import {
 } from "@artisan/db";
 import { describe, expect, it } from "vitest";
 
+import { briefOf } from "../../core/test/brief-of.ts";
 import { examples } from "../../core/test/examples.ts";
 import { everySecret, MARK, secrets } from "../../core/test/secrets.ts";
 import { useDatabase } from "./test-database.ts";
@@ -44,7 +45,7 @@ const example = <T extends RunEventType>(
 const record = (event: NewRunEvent) => inTransaction(pool, (tx) => recordRunEvent(tx, event));
 const recordBrief = (runId: string, event: (version: number) => NewRunEvent) =>
   inTransaction(pool, async (tx) => {
-    const version = await saveBrief(tx, runId, { goal: "Add CSV export" });
+    const version = await saveBrief(tx, runId, briefOf("Add CSV export"));
     return recordRunEvent(tx, event(version));
   });
 
@@ -131,7 +132,7 @@ describe("a failed write", () => {
     const ended = await inTransaction(pool, (tx) => Promise.resolve({ tx }));
     const write = recordRunEvent(ended.tx, example("too-late", "run.created"));
     await expect(write).rejects.toThrow(/already ended/);
-    await expect(saveBrief(ended.tx, "too-late", {})).rejects.toThrow(/already ended/);
+    await expect(saveBrief(ended.tx, "too-late", briefOf("Late"))).rejects.toThrow(/already ended/);
     expect(await runRow("too-late")).toBeUndefined();
   });
 });
@@ -210,7 +211,7 @@ describe("parallel writers", () => {
       const before = await runRow(id);
       let late: Promise<unknown> | undefined;
       const work = inTransaction(pool, (tx) => {
-        late = saveBrief(tx, id, {}).then(async () => {
+        late = saveBrief(tx, id, briefOf("Late")).then(async () => {
           if (pause > 0) await setTimeout(pause);
           return recordRunEvent(tx, example(id, "run.stop_requested"));
         });
@@ -471,13 +472,11 @@ describe("secrets", () => {
 
   it("are removed from every part of a brief", async () => {
     await createRun("secret-brief");
-    const hidden = { toJSON: () => ({ [everySecret]: everySecret }) };
-    await inTransaction(pool, (tx) =>
-      saveBrief(tx, "secret-brief", {
-        goal: everySecret,
-        criteria: [{ text: everySecret, hidden }],
-      }),
-    );
+    const brief = briefOf(everySecret);
+    const from = { kind: "quoted", source: "s1", quote: everySecret } as const;
+    brief.criteria = [{ id: "a1", text: everySecret, from }];
+    brief.sources = [{ id: "s1", kind: "text", label: everySecret, trust: "user" }];
+    await inTransaction(pool, (tx) => saveBrief(tx, "secret-brief", brief));
     expect(await stored("brief")).toContain("[removed]");
     expect(await stored("brief")).not.toContain(MARK);
   });

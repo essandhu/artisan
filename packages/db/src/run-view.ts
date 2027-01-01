@@ -1,8 +1,11 @@
 import {
+  briefSchema,
   removeSecrets,
   type ActiveStatus,
   type AttemptOutcome,
+  type Brief,
   type PreviewElement,
+  type RunInput,
   type RunStatus,
   type SandboxRef,
   type TranscriptRef,
@@ -73,7 +76,7 @@ export const lockRun = (transaction: Transaction, runId: string): Promise<RunVie
 /** Runs with work under way, or that a person has asked to pause or stop. */
 export async function readActiveRuns(database: Queryable): Promise<RunView[]> {
   const { rows } = await database.query<{ id: string }>(
-    "select id from run where status in ('running', 'checking') or requested is not null",
+    "select id from run where status in ('drafting', 'running', 'checking') or requested is not null",
   );
   return Promise.all(rows.map((row) => readRun(database, row.id)));
 }
@@ -90,6 +93,7 @@ export interface WorkView {
   task: { id: string; branch: string };
   /** The newest attempt at the task. */
   attempt: AttemptView | null;
+  /** How many there were at the task, without those that drafted the brief. */
   attempts: number;
   checks: number;
   /** The newest saved work, and how its newest finished check went. */
@@ -119,7 +123,7 @@ export async function readWork(database: Queryable, runId: string): Promise<Work
     [runId],
   );
   const counts = await database.query<{ attempts: number; checks: number }>(
-    `select (select count(*)::int from attempt where run_id = $1) as attempts,
+    `select (select count(*)::int from attempt where run_id = $1 and task_id is not null) as attempts,
        (select count(*)::int from check_result where run_id = $1) as checks`,
     [runId],
   );
@@ -315,7 +319,38 @@ export async function readHandoff(database: Queryable, runId: string): Promise<H
   return { transcript, messages: messages.rows };
 }
 
-export async function readApprovedBrief(database: Queryable, runId: string): Promise<unknown> {
+/** The run has no brief yet. */
+export class NoBriefError extends Error {
+  override readonly name = "NoBriefError";
+}
+
+/** Briefs had no fixed shape before Artisan could draft them. */
+export class OldBriefError extends Error {
+  override readonly name = "OldBriefError";
+}
+
+function checkBrief(content: unknown): Brief {
+  const { success, data } = briefSchema.safeParse(content);
+  if (success) return data;
+  throw new OldBriefError("This brief is from an older version of Artisan. Start a new run.");
+}
+
+/** The newest version of a run's brief. */
+export async function readBrief(
+  database: Queryable,
+  runId: string,
+): Promise<{ version: number; brief: Brief }> {
+  const { rows } = await database.query<{ version: number; content: unknown }>(
+    "select version, content from brief where run_id = $1 order by version desc limit 1",
+    [runId],
+  );
+  const [row] = rows;
+  if (row) return { version: row.version, brief: checkBrief(row.content) };
+  await readRun(database, runId);
+  throw new NoBriefError("The brief has not been drafted yet");
+}
+
+export async function readApprovedBrief(database: Queryable, runId: string): Promise<Brief> {
   const { rows } = await database.query<{ content: unknown }>(
     `select brief.content from run
      join brief on brief.run_id = run.id and brief.version = run.approved_brief_version
@@ -323,7 +358,30 @@ export async function readApprovedBrief(database: Queryable, runId: string): Pro
     [runId],
   );
   if (!rows[0]) throw new Error(`Run ${runId} has no approved brief`);
-  return rows[0].content;
+  return checkBrief(rows[0].content);
+}
+
+/** What a person gave the run to start from. */
+export async function readInputs(database: Queryable, runId: string): Promise<RunInput[]> {
+  const { rows } = await database.query<{ inputs: RunInput[] }>(
+    "select payload->'inputs' as inputs from event where run_id = $1 and type = 'run.created'",
+    [runId],
+  );
+  if (!rows[0]) throw new UnknownRunError(`There is no run ${runId}`);
+  return rows[0].inputs;
+}
+
+/** The attempts at drafting a run's brief. They belong to no task, because there is none yet. */
+export async function readDrafts(
+  database: Queryable,
+  runId: string,
+): Promise<{ count: number; last: { id: string; outcome: AttemptOutcome | null } | null }> {
+  const { rows } = await database.query<{ id: string; outcome: AttemptOutcome | null }>(
+    `select id, outcome from attempt where run_id = $1 and task_id is null
+     order by started_at desc`,
+    [runId],
+  );
+  return { count: rows.length, last: rows[0] ?? null };
 }
 
 export async function readCheckCommand(database: Queryable, runId: string): Promise<string> {

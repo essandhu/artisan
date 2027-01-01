@@ -6,6 +6,7 @@ import { DEFAULT_LIMITS, type ControlPlane } from "@artisan/control-plane";
 import { inTransaction, readRunBudget, readRunFeed, recordRunEvent, saveBrief } from "@artisan/db";
 import { afterEach, expect, it } from "vitest";
 
+import { briefOf } from "../../../packages/core/test/brief-of.ts";
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
 import { serveWorld } from "./remote.ts";
 import { useRuns } from "./runs.ts";
@@ -48,29 +49,30 @@ const kill = async () => {
 afterEach(kill);
 
 /** The control plane's own way to create a run needs a server, so this writes one directly. */
-const draft = async (runId: string) => {
+const create = async (runId: string) => {
   await database.pool.query(
     `insert into repo (id, owner, name, default_branch, check_command)
      values ($1, 'acme', $1, 'main', $2)`,
     [runId, `pnpm check ${runId}`],
   );
-  const base = { runId, version: 1 } as const;
-  await inTransaction(database.pool, async (tx) => {
-    await recordRunEvent(tx, {
-      ...base,
-      type: "run.created",
-      actor: { kind: "user", id: "erick" },
+  await inTransaction(database.pool, (tx) =>
+    recordRunEvent(tx, {
+      ...{ runId, version: 1, type: "run.created", actor: { kind: "user", id: "erick" } },
       payload: {
         repoId: runId,
         inputs: [{ kind: "text", text: "Add CSV export" }],
         limits: DEFAULT_LIMITS,
       },
-    });
-    const briefVersion = await saveBrief(tx, runId, { goal: "Add CSV export" });
+    }),
+  );
+};
+/** With a brief that waits for approval. */
+const draft = async (runId: string) => {
+  await create(runId);
+  await inTransaction(database.pool, async (tx) => {
+    const briefVersion = await saveBrief(tx, runId, briefOf("Add CSV export"));
     await recordRunEvent(tx, {
-      ...base,
-      type: "run.brief_ready",
-      actor: { kind: "system", id: "test" },
+      ...{ runId, version: 1, type: "run.brief_ready", actor: { kind: "system", id: "test" } },
       payload: { briefVersion },
     });
   });
@@ -686,4 +688,59 @@ it("keeps what one connection to an agent gave when the next stays silent", asyn
   await runs.whyPaused("silent");
   expect((await words("silent")).map(([, , text]) => text)).toEqual(["First line.\n", "A "]);
   expect((await readRunBudget(database.pool, "silent")).spentMicroUsd).toBe(600_000);
+}, 60_000);
+
+it("starts drafting for a run that was created just before the server died", async () => {
+  const world = new World();
+  await create("undrafted");
+  start(world);
+  await runs.untilStatus("undrafted", "awaiting_approval");
+  expect(world.drafted.get("Add CSV export")).toBe(1);
+}, 60_000);
+
+it.each([
+  ["the same code", "v1"],
+  ["other code", "v2"],
+])(
+  "keeps a run whose draft was under way when the server died, and its cost, with %s",
+  async (_, version) => {
+    const world = new World();
+    const runId = `mid-draft-${version}`;
+    await create(runId);
+    world.scriptDraft("Add CSV export", { maxMicroUsd: 17_000 });
+    const dying = start(world, {
+      beforeReply: (call) => {
+        if (call === "draft") dying.kill("SIGKILL");
+      },
+    });
+    await once(dying, "exit");
+
+    start(world, { version });
+    expect(await runs.whyPaused(runId)).toMatchObject({
+      ...{ reason: "internal_error", resumeTo: "drafting" },
+    });
+    // Nobody knows what the request cost. Sending it again by itself could cost as much again.
+    expect(world.drafted.get("Add CSV export")).toBe(1);
+    const budget = await readRunBudget(database.pool, runId);
+    expect(budget.spentMicroUsd + budget.heldMicroUsd).toBe(17_000);
+    const log = await runs.events(runId);
+    expect(log.filter(({ type }) => type.startsWith("sandbox."))).toEqual([]);
+  },
+  60_000,
+);
+
+it("goes on drafting when the server died before the request was sent", async () => {
+  const world = new World();
+  await create("uncounted");
+  const dying = start(world, {
+    beforeReply: (call) => {
+      if (call === "prepare") dying.kill("SIGKILL");
+    },
+  });
+  await once(dying, "exit");
+  expect(world.drafted.size).toBe(0);
+  // Nothing was sent, so it goes on by itself.
+  start(world);
+  await runs.untilStatus("uncounted", "awaiting_approval");
+  expect(world.drafted.get("Add CSV export")).toBe(1);
 }, 60_000);

@@ -1,4 +1,4 @@
-import { readArtifact } from "@artisan/db";
+import { modelLedger, readArtifact } from "@artisan/db";
 import { beforeAll, expect, it } from "vitest";
 
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
@@ -15,9 +15,11 @@ const outside = new Outside(
     sandboxes: world.sandboxes,
     code: world.code,
     integrator: world.integrator,
+    briefWriter: world.briefWriter,
     timing: TIMING,
   },
   pool,
+  modelLedger(pool),
 );
 beforeAll(async () => {
   await pool.query(

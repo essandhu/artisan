@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 
 import { DEFAULT_LIMITS, startApi, startControlPlane } from "@artisan/control-plane";
 import { DEFAULT_API_PORT } from "@artisan/core";
-import { databaseUrl, inTransaction, migrate, recordRunEvent, saveBrief } from "@artisan/db";
+import { databaseUrl, migrate } from "@artisan/db";
 import { recordings } from "@artisan/runner";
 import { Pool } from "pg";
 
@@ -86,25 +86,10 @@ const close = async () => {
 process.on("SIGINT", () => void close());
 process.on("SIGTERM", () => void close());
 
-/** Creates a run whose brief waits for approval. Task 12 adds the workflow that drafts one. */
+/** Creates a run. Its brief is drafted at once, and then waits for approval. */
 async function offerRun(): Promise<void> {
   const runId = randomUUID();
-  await plane.createRun({
-    runId,
-    userId,
-    repoId: REPO,
-    inputs: [{ kind: "text", text: REQUEST }],
-    limits: DEFAULT_LIMITS,
-  });
-  await inTransaction(pool, async (tx) => {
-    const briefVersion = await saveBrief(tx, runId, { goal: REQUEST });
-    await recordRunEvent(tx, {
-      type: "run.brief_ready",
-      version: 1,
-      runId,
-      actor: { kind: "system", id: "fake" },
-      payload: { briefVersion },
-    });
-  });
-  console.log(`A fake run is waiting for approval: ${values.web}/runs/${runId}`);
+  const inputs = [{ kind: "text" as const, text: REQUEST }];
+  await plane.createRun({ runId, userId, repoId: REPO, inputs, limits: DEFAULT_LIMITS });
+  console.log(`A fake run, whose brief you can approve: ${values.web}/runs/${runId}`);
 }

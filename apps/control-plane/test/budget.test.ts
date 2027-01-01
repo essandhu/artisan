@@ -25,6 +25,7 @@ beforeAll(async () => {
     sandboxes: world.sandboxes,
     code: world.code,
     integrator: world.integrator,
+    briefWriter: world.briefWriter,
     timing: TIMING,
   });
 });
@@ -262,7 +263,8 @@ it("stops an agent that runs out of time, even if it does not stop itself", asyn
   expect(await runs.whyPaused("ignores-time")).toMatchObject({ reason: "run_limit" });
   const [ended] = await runs.find("ignores-time", "attempt.finished");
   expect(ended?.payload.outcome).toBe("limit_reached");
-  expect(ended?.payload.workedMs).toBeGreaterThanOrEqual(5 * 60_000);
+  // Drafting the brief took a moment, and an agent gets the whole minutes that are left.
+  expect(ended?.payload.workedMs).toBeGreaterThanOrEqual(4 * 60_000);
 });
 
 it("gives an agent all of its time, however long the setup took", async () => {

@@ -205,6 +205,10 @@ function mostFor(request: Omit<PricedRequest, "maxMicroUsd">, input: number): nu
   return costOf(model, { ...NO_TOKENS, ...prompt, output: maxOutputTokens }, REGION_FACTOR);
 }
 
+/** The most that a request can cost whose prompt the API counted as no longer than this. */
+export const mostForPrompt = (model: string, inputTokens: number, maxOutputTokens: number) =>
+  mostFor({ model, maxOutputTokens, isKeptLong: false }, Math.ceil(inputTokens * COUNT_MARGIN));
+
 /** The same request, with the most it can cost now that the API has counted its prompt. */
 export const withCount = <R extends PricedRequest>(request: R, inputTokens: number): R => ({
   ...request,

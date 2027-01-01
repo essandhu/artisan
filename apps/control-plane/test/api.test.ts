@@ -34,6 +34,7 @@ beforeAll(async () => {
     sandboxes: world.sandboxes,
     code: world.code,
     integrator: world.integrator,
+    briefWriter: world.briefWriter,
     timing: TIMING,
   });
   api = await startApi({ plane, userId: "erick", port: 0, origins: [WEB], pollMs: 10 });
@@ -132,7 +133,7 @@ describe("commands", () => {
       payload: { repoId: "repo-1", inputs, limits: DEFAULT_LIMITS },
     });
 
-    await runs.offerBrief(runId);
+    await runs.untilStatus(runId, "awaiting_approval");
     const approval = { briefVersion: 1, limits: DEFAULT_LIMITS };
     expect((await twice(`/runs/${runId}/approve`, approval)).status).toBe(204);
     await runs.untilEvent(runId, "spend.recorded");

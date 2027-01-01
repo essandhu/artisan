@@ -91,7 +91,7 @@ export class ClaudeAgentRunner implements AgentRunner {
     const transcript = resumeFrom && (await this.#transcripts.load(key, resumeFrom));
     const job = {
       model: work.model,
-      instructions: work.instructions,
+      instructions: withCriteria(work),
       rules: RULES,
       sessionId: toUuid(digest(key)),
       // Without the transcript, the agent says so and ends. Only then does a fresh one begin.
@@ -212,6 +212,13 @@ export class ClaudeAgentRunner implements AgentRunner {
       },
     ]);
   }
+}
+
+/** The brief's own list of what has to be true at the end, after everything else that was asked. */
+function withCriteria({ instructions, acceptanceCriteria }: AgentWork): string {
+  if (acceptanceCriteria.length === 0) return instructions;
+  const list = acceptanceCriteria.map(({ text }) => `- ${text}`).join("\n");
+  return `${instructions}\n\nThe work is done when all of this is true:\n${list}`;
 }
 
 const toRef = (key: string, { sandbox, id }: ExecRef): AgentRef => ({

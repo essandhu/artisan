@@ -237,7 +237,7 @@ const pause = (ms: number, signal: AbortSignal) =>
 
 type Request = {
   [K in keyof Commands]: { name: K; body: Commands[K] };
-}[Exclude<keyof Commands, "create" | "monthLimit">];
+}[Exclude<keyof Commands, "create" | "monthLimit" | "brief">];
 
 function toRequest(command: RunCommand): Request {
   switch (command.type) {

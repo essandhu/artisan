@@ -63,6 +63,9 @@ const REFUSALS: Record<string, [status: number, code: string]> = {
   UnknownRepoError: [404, "unknown_repo"],
   IllegalRunEventError: [409, "not_allowed_now"],
   StaleBriefError: [409, "stale_brief"],
+  NoBriefError: [404, "no_brief"],
+  OldBriefError: [409, "old_brief"],
+  UnsupportedInputError: [400, "unsupported_input"],
   MonthLimitError: [409, "month_limit"],
   SecretInIdError: [400, "invalid_request"],
 };
@@ -89,6 +92,10 @@ export async function startApi(options: ApiOptions): Promise<Api> {
     async approve(runId, key, req) {
       const { briefVersion, limits } = await readBody(req, commandSchemas.approve);
       await plane.approveRun(`${runId}/${key}`, { runId, userId, briefVersion, limits });
+    },
+    async brief(runId, key, req) {
+      const edit = await readBody(req, commandSchemas.brief);
+      await plane.editBrief(`${runId}/${key}`, { runId, userId, ...edit });
     },
     async messages(runId, key, req) {
       const message = await readBody(req, commandSchemas.messages);
@@ -117,8 +124,9 @@ export async function startApi(options: ApiOptions): Promise<Api> {
     refuseOtherSites(req, res, origins);
     const { pathname, searchParams } = new URL(req.url ?? "/", "http://localhost");
     const [, first, id, name = "", ...rest] = pathname.split("/");
-    const allow = (method: string) => {
-      if (req.method === method) return true;
+    const allow = (...methods: string[]) => {
+      if (methods.includes(req.method ?? "")) return true;
+      const method = methods.join(", ");
       if (req.method !== "OPTIONS") {
         res.setHeader("allow", method);
         throw new HttpError(405, "wrong_method", `This address takes only ${method}`);
@@ -168,6 +176,13 @@ export async function startApi(options: ApiOptions): Promise<Api> {
         }
         sendJson(res, 200, answer);
         return;
+      }
+      if (name === "brief") {
+        if (!allow("GET", "POST")) return;
+        if (req.method === "GET") {
+          sendJson(res, 200, await plane.readBrief(readRunId(id)));
+          return;
+        }
       }
       if (isRunCommand(name)) {
         if (!allow("POST")) return;

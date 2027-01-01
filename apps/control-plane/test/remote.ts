@@ -5,10 +5,13 @@ import {
   SandboxError,
   type AgentEvent,
   type AgentRunner,
+  type BriefWriter,
   type CodeTransfer,
+  type Drafting,
   type Integrator,
   type IntegratorErrorCode,
   type OutputChunk,
+  type PreparedDraft,
   type SandboxErrorCode,
   type SandboxProvider,
 } from "@artisan/core";
@@ -36,6 +39,7 @@ export function serveWorld(
   beforeReply: (name: string) => void = () => undefined,
 ): void {
   const streams = new Map<number, AsyncIterator<unknown>>();
+  const sends = new Map<number, () => Promise<Drafting>>();
   const { sandboxes, code, integrator } = world;
   const open = (id: number, stream: AsyncIterable<unknown>) => {
     streams.set(id, stream[Symbol.asyncIterator]());
@@ -43,7 +47,11 @@ export function serveWorld(
   };
   /* eslint-disable @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-argument --
      Both ends of these messages are in this file. */
-  const answer = ({ id, name, args: [a, b, c] }: Call & { args: any[] }): Promise<unknown> => {
+  const answer = async ({
+    id,
+    name,
+    args: [a, b, c],
+  }: Call & { args: any[] }): Promise<unknown> => {
     switch (name) {
       case "create":
         return sandboxes.create(a);
@@ -57,6 +65,14 @@ export function serveWorld(
         return code.load(a, b);
       case "save":
         return code.save(a, b);
+      case "prepare": {
+        const prepared = await world.briefWriter.prepare(a);
+        if (!prepared.isReady) return prepared;
+        sends.set(id, () => prepared.send());
+        return { isReady: true, maxMicroUsd: prepared.maxMicroUsd, id };
+      }
+      case "draft":
+        return sends.get(a)?.() ?? Promise.reject(new Error("There is no such draft"));
       case "push":
         return integrator.push(a);
       case "open":
@@ -106,6 +122,7 @@ export function connectWorld(): {
   sandboxes: SandboxProvider;
   code: CodeTransfer;
   integrator: Integrator;
+  briefWriter: BriefWriter;
 } {
   const waiting = new Map<number, (reply: Reply) => void>();
   let calls = 0;
@@ -160,6 +177,14 @@ export function connectWorld(): {
     integrator: {
       push: (work) => call("push", work),
       openPullRequest: (work) => call("open", work),
+    },
+    briefWriter: {
+      ...{ model: "fake-writer", maxMicroUsd: 200_000 },
+      prepare: async (sources) => {
+        const prepared = await call<PreparedDraft & { id: number }>("prepare", sources);
+        if (!prepared.isReady) return prepared;
+        return { ...prepared, send: () => call("draft", prepared.id) };
+      },
     },
   };
 }

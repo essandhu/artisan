@@ -910,6 +910,7 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
         sandboxes: world.sandboxes,
         code: world.code,
         integrator: world.integrator,
+        briefWriter: world.briefWriter,
         timing: TIMING,
       });
       api = await startApi({ plane, userId: "erick", port: 0, origins: [address] });

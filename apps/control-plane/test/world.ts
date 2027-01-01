@@ -6,8 +6,12 @@ import {
   type AgentRef,
   type AgentRunner,
   type AgentWork,
+  type BriefWriter,
   type CodeTransfer,
+  type Drafting,
   type Integrator,
+  type NumberedMaterial,
+  type PreparedDraft,
   type PushedWork,
   type SandboxRef,
   type SteerMessage,
@@ -15,6 +19,8 @@ import {
 } from "@artisan/core";
 import { FakeAgentRunner, type PlaybackSpeed, type RecordedAttempt } from "@artisan/runner";
 import { FakeSandboxProvider, type FakeProgram } from "@artisan/sandbox";
+
+import { plainDraft } from "../dev/plain-brief-writer.ts";
 
 type Event<E = AgentEvent> = E extends AgentEvent ? Omit<E, "seq"> : never;
 
@@ -88,6 +94,14 @@ interface Script {
   reports?: AgentEvent[];
 }
 
+export interface DraftScript {
+  /** Runs when the request is measured. What it returns is why none can be sent. */
+  prepare?: () => Promise<Extract<PreparedDraft, { isReady: false }> | undefined>;
+  /** Returns nothing for a plain brief. */
+  send?: (sources: NumberedMaterial[]) => Promise<Drafting | undefined>;
+  maxMicroUsd?: number;
+}
+
 /**
  * Everything outside the control plane, in memory. It gives each run its own recording and check,
  * so that many runs can share one server.
@@ -152,6 +166,36 @@ export class World implements AgentRunner {
       return { number, url: `https://github.com/acme/${repoId}/pull/${String(number)}` };
     },
   };
+
+  readonly #drafts = new Map<string, DraftScript>();
+  /** The text of every source that a draft was asked for, and how often. */
+  readonly drafted = new Map<string, number>();
+
+  /** It makes a plain brief for nothing, unless `scriptDraft` says something else. */
+  readonly briefWriter: BriefWriter = {
+    model: "fake-writer",
+    maxMicroUsd: 200_000,
+    prepare: async (sources) => {
+      const [first] = sources;
+      const text = first?.content.type === "text" ? first.content.text : "";
+      const { prepare, send, maxMicroUsd = 10_000 } = this.#drafts.get(text) ?? {};
+      const refused = await prepare?.();
+      if (refused) return refused;
+      return {
+        ...{ isReady: true, maxMicroUsd },
+        send: async () => {
+          this.drafted.set(text, (this.drafted.get(text) ?? 0) + 1);
+          const ended = await send?.(sources);
+          return ended ?? { outcome: "drafted", draft: plainDraft(sources), cost: { microUsd: 0 } };
+        },
+      };
+    },
+  };
+
+  /** What happens when a brief is drafted from this text. */
+  scriptDraft(text: string, script: DraftScript): void {
+    this.#drafts.set(text, script);
+  }
 
   script(runId: string, script: Script): void {
     this.#scripts.set(runId, script);

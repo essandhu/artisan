@@ -4,7 +4,13 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { GitCode, RunLookups, RunTranscripts, startControlPlane } from "@artisan/control-plane";
+import {
+  GitCode,
+  RunLookups,
+  RunTranscripts,
+  startControlPlane,
+  type ControlPlane,
+} from "@artisan/control-plane";
 import type { Integrator, TokenCounts } from "@artisan/core";
 import {
   inTransaction,
@@ -13,7 +19,6 @@ import {
   readRun,
   readRunEvents,
   recordRunEvent,
-  saveBrief,
   type RepoView,
 } from "@artisan/db";
 import { ClaudeAgentRunner, findPrivate, RecordingRunner } from "@artisan/runner";
@@ -28,6 +33,7 @@ import { Pool } from "pg";
 
 import { git } from "../src/code/git.ts";
 import { hash } from "../src/code/repo-copies.ts";
+import { PlainBriefWriter } from "./plain-brief-writer.ts";
 
 export interface Trial {
   /** Names its files. */
@@ -134,6 +140,8 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
     const leftovers = await stopLeftovers(pool);
     const plane = await startControlPlane({
       ...{ databaseUrl, runner, sandboxes, code, integrator, model },
+      // The issue is the brief, so that only the agent is tried here.
+      briefWriter: new PlainBriefWriter(),
       sandbox: {
         source: { kind: "image", name: image },
         resources: { cpus: 2, memoryGb: 4 },
@@ -160,20 +168,7 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
         const limits = { microUsd: limitMicroUsd, minutes, sandboxes: 8 };
         const inputs = [{ kind: "text" as const, text: `${issue.title}\n\n${issue.text}` }];
         await plane.createRun({ runId, userId, repoId: REPO_ID, inputs, limits });
-        // Task 12 adds the workflow that drafts a brief. Until then the issue is the brief.
-        const briefVersion = await inTransaction(pool, async (tx) => {
-          const version = await saveBrief(tx, runId, { goal: issue.title, details: issue.text });
-          await recordRunEvent(tx, {
-            ...{
-              type: "run.brief_ready",
-              version: 1,
-              runId,
-              actor: { kind: "system", id: "trial" },
-            },
-            payload: { briefVersion: version },
-          });
-          return version;
-        });
+        const briefVersion = await untilDrafted(plane, pool, runId);
         await plane.approveRun(`${runId}/approve`, { runId, userId, briefVersion, limits });
         await follow(pool, runId, say, async () => {
           if (signal?.aborted) await plane.stopRun(`${runId}/stop`, { runId, userId });
@@ -240,6 +235,12 @@ function stopLeftovers(pool: Pool): Promise<string[]> {
   });
 }
 
+/** Waits for the brief, and returns its version. */
+async function untilDrafted(plane: ControlPlane, pool: Pool, runId: string): Promise<number> {
+  while ((await readRun(pool, runId)).status === "drafting") await delay(50);
+  return (await plane.readBrief(runId)).version;
+}
+
 /** Says what happens in a run until it ends or waits for a person. */
 async function follow(
   pool: Pool,
@@ -278,7 +279,7 @@ async function readCosts(pool: Pool, runId: string): Promise<TrialResult["attemp
      from attempt
      left join model_request request
        on request.run_id = attempt.run_id and request.attempt_id = attempt.id
-     where attempt.run_id = $1
+     where attempt.run_id = $1 and attempt.task_id is not null
      group by attempt.id, attempt.outcome, attempt.started_at order by attempt.started_at`,
     [runId],
   );

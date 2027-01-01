@@ -30,6 +30,7 @@ beforeAll(async () => {
     sandboxes: world.sandboxes,
     code: world.code,
     integrator: world.integrator,
+    briefWriter: world.briefWriter,
     timing: TIMING,
   });
   api = await startApi({ plane, userId: "erick", port: 0 });
@@ -112,7 +113,7 @@ it("stores no known secret in any table, whoever wrote it", async () => {
   // A person types them into everything that takes text.
   const inputs = [{ kind: "text", text: `Typed. ${everySecret}` }];
   expect((await post("/runs", { repoId: runId, inputs }, runId)).status).toBe(201);
-  await runs.offerBrief(runId, { goal: `Goal. ${everySecret}` });
+  await runs.untilStatus(runId, "awaiting_approval");
   await runs.approve(runId);
   // The first agent's work fails its check, and the second one asks a question.
   expect(await runs.whyPaused(runId)).toMatchObject({ reason: "question" });

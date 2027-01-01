@@ -1,7 +1,3 @@
-import https from "node:https";
-import type { LookupFunction } from "node:net";
-import { buffer } from "node:stream/consumers";
-
 import {
   LOOKUP_COST,
   lookupPageSchema,
@@ -16,8 +12,8 @@ import {
 } from "@artisan/core";
 import { z } from "zod";
 
+import { askApi, type ApiAnswer, type ApiAt } from "./api-request.ts";
 import type { Credential } from "./credentials.ts";
-import { secretOf } from "./egress-proxy.ts";
 import { costOfLookup } from "./model-requests.ts";
 
 const MODEL = "claude-haiku-5-5";
@@ -89,7 +85,7 @@ type Block = z.infer<typeof blockSchema>;
 export interface ClaudeWebReaderOptions {
   credential: Credential;
   /** Tests use these to put a server of their own in place of the API. */
-  outside?: { lookup?: LookupFunction; port?: number; ca?: string };
+  outside?: ApiAt;
   maxMs?: number;
 }
 
@@ -102,7 +98,7 @@ export class ClaudeWebReader implements WebReader {
   readonly model = MODEL;
   readonly maxMicroUsd = MAX_MICRO_USD;
   readonly #credential: Credential;
-  readonly #outside: NonNullable<ClaudeWebReaderOptions["outside"]>;
+  readonly #outside: ApiAt;
   readonly #maxMs: number;
 
   constructor({ credential, outside = {}, maxMs = MAX_MS }: ClaudeWebReaderOptions) {
@@ -115,10 +111,11 @@ export class ClaudeWebReader implements WebReader {
     const failed = (reason: string, microUsd: number, pages: LookupPage[] = []): Reading => ({
       ...{ outcome: "failed", reason, pages, cost: { microUsd } },
     });
-    let answer: Answer;
+    let answer: ApiAnswer;
     try {
-      const secret = await secretOf(this.#credential);
-      answer = await this.#ask(secret, JSON.stringify(toRequest(question, scope)));
+      answer = await askApi("/v1/messages", JSON.stringify(toRequest(question, scope)), {
+        ...{ credential: this.#credential, outside: this.#outside, maxMs: this.#maxMs },
+      });
     } catch (error) {
       console.error("A lookup did not reach the API:", error);
       return failed("The reader could not be reached. Try again later.", 0);
@@ -145,49 +142,6 @@ export class ClaudeWebReader implements WebReader {
     if (!parsed.success) return { ...failed("The reader's answer made no sense.", 0), cost };
     return { ...understand(parsed.data, question, scope), cost };
   }
-
-  /** Fails only if nothing was sent. Without a status, nobody knows how far the API got. */
-  #ask(secret: string, body: string): Promise<Answer> {
-    const { host, header, scheme } = this.#credential;
-    const { lookup, port = 443, ca } = this.#outside;
-    return new Promise((resolve, reject) => {
-      let wasReached = false;
-      const request = https.request({
-        ...{ host, port, method: "POST", path: "/v1/messages", agent: false },
-        headers: {
-          ...{ "content-type": "application/json", "content-length": Buffer.byteLength(body) },
-          "anthropic-version": "2023-06-01",
-          [header]: scheme ? `${scheme} ${secret}` : secret,
-        },
-        ...(lookup && { lookup }),
-        ...(ca !== undefined && { ca }),
-      });
-      const timer = setTimeout(() => {
-        request.destroy(new Error("It took too long"));
-      }, this.#maxMs);
-      const fail = (error: Error) => {
-        clearTimeout(timer);
-        if (wasReached) resolve({ status: undefined, body: "" });
-        else reject(error);
-      };
-      request.on("socket", (socket) => {
-        socket.once("secureConnect", () => (wasReached = true));
-      });
-      request.on("error", fail);
-      request.on("response", (response) => {
-        buffer(response).then((content) => {
-          clearTimeout(timer);
-          resolve({ status: response.statusCode, body: content.toString("utf8") });
-        }, fail);
-      });
-      request.end(body);
-    });
-  }
-}
-
-interface Answer {
-  status: number | undefined;
-  body: string;
 }
 
 function toRequest(question: string, { sites, isWholeWeb }: LookupScope) {

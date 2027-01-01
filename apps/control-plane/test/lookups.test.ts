@@ -14,6 +14,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { buildRunView } from "../../web/src/run/view.ts";
 import { finishBuild, recordProgress } from "../src/records.ts";
 import { examples } from "../../../packages/core/test/examples.ts";
+import { briefOf } from "../../../packages/core/test/brief-of.ts";
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
 
 const { pool } = useDatabase();
@@ -51,7 +52,7 @@ beforeEach(async () => {
   reader.read.mockReset().mockResolvedValue(ANSWER);
   await allow({ sites: ["docs.example.com"], isWholeWeb: false });
   await record("run.created", { repoId: "repo-1" });
-  await inTransaction(pool, (tx) => saveBrief(tx, runId, { goal: "Export orders" }));
+  await inTransaction(pool, (tx) => saveBrief(tx, runId, briefOf("Export orders")));
   await record("run.brief_ready", { briefVersion: 1 });
   await record("run.approved", { briefVersion: 1 });
   await record("task.created");
