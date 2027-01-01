@@ -18,6 +18,9 @@ interface Job {
 const file = new URL("../.github/workflows/check.yml", import.meta.url);
 const { jobs } = parse(await readFile(file, "utf8")) as { jobs: Record<string, Job> };
 
+/** On Windows, `bash` may start WSL, which gets neither these variables nor these paths. */
+const hasNoBash = process.platform === "win32";
+
 /** Runs one of the workflow's own scripts as GitHub does, and returns its output file. */
 async function runStep(job: string, id: string, cwd: string, env: Record<string, string>) {
   const script = jobs[job]?.steps.find((step) => step.id === id)?.run;
@@ -51,7 +54,7 @@ it("waits for every other job before it gives the result", () => {
   expect(jobs["check"]?.if).toBe("always()");
 });
 
-describe("the result", () => {
+describe.skipIf(hasNoBash)("the result", () => {
   const result = (results: string, documentsOnly: string) =>
     runStep("check", "result", folder, { RESULTS: results, DOCUMENTS_ONLY: documentsOnly });
 
@@ -73,10 +76,12 @@ describe("the result", () => {
   });
 });
 
-describe("a change to documents only", () => {
+describe.skipIf(hasNoBash)("a change to documents only", () => {
   const git = (...args: string[]) =>
     promisify(execFile)("git", ["-c", "user.name=a", "-c", "user.email=a@example.com", ...args], {
       cwd: folder,
+      // A person's own settings could sign these commits or run hooks.
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
     });
   async function commit(files: Record<string, string>) {
     for (const [path, content] of Object.entries(files)) {
