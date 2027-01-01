@@ -167,6 +167,9 @@ Task 12 was split into four parts on January 1, 2027, which are done in order. H
   - For private repos, the GitHub App needs read access to issues. The user has to add that to the app on GitHub, and accept it where the app is installed. Public repos work without it.
   - Also fixed three small findings from the review of 12a: characters that start a new line in some programs are now written as codes in the draft's request, a key given as plain text is now removed from whatever is stored, and the recorded time of a draft is no longer less than it can take.
   - Nothing outside the tests makes a `GitHubIssues` yet. The program that task 15 uses needs one.
+  - The review left two findings to fix before task 15. They only happen when a real agent opens an image or a PDF that its run was given, and cost time or money but no stored data:
+    - A transcript is lost after the agent opens a large PDF, so the next agent starts afresh. The SDK keeps each file twice as base64, which can pass the limit of 10 MB or look like a secret by chance ([details](https://github.com/essandhu/artisan/pull/27#discussion_r5118333756)).
+    - The egress proxy gives up after 30 seconds when a request is counted, also while it is still being sent. On a slow connection, an agent that opened large files can get stuck ([details](https://github.com/essandhu/artisan/pull/27#discussion_r5118333812)).
   - Spends tokens: the trial drafts from a text, a screenshot, a two-page PDF and an issue with a hidden instruction, once each with Haiku 5.5 and Sonnet 5.6. It is estimated at $0.25 and would stop at $0.50. The user approved one run on January 1, 2027, for after the review of this task. Ask before another.
 
 - [ ] **12c. Screens for a brief. Plan first.** Start a run, and read, edit and approve its brief, with the mouse or the keyboard. The live view approves a brief without showing it so far. Agree a mockup before starting.
@@ -204,7 +207,7 @@ Task 12 was split into four parts on January 1, 2027, which are done in order. H
 ### Finish
 
 - [ ] **15. Full run.** Turn a real issue in the sample app into a pull request and check all three "done when" items for the stage. Also run the same few issues with and without web lookup, to see how much it helps.
-  - Needs: 11c, 11d, 12d, 13b, 14, 14b
+  - Needs: 11c, 11d, 12d, 13b, 14, 14b, and fixes for the two findings listed under 12b
   - Done when: the evidence is saved in the repo with private content removed, and measured costs replace the estimates in the design, and the results with and without web lookup are compared.
   - See how often agents look things up. Only then decide whether a person should be able to approve each lookup first ([decision 27](../decisions/0027-web-reader.md)).
   - Spends tokens.
