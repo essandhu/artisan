@@ -32,7 +32,9 @@ interface AddedFile {
     | { is: "ready"; input: UploadInput }
     | { is: "failed"; why: string; canRetry: boolean };
 }
-type Added = AddedFile | { kind: "issue"; id: string; number: number };
+type Added = AddedFile | { kind: "issue"; id: string; repo: RepoSummary; number: number };
+
+const fullName = ({ owner, name }: RepoSummary) => `${owner}/${name}`;
 
 const MAX_INPUTS = 50;
 const NOT_SENT = "That didn’t go through. Please try again.";
@@ -68,8 +70,10 @@ export function StartForm(props: {
   useKeptFocus(addedHeading);
 
   const repo = repos.find((one) => one.id === repoId) ?? props.firstRepo;
-  const repoName = `${repo.owner}/${repo.name}`;
+  const repoName = fullName(repo);
   const files = added.filter((one) => one.kind === "file");
+  /** The same number is another issue in another repo. */
+  const isElsewhere = (one: Added) => one.kind === "issue" && one.repo.id !== repo.id;
 
   const setState = (fileId: string, state: AddedFile["state"]) => {
     setAdded((now) =>
@@ -105,14 +109,15 @@ export function StartForm(props: {
   const addIssue = () => {
     const found = readIssue(issue?.typed ?? "", repo);
     const isThere =
-      "number" in found && added.some((one) => one.kind === "issue" && one.number === found.number);
+      "number" in found &&
+      added.some((one) => one.kind === "issue" && one.number === found.number && !isElsewhere(one));
     if ("problem" in found || isThere) {
       const why = "problem" in found ? found.problem : "This issue is added already.";
       setIssue({ typed: issue?.typed ?? "", problem: why });
       issueField.current?.focus();
       return;
     }
-    setAdded((now) => [...now, { kind: "issue", id: newKey(), number: found.number }]);
+    setAdded((now) => [...now, { kind: "issue", id: newKey(), repo, number: found.number }]);
     closeIssue();
   };
 
@@ -127,6 +132,9 @@ export function StartForm(props: {
     }
     if (files.some(({ state }) => state.is === "failed")) {
       return "Remove the files that could not be added, or try them again.";
+    }
+    if (added.some(isElsewhere)) {
+      return `Remove the issues of other repos. A run can only use issues of ${repoName}.`;
     }
     if (added.length + 1 > MAX_INPUTS) {
       return `A run can start from up to ${String(MAX_INPUTS - 1)} images, files and issues.`;
@@ -151,7 +159,7 @@ export function StartForm(props: {
       ...(text.trim() === "" ? [] : [{ kind: "text" as const, text: text.trim() }]),
       ...added.flatMap((one): RunInput[] =>
         one.kind === "issue"
-          ? [{ kind: "github-issue", repo: repoName, number: one.number }]
+          ? [{ kind: "github-issue", repo: fullName(one.repo), number: one.number }]
           : one.state.is === "ready"
             ? [one.state.input]
             : [],
@@ -201,16 +209,22 @@ export function StartForm(props: {
           </h2>
           <ul>
             {added.map((one) => {
-              const name = one.kind === "issue" ? `Issue #${String(one.number)}` : one.file.name;
+              const isOther = isElsewhere(one);
+              const name =
+                one.kind === "file"
+                  ? one.file.name
+                  : `Issue #${String(one.number)}${isOther ? ` of ${fullName(one.repo)}` : ""}`;
               const state = one.kind === "file" ? one.state : null;
               return (
                 <li key={one.id} className={styles.row}>
                   <div>
                     <p>{name}</p>
-                    <p className={styles.about} data-failed={state?.is === "failed"}>
-                      {one.kind === "issue"
-                        ? `From ${repoName}, with its comments, without its pictures`
-                        : aboutFile(one)}
+                    <p className={styles.about} data-failed={isOther || state?.is === "failed"}>
+                      {one.kind === "file"
+                        ? aboutFile(one)
+                        : isOther
+                          ? `This issue is in ${fullName(one.repo)}, and the run is for ${repoName}.`
+                          : `From ${repoName}, with its comments, without its pictures`}
                     </p>
                   </div>
                   <div className={styles.buttons}>
@@ -323,6 +337,9 @@ export function StartForm(props: {
               value={repo.id}
               onChange={(event) => {
                 setRepoId(event.target.value);
+                // What was wrong with an issue, or missing, may be right for this repo.
+                setIssue((now) => now && { ...now, problem: null });
+                setProblem(null);
               }}
             >
               {repos.map(({ id, owner, name }) => (

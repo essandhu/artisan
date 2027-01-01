@@ -338,6 +338,18 @@ describe("starting a run", { timeout: 60_000 }, () => {
     await field(page, "Number or address").press("Enter");
     await page.getByText("From acme/app, with its comments").waitFor();
 
+    // An issue belongs to its repo, and the same number means another one elsewhere.
+    await page.getByLabel("Repo").selectOption("acme/books");
+    await page.getByText("This issue is in acme/app, and the run is for acme/books.").waitFor();
+    await button(page, "Write the brief").click();
+    await problem(page, "Remove the issues of other repos");
+    await button(page, "Add an issue").click();
+    await field(page, "Number or address").fill("41");
+    await field(page, "Number or address").press("Enter");
+    await page.getByText("From acme/books, with its comments").waitFor();
+    await button(page, "Remove Issue #41 of acme/app").click();
+    await page.getByText("This issue is in").waitFor({ state: "detached" });
+
     await page.getByLabel("Budget").fill("lots");
     await button(page, "Write the brief").click();
     await problem(page, "Enter the budget as an amount");
@@ -391,6 +403,89 @@ describe("starting a run", { timeout: 60_000 }, () => {
     expect((await plane.readBrief(runId)).brief).toMatchObject({
       ...{ title: "Mine", goal: { text: "Theirs" } },
     });
+  });
+
+  /** What someone else does to the brief of a run, while this person looks at it. */
+  const changeElsewhere = async (
+    runId: string,
+    change: { title?: string; questions?: { text: string }[] },
+  ) => {
+    const { version, brief } = await plane.readBrief(runId);
+    await plane.editBrief(randomUUID(), {
+      ...{ runId, userId: "other", briefVersion: version },
+      ...{ title: brief.title, goal: brief.goal.text },
+      ...{ constraints: [], criteria: [], references: [], questions: [] },
+      ...change,
+    });
+  };
+
+  test("shows what someone else made of the same words, before they are replaced", async () => {
+    const page = await openPage();
+    const runId = await openBrief(page, "The same words");
+    await button(page, "Edit: the title").click();
+    await field(page, "Title").fill("Mine");
+    await changeElsewhere(runId, { title: "Theirs" });
+    await page.getByText("It was changed in the meantime, and now says “Theirs”").waitFor();
+    await button(page, "Save").click();
+    await problem(page, "The brief was changed in the meantime");
+    expect(await page.getByText("now says “Theirs”").count()).toBe(1);
+    expect(await problemsForAccessibility(page)).toEqual([]);
+    await button(page, "Save").click();
+    await button(page, "Edit: the title").waitFor();
+    expect((await plane.readBrief(runId)).brief.title).toBe("Mine");
+  });
+
+  test("keeps the question of an answer, though someone else removes it meanwhile", async () => {
+    const page = await openPage();
+    const runId = await openBrief(page, "Answer me");
+    await changeElsewhere(runId, { questions: [{ text: "On a phone too?" }] });
+    await button(page, "Answer: On a phone too?").click();
+    await field(page, "Your answer to").fill("No.");
+    await changeElsewhere(runId, {});
+    await page.getByText("It was removed in the meantime.").waitFor();
+    await field(page, "Your answer to “On a phone too?”").waitFor();
+    await button(page, "Save").click();
+    await problem(page, "The brief was changed in the meantime");
+    await button(page, "Save").click();
+    await items(page, "Constraints").getByText("On a phone too? No.").waitFor();
+  });
+
+  test("lets nobody type into a change that is being saved", async () => {
+    const page = await openPage();
+    const runId = await openBrief(page, "Slow save");
+    let answer = (): void => undefined;
+    const isHeld = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const isAsked = page.waitForRequest("**/brief");
+    await page.route("**/brief", async (route) => {
+      if (route.request().method() === "GET") return route.fallback();
+      await isHeld;
+      await route.abort();
+    });
+    await button(page, "Edit: the title").click();
+    await field(page, "Title").fill("Mine");
+    await field(page, "Title").press("Enter");
+    await isAsked;
+    await button(page, "Saving").waitFor();
+    await page.keyboard.type(" and more");
+    await page.keyboard.press("Escape");
+    for (const name of ["Cancel", "Add a check"]) {
+      expect(await button(page, name).getAttribute("aria-disabled")).toBe("true");
+      await button(page, name).click({ force: true });
+    }
+    // It is still being saved after a look at another tab.
+    await page.getByRole("tab", { name: "Checks" }).click();
+    await page.getByRole("tab", { name: "Brief" }).click();
+    await button(page, "Saving").waitFor();
+    answer();
+    await problem(page, "That didn’t go through.");
+    expect(await field(page, "Title").inputValue()).toBe("Mine");
+    await field(page, "Title").fill("Mine and more");
+    await page.unrouteAll();
+    await button(page, "Save").click();
+    await button(page, "Edit: the title").waitFor();
+    expect((await plane.readBrief(runId)).brief.title).toBe("Mine and more");
   });
 
   test("makes one run and one change, though the first answers are lost", async () => {

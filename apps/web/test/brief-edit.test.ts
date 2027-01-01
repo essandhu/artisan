@@ -42,11 +42,14 @@ it("changes one thing, and leaves the marks on everything else", () => {
 });
 
 it("keeps a question with its answer, because the answer alone can mean nothing", () => {
-  expect(after({ at: "questions", id: "q1", answer: "No." })).toEqual({
+  expect(after({ at: "questions", id: "q1", question: "After a reload?", answer: "No." })).toEqual({
     ...brief,
     questions: [],
     constraints: [brief.constraints[0], mine("c2", "After a reload? No.")],
   });
+  const gone = after({ at: "questions", id: "q9", question: "On a phone?", answer: "No." });
+  expect(gone.constraints.at(-1)).toEqual(mine("c2", "On a phone? No."));
+  expect(gone.questions).toEqual(brief.questions);
   expect("After a reload? ".length + roomForAnswer("After a reload?")).toBe(BRIEF_ROOM.item);
 });
 

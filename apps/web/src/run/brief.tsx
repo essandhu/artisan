@@ -25,6 +25,12 @@ export interface OpenEdit {
   id: string | null;
   isAnswer: boolean;
   text: string;
+  /** What the item said when this was opened. For an answer, it is the question. */
+  was: string;
+  /** Nothing else can change until this is over, so that no words are typed for nothing. */
+  isSaving: boolean;
+  /** Why it was not saved. */
+  refusal: string | null;
   /** What it started from, so that nobody's newer change is undone. */
   base: BriefVersion;
 }
@@ -43,8 +49,7 @@ export function BriefPanel(props: {
   const { shown, canEdit, edit, setEdit } = props;
   const { found, problem } = shown;
   const id = useId();
-  const [isSaving, setIsSaving] = useState(false);
-  const [refusal, setRefusal] = useState<string | null>(null);
+  const isSaving = edit?.isSaving === true;
   const [news, setNews] = useState("");
 
   /** Where the focus goes once an edit has closed. The first of these that is still there gets it. */
@@ -71,26 +76,28 @@ export function BriefPanel(props: {
     item: { id: string | null; text: string },
     isAnswer = false,
   ) => {
+    if (isSaving) return;
     setNews("");
-    setRefusal(null);
-    setEdit({ at, id: item.id, isAnswer, text: isAnswer ? "" : item.text, base: found });
+    setEdit({
+      ...{ at, id: item.id, isAnswer, text: isAnswer ? "" : item.text, was: item.text },
+      ...{ isSaving: false, refusal: null, base: found },
+    });
   };
   const close = ({ at, id: itemId, isAnswer }: OpenEdit) => {
     setFocusNext([
       ...(isAnswer ? [] : [itemId === null ? `add-${at}` : `edit-${itemId}`]),
       `list-${at}`,
     ]);
-    setRefusal(null);
     setEdit(null);
   };
 
   const submit = async (change: BriefChange | null, done: string) => {
     if (!edit || isSaving) return;
     if (!change) {
-      setRefusal("Write something first.");
+      setEdit({ ...edit, refusal: "Write something first." });
       return;
     }
-    setIsSaving(true);
+    setEdit({ ...edit, isSaving: true, refusal: null });
     try {
       await props.send({ type: "edit_brief", edit: changeBrief(edit.base, change) });
       // The next version shows before the form closes. If it cannot be loaded, its event brings it.
@@ -99,20 +106,28 @@ export function BriefPanel(props: {
       setNews(done);
     } catch (error) {
       const isRefused = error instanceof CommandRefusedError;
-      setRefusal(isRefused ? error.message : "That didn’t go through. Please try again.");
+      const refusal = isRefused ? error.message : "That didn’t go through. Please try again.";
       // What was refused had no effect, so the same words can go on the newest version.
       const newest = isRefused ? await shown.refresh().catch(() => null) : null;
-      if (newest) setEdit({ ...edit, base: newest });
-    } finally {
-      setIsSaving(false);
+      setEdit({ ...edit, isSaving: false, refusal, base: newest ?? edit.base });
     }
   };
 
   /** The form in place of what it changes. */
   const form = (label: string, old?: BriefItem | { id: null; text: string }) => {
     if (!edit) return null;
-    const { at, id: itemId, isAnswer } = edit;
+    const { at, id: itemId, isAnswer, was } = edit;
     const isTitle = at === "title";
+    /** What someone else did to the item, which this form hides. */
+    const elsewhere = (): string | null => {
+      if (isSaving || itemId === null) return null;
+      if (!old) {
+        return `It was removed in the meantime. ${isAnswer ? "Your answer can still be saved." : "Saving adds it again."}`;
+      }
+      return old.text === was || old.text === edit.text.trim()
+        ? null
+        : `It was changed in the meantime, and now says “${old.text}”`;
+    };
     const save = () => {
       const text = isTitle ? edit.text.replace(/\s+/g, " ").trim() : edit.text.trim();
       if (!isAnswer && old && text === old.text) {
@@ -125,7 +140,7 @@ export function BriefPanel(props: {
           : at === "goal"
             ? { at, text }
             : isAnswer && itemId !== null
-              ? { at: "questions", id: itemId, answer: text }
+              ? { at: "questions", id: itemId, question: was, answer: text }
               : { at, id: itemId, text };
       void submit(text === "" ? null : change, "Saved.");
     };
@@ -133,23 +148,23 @@ export function BriefPanel(props: {
       <EditForm
         label={label}
         text={edit.text}
-        maxLength={
-          isTitle ? BRIEF_ROOM.title : isAnswer ? roomForAnswer(old?.text ?? "") : BRIEF_ROOM.item
-        }
+        maxLength={isTitle ? BRIEF_ROOM.title : isAnswer ? roomForAnswer(was) : BRIEF_ROOM.item}
         isSaving={isSaving}
-        problem={refusal}
+        problem={edit.refusal}
+        elsewhere={elsewhere()}
         onChange={(text) => {
           setEdit({ ...edit, text });
         }}
         onSave={save}
         onCancel={() => {
-          close(edit);
+          if (!isSaving) close(edit);
         }}
       >
-        {itemId !== null && !isAnswer && at !== "title" && at !== "goal" && (
+        {itemId !== null && old && !isAnswer && at !== "title" && at !== "goal" && (
           <button
             type="button"
             className={buttonClass("quiet")}
+            aria-disabled={isSaving}
             onClick={() => void submit({ at, id: itemId, remove: true }, "Removed.")}
           >
             Remove
@@ -166,6 +181,7 @@ export function BriefPanel(props: {
         id={`${id}-edit-${item.id}`}
         className={buttonClass("quiet")}
         aria-label={`Edit: ${shorten(name)}`}
+        aria-disabled={isSaving}
         onClick={() => {
           open(at, item);
         }}
@@ -224,12 +240,7 @@ export function BriefPanel(props: {
               {items.map((item) => (
                 <li key={item.id}>
                   {isOpen(name, item.id) ? (
-                    form(
-                      edit?.isAnswer
-                        ? `Your answer to “${item.text}” Both become a constraint.`
-                        : title,
-                      item,
-                    )
+                    form(edit?.isAnswer ? answerLabel(edit) : title, item)
                   ) : (
                     <div className={styles.item}>
                       <Words item={item} sources={sources} isQuestion={name === "questions"} />
@@ -239,6 +250,7 @@ export function BriefPanel(props: {
                             type="button"
                             className={buttonClass("outline")}
                             aria-label={`Answer: ${shorten(item.text)}`}
+                            aria-disabled={isSaving}
                             onClick={() => {
                               open(name, item, true);
                             }}
@@ -254,13 +266,14 @@ export function BriefPanel(props: {
               ))}
             </ul>
             {isHomeless
-              ? form(`${title}, a new one`)
+              ? form(edit.isAnswer ? answerLabel(edit) : `${title}, a new one`)
               : canEdit &&
                 !isFull(brief, name) && (
                   <button
                     type="button"
                     id={`${id}-add-${name}`}
                     className={`${buttonClass("quiet")} ${styles.add ?? ""}`}
+                    aria-disabled={isSaving}
                     onClick={() => {
                       open(name, { id: null, text: "" });
                     }}
@@ -275,6 +288,8 @@ export function BriefPanel(props: {
   );
 }
 
+const answerLabel = ({ was }: OpenEdit) => `Your answer to “${was}” Both become a constraint.`;
+
 const shorten = (text: string) => (text.length > 80 ? `${text.slice(0, 79)}…` : text);
 
 function EditForm(props: {
@@ -283,6 +298,7 @@ function EditForm(props: {
   maxLength: number;
   isSaving: boolean;
   problem: string | null;
+  elsewhere: string | null;
   onChange: (text: string) => void;
   onSave: () => void;
   onCancel: () => void;
@@ -321,13 +337,17 @@ function EditForm(props: {
         rows={2}
         maxLength={props.maxLength}
         value={props.text}
-        aria-describedby={`${id}-problem ${id}-keys`}
+        readOnly={props.isSaving}
+        aria-describedby={`${id}-elsewhere ${id}-problem ${id}-keys`}
         aria-invalid={props.problem !== null}
         onChange={(event) => {
           props.onChange(event.target.value);
         }}
         onKeyDown={press}
       />
+      <p id={`${id}-elsewhere`} role="status" className={styles.elsewhere}>
+        {props.elsewhere}
+      </p>
       <p id={`${id}-problem`} role="alert" className={styles.problem}>
         {props.problem}
       </p>
@@ -335,7 +355,12 @@ function EditForm(props: {
         <button type="submit" className={buttonClass("accent")}>
           {props.isSaving ? "Saving" : "Save"}
         </button>
-        <button type="button" className={buttonClass("outline")} onClick={props.onCancel}>
+        <button
+          type="button"
+          className={buttonClass("outline")}
+          aria-disabled={props.isSaving}
+          onClick={props.onCancel}
+        >
           Cancel
         </button>
         {props.children}

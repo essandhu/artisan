@@ -17,8 +17,11 @@ export type BriefChange =
   | { at: "goal"; text: string }
   | { at: ListName; id: string | null; text: string }
   | { at: ListName; id: string; remove: true }
-  /** The answer takes the question's place, and joins what the agent must keep to. */
-  | { at: "questions"; id: string; answer: string };
+  /**
+   * The answer takes the question's place, and joins what the agent must keep to. The question is
+   * as the person read it, because someone else may have changed or removed it since.
+   */
+  | { at: "questions"; id: string; question: string; answer: string };
 
 export const isFull = (brief: Brief, list: ListName): boolean =>
   brief[list].length >= BRIEF_ROOM.items;
@@ -45,12 +48,10 @@ export function changeBrief({ version, brief }: BriefVersion, change: BriefChang
   }
   const items = edit[change.at];
   if ("answer" in change) {
-    const question = items.find(({ id }) => id === change.id);
-    const text = question ? withQuestion(question.text, change.answer) : change.answer;
     return {
       ...edit,
-      questions: items.filter((item) => item !== question),
-      constraints: [...edit.constraints, { text }],
+      questions: items.filter(({ id }) => id !== change.id),
+      constraints: [...edit.constraints, { text: withQuestion(change.question, change.answer) }],
     };
   }
   if ("remove" in change)
