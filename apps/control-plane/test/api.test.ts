@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { request } from "node:http";
 import { connect } from "node:net";
+import { networkInterfaces } from "node:os";
 
 import type { AgentTextChunk, RunEvent } from "@artisan/core";
 import {
@@ -334,6 +336,29 @@ describe("closing", () => {
     await closed;
     expect(performance.now() - finishedAt).toBeLessThan(1000);
   });
+});
+
+// There is no sign-in, so this is what keeps everyone else on the network out.
+it("can be reached only from this machine", async () => {
+  const reaches = async (host: string) => {
+    const socket = connect({ host, port: Number(new URL(api.url).port), timeout: 2000 });
+    socket.on("timeout", () => socket.destroy(new Error("No answer")));
+    try {
+      await once(socket, "connect");
+      return true;
+    } catch {
+      return false;
+    } finally {
+      socket.destroy();
+    }
+  };
+  const others = Object.values(networkInterfaces())
+    .flatMap((found) => found ?? [])
+    .filter(({ internal, scopeid }) => !internal && !scopeid)
+    .map(({ address }) => address);
+  expect(await reaches("127.0.0.1")).toBe(true);
+  // The last one stands in for the network where this machine has none.
+  for (const host of [...others, "127.0.0.2"]) expect(await reaches(host), host).toBe(false);
 });
 
 describe("other websites", () => {

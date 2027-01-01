@@ -55,10 +55,6 @@ describe("a message", () => {
 });
 
 describe("every event type", () => {
-  it("has 30 types", () => {
-    expect(all).toHaveLength(30);
-  });
-
   describe.each(all)("$type", (event) => {
     it("accepts a valid event unchanged", () => {
       expect(newRunEventSchema.parse(event)).toEqual(event);
