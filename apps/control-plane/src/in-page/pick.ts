@@ -6,7 +6,7 @@
  * It shares the page with the app, which an agent wrote. So it must hold nothing that the page may
  * not have, and the web app trusts none of its answers.
  */
-import type { PickRequest, RawPickAnswer } from "@artisan/core";
+import type { PickRequest, RawPickAnswer, RawPicked } from "@artisan/core";
 
 /** As much of what React keeps about an element in development as is used here. */
 interface Fiber {
@@ -34,27 +34,27 @@ window.addEventListener("message", ({ data, source, origin }: MessageEvent<PickR
   // The gate lets only the web app show this page in a frame, apart from the app itself.
   if (source !== window.parent || window.parent === window) return;
   if (data.type === "artisan-scroll") {
-    scrollerAt(data.x, data.y).scrollBy(data.byX, data.byY);
+    scrollerFor(data).scrollBy(data.byX, data.byY);
     return;
   }
   // The `type` of anything that the app itself sends could be something else.
   if ((data.type as string) !== "artisan-pick") return;
   const { at, id, withFile } = data;
   if (at !== "same") current = "step" in at ? step(at.step) : elementAt(at.x, at.y);
-  if (!current?.isConnected) return;
-  void answer(current, id, withFile).then((message) => {
-    window.parent.postMessage(message, origin);
+  // An edit can take the element away.
+  if (!current?.isConnected) current = null;
+  void (current ? describe(current, withFile) : Promise.resolve(null)).then((found) => {
+    const answer: RawPickAnswer = { type: "artisan-picked", id, found };
+    window.parent.postMessage(answer, origin);
   });
 });
 
-async function answer(element: Element, id: string, withFile: boolean): Promise<RawPickAnswer> {
+async function describe(element: Element, withFile: boolean): Promise<RawPicked> {
   const { x, y, width, height } = element.getBoundingClientRect();
   const { component, place } = originOf(element);
   const file = withFile && place ? await fileOf(place).catch(() => ({})) : {};
   const words = wordsOf(element);
   return {
-    type: "artisan-picked",
-    id,
     box: { x, y, width, height },
     element: {
       tag: element.localName.slice(0, 100),
@@ -73,6 +73,12 @@ function elementAt(x: number, y: number): Element | null {
     if (!inside || inside === found) return found;
     found = inside;
   }
+}
+
+/** Also leads out of a web component, to the element that it belongs to. */
+function parentOf(element: Element): Element | null {
+  const root = element.getRootNode();
+  return element.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
 }
 
 /** The next or the previous element, in the order of the page. */
@@ -97,13 +103,22 @@ const hasOwnText = (element: Element) =>
     (node) => node.nodeType === Node.TEXT_NODE && node.nodeValue?.trim() !== "",
   );
 
-function scrollerAt(x: number, y: number): Element {
-  for (let at = elementAt(x, y); at; at = at.parentElement) {
-    const { overflowX, overflowY } = getComputedStyle(at);
-    const canMove =
-      (at.scrollHeight > at.clientHeight && /auto|scroll/.test(overflowY)) ||
-      (at.scrollWidth > at.clientWidth && /auto|scroll/.test(overflowX));
-    if (canMove) return at;
+/** What the browser would scroll for this turn of the wheel. */
+function scrollerFor({ x, y, byX, byY }: { x: number; y: number; byX: number; byY: number }) {
+  // Browsers give the overflow of the body to the window, unless the root has one of its own.
+  const isBodyFixed = getComputedStyle(document.documentElement).overflow === "visible";
+  const isSideways = Math.abs(byX) > Math.abs(byY);
+  for (let at = elementAt(x, y); at; at = parentOf(at)) {
+    if (at === document.body && isBodyFixed) break;
+    const { overflowX, overflowY, direction } = getComputedStyle(at);
+    if (!/auto|scroll/.test(isSideways ? overflowX : overflowY)) continue;
+    const range = isSideways ? at.scrollWidth - at.clientWidth : at.scrollHeight - at.clientHeight;
+    // From right to left, it starts at 0 and goes down.
+    const start = isSideways && direction === "rtl" ? -range : 0;
+    const now = isSideways ? at.scrollLeft : at.scrollTop;
+    const isForward = (isSideways ? byX : byY) > 0;
+    // Places can be fractions of a pixel.
+    if (isForward ? now < start + range - 1 : now > start + 1) return at;
   }
   return document.scrollingElement ?? document.documentElement;
 }
@@ -114,8 +129,11 @@ function wordsOf(element: Element): string {
     .map((name) => element.getAttribute(name)?.trim())
     .find(Boolean);
   const isField = element.matches("input, textarea, select");
-  const shown = element instanceof HTMLElement && !isField ? element.innerText : "";
-  return short(shown.trim() || (label ?? ""), 200);
+  const shown = element instanceof HTMLElement && !isField ? element.innerText.trim() : "";
+  if (shown || label || isField) return short(shown || (label ?? ""), 200);
+  // A web component shows text that is in the page outside it.
+  const root = element.getRootNode();
+  return root instanceof ShadowRoot ? wordsOf(root.host) : "";
 }
 
 const short = (text: string, maxLength: number) =>
@@ -123,7 +141,7 @@ const short = (text: string, maxLength: number) =>
 
 /** The component that renders the element, and where it does so. */
 function originOf(element: Element): { component?: string; place?: Place } {
-  for (let at: Element | null = element; at; at = at.parentElement) {
+  for (let at: Element | null = element; at; at = parentOf(at)) {
     const key = Object.keys(at).find((name) => name.startsWith("__reactFiber$"));
     if (key === undefined) continue;
     let fiber = (at as unknown as Record<string, Fiber | null | undefined>)[key];

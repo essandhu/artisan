@@ -12,17 +12,20 @@ import type { Send } from "./run-screen.tsx";
 /** Where a person writes what should change about the element that they picked. */
 export function CommentForm(props: {
   element: PreviewElement;
+  /** Changes with each pick, also of the same element. */
+  pickedAt: number;
   canSend: boolean;
   text: string;
   setText: Dispatch<SetStateAction<string>>;
   send: Send;
-  onClose: () => void;
+  /** `hasFocus` is false when the person has gone on to something else. */
+  onClose: (hasFocus?: boolean) => void;
 }) {
-  const { element, onClose, ...form } = props;
+  const { element, pickedAt, onClose, ...form } = props;
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     box.current?.querySelector("textarea")?.focus();
-  }, []);
+  }, [pickedAt]);
   return (
     <div
       ref={box}
@@ -43,11 +46,17 @@ export function CommentForm(props: {
         element={element}
         onSent={() => {
           // Something else may have been picked while this was being sent.
-          if (box.current) onClose();
+          if (box.current) onClose(box.current.contains(document.activeElement));
         }}
         {...form}
       >
-        <button type="button" className={buttonClass("outline")} onClick={onClose}>
+        <button
+          type="button"
+          className={buttonClass("outline")}
+          onClick={() => {
+            onClose();
+          }}
+        >
           Cancel
         </button>
       </MessageForm>

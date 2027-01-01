@@ -34,7 +34,7 @@ export function PickLayer(props: {
   const { frame, url, isPicked, onPick, onLeave } = props;
   const picker = usePicker(frame, url);
   const layer = useRef<HTMLDivElement>(null);
-  const [shown, setShown] = useState<PickAnswer | null>(null);
+  const [shown, setShown] = useState<PickAnswer["found"]>(null);
   const [isSilent, setIsSilent] = useState(false);
   const isChoosing = useRef(false);
   const isBusy = () => isChoosing.current;
@@ -53,7 +53,7 @@ export function PickLayer(props: {
   const show = (answer: PickAnswer | null | undefined) => {
     if (answer === undefined) return;
     setIsSilent(answer === null);
-    if (answer) setShown(answer);
+    if (answer) setShown(answer.found);
   };
   /** One question at a time, so that a slow page is not asked about every place on the way. */
   const point = async (to: Point) => {
@@ -75,7 +75,7 @@ export function PickLayer(props: {
     const answer = await picker.look({ at, withFile: true });
     isChoosing.current = false;
     show(answer);
-    if (answer) onPick(answer.element);
+    if (answer?.found) onPick(answer.found.element);
   };
   const step = async (by: 1 | -1) => {
     // What was picked stays marked while its comment is being written.

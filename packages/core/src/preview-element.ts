@@ -41,25 +41,31 @@ export type PickRequest =
 const size = z.number().nonnegative();
 
 /** Checks an answer to a `PickRequest`. The page could have made up or changed any of it. */
-export const pickAnswerSchema = z
-  .strictObject({
-    type: z.literal("artisan-picked"),
-    id: text(100),
-    box: z.strictObject({ x: z.number(), y: z.number(), width: size, height: size }),
-    element: z.strictObject({
-      ...previewElementSchema.omit({ file: true, line: true }).shape,
-      /** The place of the file in the sandbox. */
-      path: z.exactOptional(z.string()),
-      line: z.exactOptional(positive),
-    }),
-  })
-  .transform(({ id, box, element: { path, line, ...element } }) => {
-    // A file outside the repo, such as a library's, is no use to the agent.
-    const inRepo = path?.startsWith(`${SANDBOX_HOME}/`) ? path.slice(SANDBOX_HOME.length + 1) : "";
-    const file = repoPathSchema.max(MAX_FILE).safeParse(inRepo).data;
-    const place = file === undefined ? {} : { file, ...(line !== undefined && { line }) };
-    return { id, box, element: { ...element, ...place } satisfies PreviewElement };
-  });
+export const pickAnswerSchema = z.strictObject({
+  type: z.literal("artisan-picked"),
+  id: text(100),
+  /** Null when there is nothing at that place any more. */
+  found: z
+    .strictObject({
+      box: z.strictObject({ x: z.number(), y: z.number(), width: size, height: size }),
+      element: z.strictObject({
+        ...previewElementSchema.omit({ file: true, line: true }).shape,
+        /** The place of the file in the sandbox. */
+        path: z.exactOptional(z.string()),
+        line: z.exactOptional(positive),
+      }),
+    })
+    .transform(({ box, element: { path, line, ...element } }) => {
+      // A file outside the repo, such as a library's, is no use to the agent.
+      const isInRepo = path?.startsWith(`${SANDBOX_HOME}/`);
+      const inRepo = isInRepo ? path?.slice(SANDBOX_HOME.length + 1) : undefined;
+      const file = repoPathSchema.max(MAX_FILE).safeParse(inRepo).data;
+      const place = file === undefined ? {} : { file, ...(line !== undefined && { line }) };
+      return { box, element: { ...element, ...place } satisfies PreviewElement };
+    })
+    .nullable(),
+});
 export type PickAnswer = z.infer<typeof pickAnswerSchema>;
 /** As the page sends it. */
 export type RawPickAnswer = z.input<typeof pickAnswerSchema>;
+export type RawPicked = NonNullable<RawPickAnswer["found"]>;

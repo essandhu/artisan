@@ -877,7 +877,7 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     const openRun = async (page: Page) => {
       const runId = randomUUID();
       world.script(runId, {
-        attempts: [endless()],
+        attempts: [endless(), endless()],
         speed: "normal",
         // The app's command, which only has to keep running.
         check: async ({ signal }) => {
@@ -1015,8 +1015,10 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
       const made = {
         type: "artisan-picked",
         id: "made-up",
-        box: { x: 0, y: 0, width: 50, height: 50 },
-        element: { tag: "made-up", page: "/" },
+        found: {
+          box: { x: 0, y: 0, width: 50, height: 50 },
+          element: { tag: "made-up", page: "/" },
+        },
       };
       await button(page, "Comment").click();
       await app.evaluate((made) => {
@@ -1025,7 +1027,7 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
         window.addEventListener(
           "message",
           ({ data }: MessageEvent<{ id: string }>) => {
-            const broken = { ...made, id: data.id, element: { ...made.element, extra: 1 } };
+            const broken = { ...made, id: data.id, extra: 1 };
             window.parent.postMessage(broken, "*");
           },
           true,
@@ -1036,6 +1038,141 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
       await page.getByLabel("Comment on this").waitFor();
       await page.getByText("On p “Exported 0 times”").waitFor();
       expect(await page.getByText("made-up").count()).toBe(0);
+    });
+
+    it("keeps the focus in the comment when the same thing is picked twice", async ({ page }) => {
+      const { frame } = await openRun(page);
+      await button(page, "Comment").click();
+      const at = await middleOf(frame.locator("h1"));
+      await page.mouse.click(...at);
+      const comment = page.getByLabel("Comment on this");
+      await comment.waitFor();
+      await page.keyboard.type("Call this ");
+      // Opening the comment may have scrolled the page.
+      await page.mouse.click(...(await middleOf(frame.locator("h1"))));
+      await expect
+        .poll(() => comment.evaluate((element) => element === document.activeElement))
+        .toBe(true);
+      await page.keyboard.type("Sales");
+      expect(await comment.inputValue()).toBe("Call this Sales");
+    });
+
+    it("picks afresh in the next agent's app, and keeps the words", async ({ page }) => {
+      const { runId, frame } = await openRun(page);
+      await button(page, "Comment").click();
+      await page.mouse.click(...(await middleOf(frame.locator("h1"))));
+      const comment = page.getByLabel("Comment on this");
+      await comment.fill("Make it bigger");
+      await runs.pause(runId);
+      await page.locator("iframe").waitFor({ state: "detached" });
+      await runs.resume(runId);
+      await appIn(page);
+      await button(page, "Comment").click();
+      await page.getByText("use the arrow keys and Enter").waitFor({ timeout: 5000 });
+      await page.keyboard.press("ArrowDown");
+      await outline(page).waitFor();
+      await page.keyboard.press("Enter");
+      await comment.waitFor();
+      expect(await comment.inputValue()).toBe("Make it bigger");
+      await runs.stop(runId);
+    });
+
+    it("scrolls an app whose body only looks as if it scrolls by itself", async ({ page }) => {
+      const { frame, app } = await openRun(page);
+      // Browsers give this overflow to the window, though the body's own style still shows it.
+      await app.addStyleTag({
+        content: "html, body { height: 100% } body { overflow-x: hidden }",
+      });
+      await button(page, "Comment").click();
+      const before = (await middleOf(frame.locator("h1")))[1];
+      await page.mouse.move(...(await middleOf(page.locator("iframe"))));
+      await page.mouse.wheel(0, 300);
+      await expect
+        .poll(async () => (await middleOf(frame.locator("h1")))[1], { timeout: 5000 })
+        .toBeLessThan(before - 200);
+    });
+
+    it("scrolls past what cannot move the way that the wheel goes", async ({ page }) => {
+      const { frame, app } = await openRun(page);
+      await app.evaluate(() => {
+        const wide = "width: 300px; height: 200px; overflow: auto";
+        const ended = "height: 100px; overflow: auto";
+        document.querySelector("h1")?.insertAdjacentHTML(
+          "afterend",
+          `<div id="wide" style="${wide}"><div style="width: 2000px">Wide</div></div>
+           <div id="ended" style="${ended}"><div style="height: 150px">Short</div></div>`,
+        );
+        document.querySelector("#ended")?.scrollTo(0, 50);
+      });
+      await button(page, "Comment").click();
+      const top = async () => (await middleOf(frame.locator("h1")))[1];
+      for (const name of ["#wide", "#ended"]) {
+        const before = await top();
+        await page.mouse.move(...(await middleOf(frame.locator(name))));
+        await page.mouse.wheel(0, 100);
+        await expect.poll(top, { message: name, timeout: 5000 }).toBeLessThan(before - 50);
+        await app.evaluate(() => {
+          window.scrollTo(0, 0);
+        });
+      }
+      // Sideways it is the wide one that moves.
+      await page.mouse.move(...(await middleOf(frame.locator("#wide"))));
+      await page.mouse.wheel(100, 0);
+      await expect
+        .poll(() => frame.locator("#wide").evaluate((element) => element.scrollLeft))
+        .toBe(100);
+    });
+
+    it("goes on at once when what was marked is gone", async ({ page }) => {
+      const { frame, app } = await openRun(page);
+      await button(page, "Comment").click();
+      await page.mouse.move(...(await middleOf(frame.locator("h1"))));
+      await outline(page).waitFor();
+      await app.evaluate(() => document.querySelector("h1")?.remove());
+      await page.keyboard.press("Enter");
+      await outline(page).waitFor({ state: "detached", timeout: 2000 });
+      await page.getByText("use the arrow keys and Enter").waitFor({ timeout: 2000 });
+      await page.mouse.click(...(await middleOf(frame.getByText("Exported 0 times"))));
+      await page.getByLabel("Comment on this").waitFor({ timeout: 2000 });
+    });
+
+    it("leaves the focus where the person went while a comment was being sent", async ({
+      page,
+    }) => {
+      const { frame } = await openRun(page);
+      const mayGo = Promise.withResolvers<undefined>();
+      await page.route("**/messages", async (route) => {
+        await mayGo.promise;
+        await route.continue();
+      });
+      await button(page, "Comment").click();
+      await page.mouse.click(...(await middleOf(frame.locator("h1"))));
+      const comment = page.getByLabel("Comment on this");
+      await comment.fill("Make it bigger");
+      await comment.press("Enter");
+      const message = page.getByLabel("Message the agent");
+      await message.click();
+      await page.keyboard.type("And then");
+      mayGo.resolve(undefined);
+      await comment.waitFor({ state: "detached" });
+      await page.keyboard.type(" stop");
+      expect(await message.inputValue()).toBe("And then stop");
+      expect(await outline(page).count()).toBe(0);
+    });
+
+    it("finds the file and the text of what is inside a web component", async ({ page }) => {
+      const { frame, app } = await openRun(page);
+      await app.evaluate(() => {
+        const heading = document.querySelector("h1");
+        const inside = heading?.attachShadow({ mode: "open" });
+        if (inside) inside.innerHTML = "<button><slot></slot></button>";
+      });
+      await button(page, "Comment").click();
+      // Its edge, because the word on it belongs to the heading.
+      const box = await frame.locator("h1 button").boundingBox();
+      await page.mouse.click((box?.x ?? 0) + 3, (box?.y ?? 0) + 3);
+      await page.getByText("On button “Orders”").waitFor();
+      await page.getByText("OrdersPage in src/orders-page.tsx:20").waitFor();
     });
 
     it("says so when a page does not answer", async ({ page }) => {

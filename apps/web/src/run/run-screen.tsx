@@ -79,12 +79,12 @@ export function RunScreen(props: {
   const [pickingIn, setPickingIn] = useState<string | null>(null);
   const isPicking = preview?.state === "ready" && preview.url === pickingIn && messaging !== "over";
   // Kept here, so that a comment outlives the app that it is about.
-  const [picked, setPicked] = useState<PreviewElement | null>(null);
+  const [picked, setPicked] = useState<{ element: PreviewElement; time: number } | null>(null);
   const [comment, setComment] = useState("");
   const commentButton = useRef<HTMLButtonElement>(null);
-  const leavePicking = () => {
+  const leavePicking = (hasFocus = true) => {
     // First, because what has the focus now is about to go.
-    commentButton.current?.focus();
+    if (hasFocus) commentButton.current?.focus();
     setPickingIn(null);
     setPicked(null);
   };
@@ -245,7 +245,11 @@ export function RunScreen(props: {
                         aria-pressed={isPicking}
                         onClick={() => {
                           if (isPicking) leavePicking();
-                          else setPickingIn(preview.url);
+                          else {
+                            // One from an earlier app is not in this one. Its words are kept.
+                            setPicked(null);
+                            setPickingIn(preview.url);
+                          }
                         }}
                       >
                         <Icon name="comment" />
@@ -266,7 +270,9 @@ export function RunScreen(props: {
                           isPicking
                             ? {
                                 isPicked: picked !== null,
-                                onPick: setPicked,
+                                onPick: (element) => {
+                                  setPicked({ element, time: Date.now() });
+                                },
                                 onLeave: leavePicking,
                               }
                             : null
@@ -281,8 +287,9 @@ export function RunScreen(props: {
                       />
                       {picked && messaging !== "over" && (
                         <CommentForm
-                          key={JSON.stringify(picked)}
-                          element={picked}
+                          key={JSON.stringify(picked.element)}
+                          element={picked.element}
+                          pickedAt={picked.time}
                           canSend={messaging === "open"}
                           text={comment}
                           setText={setComment}
