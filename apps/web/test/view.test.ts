@@ -157,15 +157,24 @@ describe("something that was looked up", () => {
     expect(done.items).toMatchObject([{ isRunning: false, result }]);
   });
 
-  it("is over once its agent does something else, or after longer than one can take", () => {
+  it("goes on beside another action, until after longer than one can take", () => {
     const action = {
       type: "agent.action_started",
       actor: { kind: "agent", id: "attempt-2" },
       payload: { actionId: "a", kind: "command", summary: "pnpm test" },
     } as const;
     const { view, items } = itemsOf(asked, action);
-    expect(items).toMatchObject([{ isRunning: false, result: null }, {}]);
+    // The agent may have asked for both at once, or have gone on without an answer.
+    expect(items).toMatchObject([{ isRunning: true, result: null }, {}]);
     expect(detailOf(view).text).toBe("pnpm test");
+    const ended = {
+      type: "agent.action_finished",
+      actor: action.actor,
+      payload: { actionId: "a", outcome: "ok", durationMs: 5 },
+    } as const;
+    expect(detailOf(itemsOf(asked, action, ended).view).text).toBe(
+      "Looking something up on the web",
+    );
     // A late answer still shows.
     const result: LookupResult = { outcome: "not_found", pages: [], microUsd: 1 };
     const late = { type: "lookup.finished", payload: { lookupId: "l", result } } as const;
@@ -176,6 +185,7 @@ describe("something that was looked up", () => {
 
     const later = buildRunView(log(asked), [], now + 2 * 60_000);
     expect(detailOf(later).text).toBe("The agent is thinking");
+    expect(later.segments.at(-1)).toMatchObject({ items: [{ isRunning: false }] });
   });
 
   it("says how much of what counts is an estimate", () => {

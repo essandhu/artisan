@@ -182,6 +182,15 @@ it.each([
   expect((await reader().read(QUESTION, DOCS)).outcome).toBe("answered");
 });
 
+it.each([
+  ["docs.example.com./made-up", "https://docs.example.com/made-up"],
+  ["docs.example.com?code=abc", "https://docs.example.com/?code=abc"],
+])("knows an address from the question that was written as %s", async (written, url) => {
+  gives([searched(PAGE), ...opened(url), says("Yes.", PAGE)]);
+  const reading = await reader().read(`What is at ${written}?`, DOCS);
+  expect(reading).toMatchObject({ outcome: "failed" });
+});
+
 it("accepts pages below a listed site, and search results from the whole web", async () => {
   gives([...opened("https://v2.docs.example.com/a"), says("Yes.")]);
   expect((await reader().read(QUESTION, DOCS)).outcome).toBe("answered");

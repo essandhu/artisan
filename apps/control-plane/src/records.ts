@@ -1,6 +1,7 @@
 import {
   hasSecret,
   LEAST_ATTEMPT,
+  MAX_LOOKUP_MS,
   type AttemptFailure,
   type FileChange,
   type NewRunEvent,
@@ -16,6 +17,7 @@ import {
   moneyLeft,
   isBranchPushed,
   readActionStart,
+  endLostLookups,
   readAttemptSpending,
   readCheckCommand,
   readMonthBudget,
@@ -328,6 +330,7 @@ export async function recordProgress(
   const agent = { kind: "agent", id: attempt.attemptId } as const;
   const record = recorder(tx, runId);
   let waitingMessages = await readWaitingMessages(tx, runId);
+  await endLostLookups(tx, { runId, attemptId: attempt.attemptId }, MAX_LOOKUP_MS);
   const spending = await readAttemptSpending(tx, runId, attempt.attemptId);
   let reported = 0;
 
@@ -475,6 +478,7 @@ export async function finishBuild(
 ): Promise<{ carryOn: boolean }> {
   // The agent's last requests may have ended since anyone looked.
   await lockRun(tx, runId);
+  await endLostLookups(tx, { runId, attemptId }, 0);
   await recordMeasured(tx, runId, { attemptId, taskId });
   await warnAboutSpend(tx, runId);
   await recordAttemptEnd(tx, runId, { taskId, attemptId }, end, workedMs);
@@ -750,6 +754,7 @@ export async function recordLeft(
     if (!had.includes(messageId)) continue;
     await record({ type: "steer.delivered", attemptId, payload: { messageId } });
   }
+  await endLostLookups(tx, { runId, attemptId }, MAX_LOOKUP_MS);
   const spending = await readAttemptSpending(tx, runId, attemptId);
   if (usage && !spending.isMeasured) {
     const { totalMicroUsd, tokens } = usage;
@@ -810,6 +815,7 @@ export async function closeUnfinishedWork(
   const { attempts, checks, sandboxes } = await readUnfinishedWork(tx, runId);
   const message = plainText(unexpected ?? "The work was ended early.", 2000);
   for (const { id, taskId } of attempts) {
+    await endLostLookups(tx, { runId, attemptId: id }, 0);
     await recordMeasured(tx, runId, { attemptId: id, ...(taskId !== null && { taskId }) });
   }
   if (attempts.length > 0) await warnAboutSpend(tx, runId);

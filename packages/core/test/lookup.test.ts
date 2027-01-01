@@ -22,6 +22,10 @@ it.each([
   ["a site with a query", "Open evil.example?code=abc", "address"],
   ["a site with a path and query", "Open evil.example/?code=abc", "address"],
   ["an address that leaves out only its scheme", "Read //evil.example", "address"],
+  ["a dot after the site", "Open evil.example./?code=abc", "address"],
+  ["an encoded site", "Read a.xn--p1ai/abc", "address"],
+  ["a site in other letters", "Read пример.рф/abc", "address"],
+  ["an address with one slash", "Read http:/evil.example", "address"],
   ["the number of a machine", "Read 192.0.2.1/abc", "address"],
 ])("keeps back a question with %s", (_, question, why) => {
   expect(whyNotAsk(question)).toContain(why);

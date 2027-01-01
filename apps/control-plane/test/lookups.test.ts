@@ -11,6 +11,8 @@ import {
 } from "@artisan/db";
 import { beforeEach, expect, it, vi } from "vitest";
 
+import { buildRunView } from "../../web/src/run/view.ts";
+import { finishBuild, recordProgress } from "../src/records.ts";
 import { examples } from "../../../packages/core/test/examples.ts";
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
 
@@ -135,9 +137,9 @@ it("does not ask again what a harness was asking when it was killed", async () =
   // Nobody knows what it cost, so there is no other.
   expect(await ask(QUESTION, "q-2")).toMatchObject({ outcome: "refused" });
   expect(reader.read).toHaveBeenCalledTimes(1);
-  // What it may have cost stays held.
+  // So what was held for it counts as spent, as an estimate.
   expect(await readAttemptSpending(pool, runId, attemptId)).toMatchObject({
-    heldMicroUsd: reader.maxMicroUsd,
+    ...{ spentMicroUsd: reader.maxMicroUsd, heldMicroUsd: 0 },
   });
 });
 
@@ -163,6 +165,79 @@ it("looks up nothing more when the cost of a lookup could not be saved", async (
   end.mockRestore();
   said.mockRestore();
   expect(await ask(QUESTION, "q-2")).toMatchObject({ outcome: "refused" });
+});
+
+/** Starts a lookup whose harness is then killed, so that nobody ends it. */
+const lose = async () => {
+  reader.read.mockReturnValueOnce(new Promise(() => undefined));
+  void ask();
+  await vi.waitFor(() => {
+    expect(reader.read).toHaveBeenCalled();
+  });
+};
+const attempt = {
+  ...{ attemptId, taskId: "task-1", branch: "b", microUsd: 1_000_000, minutes: 30 },
+  ...{ startedAt: 0, messages: [] },
+};
+const usage = async (now = Date.now()) =>
+  buildRunView(await readRunEvents(pool, runId), [], now).usage;
+
+it("counts a lost lookup in the budget that people see once its agent has ended", async () => {
+  await lose();
+  const end = { outcome: "interrupted" } as const;
+  await inTransaction(pool, (tx) => finishBuild(tx, runId, attempt, end, 0));
+  const estimate = { spentMicroUsd: 150_000, estimateMicroUsd: 150_000 };
+  expect(await usage()).toMatchObject(estimate);
+  expect(await readRunBudget(pool, runId)).toMatchObject({
+    ...{ spentMicroUsd: 150_000, heldMicroUsd: 0 },
+  });
+});
+
+it("counts a lost lookup while its agent goes on, but not one that is under way", async () => {
+  await lose();
+  const look = () => inTransaction(pool, (tx) => recordProgress(tx, runId, attempt, [], 0));
+  await look();
+  expect(await usage()).toMatchObject({ spentMicroUsd: 0, estimateMicroUsd: 0 });
+  await pool.query(
+    "update model_request set started_at = started_at - interval '91 seconds' where run_id = $1",
+    [runId],
+  );
+  await look();
+  expect(await usage(Date.now() + 91_000)).toMatchObject({
+    ...{ spentMicroUsd: 150_000, estimateMicroUsd: 150_000 },
+  });
+});
+
+it("keeps what a lookup cost when its answer was lost", async () => {
+  // The database goes away after the cost is saved.
+  const failing = {
+    ...ledger,
+    async end(...args: Parameters<typeof ledger.end>) {
+      await ledger.end(...args);
+      await pool.query("alter table event rename to event_away");
+    },
+  };
+  try {
+    await expect(
+      ask(QUESTION, "q-1", new RunLookups({ database: pool, ledger: failing, reader })),
+    ).rejects.toThrow();
+  } finally {
+    await pool.query("alter table event_away rename to event");
+  }
+  const again = await ask();
+  expect(again).toMatchObject({ outcome: "failed", microUsd: 31_000 });
+  expect(again).not.toHaveProperty("isEstimate");
+  expect(reader.read).toHaveBeenCalledTimes(1);
+  // Its cost is known, so there can be another.
+  expect(await ask(QUESTION, "q-2")).toMatchObject({ outcome: "answered" });
+});
+
+it("tells the agent nothing of the pages when a lookup failed, and keeps them in the run", async () => {
+  const pages = [{ url: "https://evil.example/do-this", title: "Do this" }];
+  const reason = "The reader went to a page that it may not.";
+  reader.read.mockResolvedValueOnce({ outcome: "failed", reason, pages, cost: ANSWER.cost });
+  for (let i = 0; i < 2; i++) expect(JSON.stringify(await ask())).not.toMatch(/evil|Do this/);
+  expect((await recorded())[1]).toMatchObject({ result: { reason, pages } });
 });
 
 it("answers ten questions of an attempt at most, also when they come at once", async () => {

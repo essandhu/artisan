@@ -80,6 +80,49 @@ export async function readLookupsOfUnknownCost(
   return rows.map(({ id }) => id);
 }
 
+/**
+ * Ends the lookups of an attempt that have been open for longer than `ageMs`, whose harness was killed
+ * or could not save what they cost. What was held for them then counts as spent, so that it is in the
+ * budget that people see.
+ */
+export async function endLostLookups(
+  database: Queryable,
+  { runId, attemptId }: Pick<Lookup, "runId" | "attemptId">,
+  ageMs: number,
+): Promise<void> {
+  await database.query(
+    `update model_request set micro_usd = max_micro_usd, ended_at = clock_timestamp()
+     where run_id = $1 and attempt_id = $2 and starts_with(id, 'lookup-') and ended_at is null
+       and started_at <= clock_timestamp() - $3 * interval '1 millisecond'`,
+    [runId, attemptId, ageMs],
+  );
+}
+
+/** The same for one lookup, if nobody is at work on it any more. */
+export async function endLostLookup(database: Queryable, lookupId: string): Promise<void> {
+  await database.query(
+    `update model_request set micro_usd = max_micro_usd, ended_at = clock_timestamp()
+     where id = $1 and ended_at is null`,
+    [lookupId],
+  );
+}
+
+/** What counts for one lookup. Nothing if it never reached the reader. */
+export async function readLookupCost(
+  database: Queryable,
+  lookupId: string,
+): Promise<{ microUsd: number; isEstimate?: true } | null> {
+  const { rows } = await database.query<{ microUsd: number; is_known: boolean }>(
+    `select coalesce(micro_usd, max_micro_usd)::float8 as "microUsd",
+       ended_at is not null and (tokens is not null or micro_usd = 0) as is_known
+     from model_request where id = $1`,
+    [lookupId],
+  );
+  const [row] = rows;
+  if (!row) return null;
+  return { microUsd: row.microUsd, ...(!row.is_known && { isEstimate: true }) };
+}
+
 /** Nothing if there is no such question. */
 async function readResult(tx: Transaction, runId: string, lookupId: string) {
   const { rows } = await tx.query<{ result: LookupResult | null }>(

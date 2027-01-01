@@ -298,8 +298,10 @@ type Found = Extract<Block, { type: "web_search_tool_result" }>["content"][numbe
 
 /** Whether an address with a path or a query stands in the question, with or without `https:`. */
 function isFrom(question: string, url: string): boolean {
-  const address = plain(url).replace(/^[a-z]+:\/\//i, "");
-  return /[/?]/.test(address) && question.toLowerCase().includes(address.toLowerCase());
+  // `site./?a` and `site?a` are other ways to write `site/?a`.
+  const simple = (text: string) => text.toLowerCase().replace(/\.?\/?(?=[/?])/g, "");
+  const address = simple(plain(url).replace(/^[a-z]+:\/\//i, ""));
+  return /[/?]/.test(address) && simple(question).includes(address);
 }
 
 /** Each page once. One whose address cannot be stored is left out. */

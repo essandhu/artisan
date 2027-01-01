@@ -10,6 +10,8 @@ export const MAX_LOOKUP_ANSWER = 4000;
 const MAX_REASON = 500;
 const MAX_TITLE = 300;
 export const MAX_LOOKUP_PAGES = 20;
+/** A reader has a minute. After longer than this, its answer is lost. */
+export const MAX_LOOKUP_MS = 90_000;
 
 /** What a lookup costs, in millionths of a dollar. People are told all three. See decision 26. */
 export const LOOKUP_COST = {
@@ -92,12 +94,13 @@ export interface WebReader {
  * a name such as `next.config.js`, and the last part must not be a kind of file, as in
  * `Node.js/TypeScript`.
  */
+const NAME = String.raw`[\p{L}\p{N}_-]`;
 const ADDRESS = new RegExp(
   [
-    String.raw`[a-z][a-z0-9+.-]*:\/\/|\bwww\.|\/\/[\w-]+\.[\w-]`,
-    String.raw`(?<![\w./-])(?:(?:[\w-]+\.)+(?!(?:[cm]?[jt]s|[jt]sx|json|css|html)\b)[a-z]{2,}|\d+(?:\.\d+){3})(?::\d+)?(?:\/|\?\w)`,
+    String.raw`[a-z][a-z0-9+.-]*:\/\/|https?:[\\/]|\bwww\.|\/\/${NAME}+\.${NAME}`,
+    String.raw`(?<![\p{L}\p{N}_./-])(?:(?:${NAME}+\.)+(?!(?:[cm]?[jt]s|[jt]sx|json|css|html)\b)(?:xn--${NAME}+|\p{L}{2,})|\d+(?:\.\d+){3})\.?(?::\d+)?(?:\/|\?${NAME})`,
   ].join("|"),
-  "i",
+  "iu",
 );
 
 /** Says why a question may not leave the harness, or returns null if it may. */
@@ -108,7 +111,7 @@ export function whyNotAsk(question: string): string | null {
   }
   if (hasSecret(question)) return "The question seems to hold a secret, such as a key.";
   if (ADDRESS.test(question)) {
-    return "The question holds a web address. Ask what you want to know, and the reader finds the page.";
+    return "The question holds a web address, or something like one. Ask what you want to know, and the reader finds the page. Write names such as `Promise.all` apart, without a slash between them.";
   }
   return null;
 }

@@ -166,13 +166,12 @@ export function detailOf(view: RunView): { text: string; isCode: boolean; isLive
         return { text: current.command, isCode: true, isLive: true };
       }
       if (current?.kind !== "attempt" || !current.isOpen) return say("Getting ready", true);
-      if (current.items.some((item) => item.kind === "lookup" && item.isRunning)) {
-        return say("Looking something up on the web", true);
-      }
-      const action = current.items.findLast((item) => item.kind === "action");
-      return action?.isRunning
-        ? { text: action.summary, isCode: true, isLive: true }
-        : say("The agent is thinking", true);
+      // The last one, because an agent may do something else beside a lookup, or go on without it.
+      const item = current.items.findLast(
+        (one) => (one.kind === "action" || one.kind === "lookup") && one.isRunning,
+      );
+      if (item?.kind === "action") return { text: item.summary, isCode: true, isLive: true };
+      return say(item ? "Looking something up on the web" : "The agent is thinking", true);
     }
   }
 }

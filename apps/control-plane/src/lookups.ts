@@ -13,7 +13,9 @@ import {
 import {
   beginLookup,
   canLookUp,
+  endLostLookup,
   finishLookup,
+  readLookupCost,
   readLookupSettings,
   readLookupsOfUnknownCost,
 } from "@artisan/db";
@@ -27,6 +29,13 @@ export interface RunLookupsOptions {
 }
 
 type Question = Parameters<Lookups["ask"]>[0];
+
+/**
+ * Without the pages of a lookup that failed. If the reader was led to a page that it may not read,
+ * its address and title are words that a stranger chose. They stay in the run for people to see.
+ */
+const forAgent = (result: LookupResult): LookupResult =>
+  result.outcome === "failed" ? { ...result, pages: [] } : result;
 
 /**
  * Has the questions of agents looked up. Each is checked, recorded with the pages that were read,
@@ -50,7 +59,9 @@ export class RunLookups implements Lookups {
     const lookupId = `lookup-${createHash("sha256").update(key).digest("hex").slice(0, 16)}`;
     const open = this.#open.get(key);
     if (open) return open;
-    const result = this.#answer(asked, lookupId).finally(() => this.#open.delete(key));
+    const result = this.#answer(asked, lookupId)
+      .then(forAgent)
+      .finally(() => this.#open.delete(key));
     this.#open.set(key, result);
     return result;
   }
@@ -80,10 +91,8 @@ export class RunLookups implements Lookups {
       // Whoever was answering it is gone, and may have paid for it already.
       const reason = "The answer was lost. Go on without.";
       if (begun.repeat) return begun.repeat;
-      const unknown = await readLookupsOfUnknownCost(database, chargedTo.runId);
-      const cost = unknown.includes(lookupId)
-        ? ({ microUsd: this.#options.reader.maxMicroUsd, isEstimate: true } as const)
-        : { microUsd: 0 };
+      await endLostLookup(database, lookupId);
+      const cost = (await readLookupCost(database, lookupId)) ?? { microUsd: 0 };
       return finish({ outcome: "failed", reason, pages: [], ...cost });
     }
 
@@ -131,7 +140,8 @@ export class RunLookups implements Lookups {
       await ledger.end(id, cost);
     } catch (error) {
       console.error("Could not save what a lookup cost:", error);
-      // So what was held for it goes on counting.
+      // If this fails too, it is done once the attempt is looked at again.
+      await endLostLookup(this.#options.database, id).catch(() => undefined);
       return { ...reading, microUsd: maxMicroUsd, isEstimate: true };
     }
     const isEstimate = cost.microUsd > 0 && !cost.tokens;

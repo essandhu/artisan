@@ -388,6 +388,8 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     await once(free, "close");
   });
   afterEach(async () => {
+    // First, because a page whose run goes on would report that the control plane is gone.
+    for (const context of browser?.contexts() ?? []) await context.close();
     if (fake?.exitCode === null) {
       fake.kill();
       await once(fake, "exit");

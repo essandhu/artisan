@@ -1,6 +1,7 @@
 import {
   applyRunEvent,
   LOOKUP_COST,
+  MAX_LOOKUP_MS,
   type ActionKind,
   type ActiveStatus,
   type AgentRole,
@@ -181,9 +182,6 @@ function combine(
   return after;
 }
 
-/** The reader has a minute. After longer than this, nobody is waiting for an answer any more. */
-const MAX_LOOKUP_MS = 90_000;
-
 /** What an agent writes arrives in chunks, and only an action or a message ends a text. */
 function joinTexts(items: AttemptItem[]): AttemptItem[] {
   const joined: AttemptItem[] = [];
@@ -342,10 +340,6 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
         };
         // Two attempts may use the same action id, because agents choose them.
         actions.set(`${event.attemptId}/${actionId}`, action);
-        // If the harness was away for too long, the agent has gone on without an answer.
-        for (const item of attempts.get(event.attemptId)?.items ?? []) {
-          if (item.kind === "lookup") item.isRunning = false;
-        }
         places.set(action, [event.seq, 0]);
         attempts.get(event.attemptId)?.items.push(action);
         break;
