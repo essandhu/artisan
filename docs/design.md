@@ -474,7 +474,7 @@ Every page has the same links at the top, so none is a dead end. What someone ty
 
 ### Repos and the list of runs
 
-A repo is added with its name on GitHub and its settings: the command that checks the work, how to start its app, the hosts that commands may reach, its main branch, and what agents may look up. All settings are on one page and are saved together. If someone else saved first, their changes show beside the person's own, and nothing is lost ([decision 31](decisions/0031-repo-settings.md)).
+A repo is added with its name on GitHub and its settings: the command that checks the work, how to start its app, the hosts that agents may reach, its main branch, and what agents may look up. All settings are on one page and are saved together. If someone else saved first, their changes show beside the person's own, and nothing is lost ([decision 31](decisions/0031-repo-settings.md)).
 
 The list of runs shows the newest first, and marks those that wait for a person. Above it is what the month has cost, with its limit.
 

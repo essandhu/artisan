@@ -150,7 +150,7 @@ describe("repos and runs", { timeout: 60_000 }, () => {
     await field(page, "Command that checks the work").fill("make check");
     await field(page, "Command that starts the app").fill("make dev");
     await field(page, "Port of the app").fill("4000");
-    await field(page, "Hosts that commands may reach").fill("registry.npmjs.org\npypi.org");
+    await field(page, "Hosts that agents may reach").fill("registry.npmjs.org\npypi.org");
     await field(page, "Main branch").fill("release/2");
     expect(await field(page, "Most questions for each agent").count()).toBe(0);
     await web(page, "Only the sites I list").click();
@@ -363,6 +363,55 @@ describe("repos and runs", { timeout: 60_000 }, () => {
     expect(await field(page, "Repo on GitHub").inputValue()).toBe("acme/half");
   });
 
+  it("keeps the repo that was shown, though another one comes first by now", async ({ page }) => {
+    await addRepo();
+    await page.goto(address);
+    await page.getByLabel("Describe it").fill("For the repo on screen");
+    const repo = page.getByLabel("Repo", { exact: true });
+    const shown = await repo.inputValue();
+    const first = { owner: "aaa", name: `t${randomUUID().slice(0, 8)}`, settings: SETTINGS };
+    await plane.addRepo(randomUUID(), first);
+    await pages(page, "Repos").click();
+    await link(page, `aaa/${first.name}`).waitFor();
+    await pages(page, "New run").click();
+    await expect.poll(() => page.getByLabel("Describe it").inputValue()).not.toBe("");
+    expect(await repo.inputValue()).toBe(shown);
+  });
+
+  test("says what failed while someone was on another page, and nothing that is old", async () => {
+    const page = await openPage();
+    const id = await addRepo();
+    await page.goto(address);
+    await page.getByLabel("Repo", { exact: true }).selectOption(id);
+    await page.getByLabel("Describe it").fill("Fails from afar");
+    let answer: () => void = () => undefined;
+    const isHeld = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    await page.route("**:*/runs", async (route) => {
+      if (route.request().method() === "GET") return route.fallback();
+      await isHeld;
+      await route.abort();
+    });
+    await button(page, "Write the brief").click();
+    await button(page, "Starting").waitFor();
+    await link(page, "Change for this repo").click();
+    await field(page, "Command that checks the work").fill("PASSWORD=hunter2hunter2 make");
+    await button(page, "Save settings").click();
+    await alert(page, "These settings seem to hold a secret");
+    const isFailed = page.waitForEvent("requestfailed");
+    answer();
+    await isFailed;
+    await pages(page, "New run").click();
+    await alert(page, "That didn’t go through.");
+    await link(page, "Change for this repo").click();
+    await status(page, "Your changes are not saved yet.");
+    expect(await page.getByText("seem to hold a secret").count()).toBe(0);
+    await pages(page, "New run").click();
+    await button(page, "Write the brief").waitFor();
+    expect(await page.getByText("That didn’t go through.").count()).toBe(0);
+  });
+
   it("leaves someone where they are when their run starts meanwhile", async ({ page }) => {
     const id = await addRepo();
     await page.goto(address);
@@ -457,6 +506,21 @@ describe("repos and runs", { timeout: 60_000 }, () => {
     await expect.poll(() => limit.inputValue(), { timeout: 15_000 }).toBe("$70.00");
   });
 
+  test("shows the limit in force when someone else changed it after a lost answer", async () => {
+    const page = await openPage();
+    await page.goto(`${address}/runs`);
+    const limit = field(page, "Monthly limit for all runs");
+    await limit.fill("60");
+    await loseAnswer(page, "**:*/month-limit");
+    await button(page, "Save limit").click();
+    await alert(page, "That didn’t go through.");
+    await limitMonth(70_000_000);
+    await button(page, "Save limit").click();
+    await status(page, "Someone else has changed the limit since. It is $70.00 now.");
+    await expect.poll(() => limit.inputValue()).toBe("$70.00");
+    expect((await plane.readMonth()).limitMicroUsd).toBe(70_000_000);
+  });
+
   it("goes on after the monthly limit is raised where the run waits", async ({ page }) => {
     const runId = randomUUID();
     await runs.draft(runId);
@@ -518,6 +582,8 @@ describe("repos and runs", { timeout: 60_000 }, () => {
     await expect
       .poll(() => page.getByLabel("Describe it").inputValue())
       .toBe("Too late this month");
+    // It is true no more.
+    expect(await page.getByText("Raise the monthly limit").count()).toBe(0);
   });
 
   it("says when a message is too long, and cuts nothing off", async ({ page }) => {

@@ -17,7 +17,7 @@ export class RefusedError extends Error {
 /** Refusals whose own message tells a person what to do. */
 const TOLD = [
   ...["unsupported_input", "unknown_upload", "unknown_repo", "month_limit"],
-  ...["secret_in_settings", "host_with_key"],
+  ...["secret_in_settings", "host_with_key", "branch_in_use"],
 ];
 const SAID: Record<string, string> = {
   invalid_request: "The control plane can’t accept that.",

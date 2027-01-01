@@ -574,7 +574,17 @@ describe("a stop", () => {
   });
 
   it("works while drafting, also after a pause", async () => {
-    const inputs = [{ kind: "text" as const, text: "Add CSV export" }];
+    // A draft that is done before the pause is noticed would wait for approval instead.
+    world.scriptDraft("Draft slowly", {
+      prepare: async () => {
+        await runs.until("the draft was asked to end", async () => {
+          const last = (await runs.events("stop-draft")).at(-1);
+          return last?.type === "run.pause_requested" || last?.type === "run.stop_requested";
+        });
+        return undefined;
+      },
+    });
+    const inputs = [{ kind: "text" as const, text: "Draft slowly" }];
     const run = { runId: "stop-draft", userId: "erick", repoId: "repo-1", inputs };
     await plane.createRun(run);
     await runs.pause("stop-draft");

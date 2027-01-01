@@ -6,6 +6,7 @@ import {
   type RepoDetails,
   type RepoSettings,
   type RepoSummary,
+  type RunStatus,
 } from "@artisan/core";
 
 import type { Queryable, Transaction } from "./transaction.ts";
@@ -82,6 +83,10 @@ export class UnknownRepoError extends Error {
 /** The settings changed after the person last saw them. */
 export class StaleRepoError extends Error {
   override readonly name = "StaleRepoError";
+}
+/** Unfinished work started from the main branch that the repo has now. */
+export class BranchInUseError extends Error {
+  override readonly name = "BranchInUseError";
 }
 export class RepoExistsError extends Error {
   override readonly name = "RepoExistsError";
@@ -165,6 +170,23 @@ export async function changeRepoSettings(
   settings: RepoSettings,
 ): Promise<void> {
   refuseSecrets(settings);
+  // Locked, so that none of them can be approved before this is saved.
+  const { rows: unfinished } = await transaction.query<{ status: RunStatus }>(
+    `select status from run where repo_id = $1 and status not in ('stopped', 'pull_request_open')
+     order by id for update`,
+    [repoId],
+  );
+  const now = await readRepoDetails(transaction, repoId);
+  if (
+    now.version === version &&
+    now.settings.defaultBranch !== settings.defaultBranch &&
+    // Before it is approved, a run has no code yet.
+    unfinished.some(({ status }) => status !== "drafting" && status !== "awaiting_approval")
+  ) {
+    throw new BranchInUseError(
+      `The main branch stays ${now.settings.defaultBranch} while a run in this repo is unfinished, because its work started from there. Let it finish or stop it, then change the branch. Nothing was saved.`,
+    );
+  }
   const { rowCount } = await transaction.query(
     `update repo set version = version + 1, (${COLUMNS}) = ($3, $4, $5, $6, $7, $8, $9, $10)
      where id = $1 and version = $2`,

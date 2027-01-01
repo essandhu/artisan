@@ -124,6 +124,35 @@ it("lets the next run use what was saved", async () => {
   expect(check?.payload).toMatchObject({ command: "pnpm check books" });
 });
 
+it("keeps the main branch while work that started from it is unfinished", async () => {
+  const id = await added();
+  const change = (version: number, settings: Partial<RepoSettings>) =>
+    post(pathOf(id), { version, settings: { ...SETTINGS, ...settings } });
+  const runId = randomUUID();
+  await plane.createRun({
+    ...{ runId, userId: "erick", repoId: id, inputs: [{ kind: "text", text: "Add search" }] },
+  });
+  await runs.untilStatus(runId, "awaiting_approval");
+  // No code is loaded before the approval, so nothing has started from a branch yet.
+  expect((await change(1, { defaultBranch: "next" })).status).toBe(204);
+
+  world.script(runId, { attempts: [endless()] });
+  await runs.approve(runId);
+  await runs.untilStatus(runId, "running");
+  const refused = await change(2, { defaultBranch: "release/2" });
+  expect(await refusal(refused)).toMatchObject({ status: 409, code: "branch_in_use" });
+  // Someone with old settings hears of that first.
+  expect(await refusal(await change(1, { defaultBranch: "release/2" }))).toMatchObject({
+    code: "stale_repo",
+  });
+  const other = { defaultBranch: "next", checkCommand: "pnpm check books" };
+  expect((await change(2, other)).status).toBe(204);
+
+  await runs.stop(runId);
+  await runs.untilStatus(runId, "stopped");
+  expect((await change(3, { defaultBranch: "release/2" })).status).toBe(204);
+});
+
 it.each<[string, Partial<RepoSettings>]>([
   ["the check", { checkCommand: "API_TOKEN=abcd1234efgh5678 pnpm check" }],
   ["the preview", { preview: { command: "DB_PASSWORD=hunter2hunter2 pnpm dev", port: 3000 } }],

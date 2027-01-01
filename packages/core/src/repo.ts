@@ -35,7 +35,7 @@ export const repoSettingsSchema = z.strictObject({
   checkCommand: command,
   /** Starts the app and keeps running. Null for no preview. */
   preview: z.strictObject({ command, port: z.int().min(1).max(65_535) }).nullable(),
-  /** What commands in the sandbox may reach. */
+  /** What agents and the preview may reach. Checks may not, because they run code that an agent wrote. */
   allowedHosts: hosts,
   lookups: z.strictObject({
     sites: hosts,

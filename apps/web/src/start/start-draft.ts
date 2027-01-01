@@ -27,7 +27,7 @@ export type Added = AddedFile | { kind: "issue"; id: string; repo: RepoSummary; 
 export interface StartDraft {
   text: string;
   added: Added[];
-  /** Null for the first repo there is. */
+  /** Null until the form shows one. */
   repoId: string | null;
   money: string;
   minutes: string;

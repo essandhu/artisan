@@ -90,8 +90,8 @@ export function SettingsForm(props: {
           <Field {...field("previewPort")} label="Port of the app" inputMode="numeric" isShort />
           <Field
             {...field("allowedHosts")}
-            label="Hosts that commands may reach"
-            about="One on each line, such as registry.npmjs.org, where packages come from."
+            label="Hosts that agents may reach"
+            about="One on each line, such as registry.npmjs.org, where packages come from. The preview can reach them too. The command that checks the work can’t."
             rows={2}
           />
           <Field

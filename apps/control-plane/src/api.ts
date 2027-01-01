@@ -73,6 +73,7 @@ const REFUSALS: Record<string, [status: number, code: string]> = {
   MonthLimitError: [409, "month_limit"],
   SecretInIdError: [400, "invalid_request"],
   StaleRepoError: [409, "stale_repo"],
+  BranchInUseError: [409, "branch_in_use"],
   RepoExistsError: [409, "repo_exists"],
   SecretInSettingsError: [400, "secret_in_settings"],
   HostWithKeyError: [400, "host_with_key"],

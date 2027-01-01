@@ -101,6 +101,11 @@ export function undoChanges(id: string): void {
   change(id, { typed: typedFrom(now.saved.settings), ...NOTHING_SAID });
 }
 
+/** What was said about the last save can be wrong by the time that someone comes back. */
+export const leaveSettings = (id: string): void => {
+  change(id, { refusal: null, isSaved: false });
+};
+
 const sentFor = ({ sent }: OpenSettings, body: string) =>
   sent?.body === body ? sent : { key: newKey(), body };
 

@@ -8,6 +8,7 @@ import styles from "../run/run-screen.module.css";
 import { SiteHeader } from "../ui/site-header.tsx";
 import {
   forgetNewRepo,
+  leaveSettings,
   NEW_REPO,
   saveNewRepo,
   type,
@@ -26,6 +27,12 @@ export function NewRepoPage({ api }: { api: ApiAddresses }) {
     router.push(repoPath(addedId));
     return forgetNewRepo;
   }, [addedId, router]);
+  useEffect(
+    () => () => {
+      leaveSettings(NEW_REPO);
+    },
+    [],
+  );
   return (
     <>
       <SiteHeader current="/repos" isBelow />

@@ -1,6 +1,6 @@
 "use client";
 
-import type { ApiAddresses } from "@artisan/core";
+import type { ApiAddresses, MonthBudget } from "@artisan/core";
 import { useId, useRef, useState } from "react";
 
 import { whyNotSent } from "../api/request.ts";
@@ -23,14 +23,19 @@ export function MonthLimit({ api }: { api: ApiAddresses }) {
   const field = useRef<HTMLInputElement>(null);
   /** Null while it is what the control plane says. */
   const [typed, setTyped] = useState<string | null>(null);
+  /** What was known when a new limit was saved. It is old then. */
+  const [savedOver, setSavedOver] = useState<MonthBudget | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [said, setSaid] = useState("");
   const [isSaving, setIsSaving] = useState(false);
   /** Kept until it is accepted, so that a lost answer cannot undo a newer limit. */
   const sent = useRef<{ key: string; microUsd: number } | null>(null);
   if (!month) return null;
-  // Once it is saved, the field follows the control plane again.
-  if (typed === formatMoney(month.limitMicroUsd)) setTyped(null);
+  // Once it is saved and read again, the field follows the control plane, whatever it says by then.
+  if (savedOver !== null && savedOver !== month) {
+    setSavedOver(null);
+    setTyped(null);
+  }
 
   const { limitMicroUsd, spentMicroUsd, heldMicroUsd } = month;
   const used = spentMicroUsd + heldMicroUsd;
@@ -49,11 +54,16 @@ export function MonthLimit({ api }: { api: ApiAddresses }) {
     try {
       await changeMonthLimit(api, sent.current.key, microUsd);
       sent.current = null;
-      setTyped(formatMoney(microUsd));
+      // A repeat of a save whose answer was lost changes nothing, so this may not be the limit now.
+      const now = (await readMonth(api).catch(() => null))?.limitMicroUsd ?? microUsd;
+      setTyped(formatMoney(now));
+      setSavedOver(month);
       setSaid(
-        microUsd > used
-          ? "Saved."
-          : "Saved. That much is used already, so agents pause and no run can start until it’s raised.",
+        now !== microUsd
+          ? `Someone else has changed the limit since. It is ${formatMoney(now)} now.`
+          : now > used
+            ? "Saved."
+            : "Saved. That much is used already, so agents pause and no run can start until it’s raised.",
       );
       setChanges((now) => now + 1);
     } catch (error) {
@@ -97,6 +107,7 @@ export function MonthLimit({ api }: { api: ApiAddresses }) {
               aria-describedby={`${id}-problem ${id}-about`}
               onChange={(event) => {
                 setTyped(event.target.value);
+                setSavedOver(null);
                 setProblem(null);
                 setSaid("");
               }}

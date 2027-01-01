@@ -69,8 +69,19 @@ export function StartForm(props: {
   const issueField = useRef<HTMLInputElement>(null);
   const addedHeading = useRef<HTMLHeadingElement>(null);
   useKeptFocus(addedHeading);
+  // What was wrong can be right by the time that someone comes back.
+  useEffect(
+    () => () => {
+      changeDraft({ problem: null });
+    },
+    [],
+  );
 
   const repo = repos.find((one) => one.id === repoId) ?? props.firstRepo;
+  // Another repo can be the first one later, and this is what the person saw and wrote for.
+  useEffect(() => {
+    if (repoId !== repo.id) changeDraft({ repoId: repo.id });
+  }, [repoId, repo.id]);
   const repoName = fullName(repo);
   const files = added.filter((one) => one.kind === "file");
   /** The same number is another issue in another repo. */

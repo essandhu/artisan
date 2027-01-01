@@ -12,6 +12,7 @@ import { SiteHeader } from "../ui/site-header.tsx";
 import { useKeptFocus } from "../ui/use-kept-focus.ts";
 import {
   isChanged,
+  leaveSettings,
   openSettings,
   saveSettings,
   type,
@@ -28,6 +29,12 @@ export function RepoPage({ api, id }: { api: ApiAddresses; id: string }) {
   useEffect(() => {
     if (found !== null && found !== "missing") openSettings(found);
   }, [found]);
+  useEffect(
+    () => () => {
+      leaveSettings(id);
+    },
+    [id],
+  );
   const heading = useRef<HTMLHeadingElement>(null);
   useKeptFocus(heading);
 
