@@ -10,8 +10,8 @@ import {
   IMAGE_TYPES,
   MAX_UPLOAD_BYTES,
   type ApiAddresses,
-  type Commands,
   type PreviewState,
+  type RunCommandName,
 } from "@artisan/core";
 import type { FeedItem, FeedPosition, Upload } from "@artisan/db";
 import { z } from "zod";
@@ -72,12 +72,15 @@ const REFUSALS: Record<string, [status: number, code: string]> = {
   UnknownUploadError: [400, "unknown_upload"],
   MonthLimitError: [409, "month_limit"],
   SecretInIdError: [400, "invalid_request"],
+  StaleRepoError: [409, "stale_repo"],
+  BranchInUseError: [409, "branch_in_use"],
+  RepoExistsError: [409, "repo_exists"],
+  SecretInSettingsError: [400, "secret_in_settings"],
+  HostWithKeyError: [400, "host_with_key"],
 };
 
 const isRefusal = (error: unknown): error is Error =>
   error instanceof Error && Object.hasOwn(REFUSALS, error.name);
-
-type RunCommand = Exclude<keyof Commands, "create" | "monthLimit">;
 
 /**
  * Serves the control plane's commands and its live events, on this machine only. There is no sign-in
@@ -90,7 +93,7 @@ export async function startApi(options: ApiOptions): Promise<Api> {
 
   /** Each command's key includes its run, so that a key used for two runs still acts on both. */
   const onRun: Record<
-    RunCommand,
+    RunCommandName,
     (runId: string, key: string, req: IncomingMessage) => Promise<void>
   > = {
     async approve(runId, key, req) {
@@ -122,7 +125,7 @@ export async function startApi(options: ApiOptions): Promise<Api> {
       await plane.changeLimits(`${runId}/${key}`, { runId, userId, limits });
     },
   };
-  const isRunCommand = (name: string): name is RunCommand => Object.hasOwn(onRun, name);
+  const isRunCommand = (name: string): name is RunCommandName => Object.hasOwn(onRun, name);
 
   async function answer(req: IncomingMessage, res: ServerResponse): Promise<void> {
     refuseOtherSites(req, res, origins);
@@ -143,7 +146,12 @@ export async function startApi(options: ApiOptions): Promise<Api> {
     };
 
     if (pathname === "/runs") {
-      if (!allow("POST")) return;
+      if (!allow("GET", "POST")) return;
+      if (req.method === "GET") {
+        const page = parse(pageSchema, Object.fromEntries(searchParams), "The address");
+        sendJson(res, 200, await plane.listRuns(page));
+        return;
+      }
       const runId = readKey(req);
       const run = await readBody(req, commandSchemas.create);
       await plane.createRun({ runId, userId, ...run });
@@ -151,8 +159,27 @@ export async function startApi(options: ApiOptions): Promise<Api> {
       return;
     }
     if (pathname === "/repos") {
-      if (!allow("GET")) return;
-      sendJson(res, 200, await plane.listRepos());
+      if (!allow("GET", "POST")) return;
+      if (req.method === "GET") {
+        sendJson(res, 200, await plane.listRepos());
+        return;
+      }
+      const key = readKey(req);
+      const added = await plane.addRepo(key, await readBody(req, commandSchemas.addRepo));
+      sendJson(res, 201, { id: added });
+      return;
+    }
+    if (first === "repos" && id !== undefined && name === "" && rest.length === 0) {
+      if (!allow("GET", "POST")) return;
+      const repoId = readRepoId(id);
+      if (req.method === "GET") {
+        sendJson(res, 200, await plane.readRepo(repoId));
+        return;
+      }
+      const key = `${repoId}/${readKey(req)}`;
+      const change = await readBody(req, commandSchemas.repoSettings);
+      await plane.changeRepo(key, { repoId, ...change });
+      res.writeHead(204).end();
       return;
     }
     if (pathname === "/uploads") {
@@ -164,7 +191,11 @@ export async function startApi(options: ApiOptions): Promise<Api> {
       return;
     }
     if (pathname === "/month-limit") {
-      if (!allow("POST")) return;
+      if (!allow("GET", "POST")) return;
+      if (req.method === "GET") {
+        sendJson(res, 200, await plane.readMonth());
+        return;
+      }
       const key = readKey(req);
       const change = await readBody(req, commandSchemas.monthLimit);
       await plane.changeMonthLimit(key, { userId, ...change });
@@ -365,6 +396,15 @@ function refuseOtherSites(req: IncomingMessage, res: ServerResponse, origins: st
 }
 
 const keySchema = z.uuid();
+const pageSchema = z.strictObject({
+  limit: z.coerce.number().pipe(z.int().min(1).max(100)).default(50),
+  before: z.exactOptional(z.uuid()),
+});
+const repoIdSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[^\0]+$/);
 /** `12` is right after event 12, and `12-3` is after the third chunk of text that follows it. */
 const positionSchema = z
   .string()
@@ -401,6 +441,16 @@ const readKey = (req: IncomingMessage): string =>
   parse(keySchema, req.headers["idempotency-key"], "The Idempotency-Key header");
 const readRunId = (id: string): string => parse(keySchema, id, "The run's id");
 const readUploadId = (id: string): string => parse(keySchema, id, "The upload's id");
+/** It holds a slash, so it is encoded in an address. */
+const readRepoId = (encoded: string): string => {
+  let id = "";
+  try {
+    id = decodeURIComponent(encoded);
+  } catch {
+    // It stays empty, and is refused.
+  }
+  return parse(repoIdSchema, id, "The repo's id");
+};
 const readPosition = (id: unknown): FeedPosition =>
   parse(positionSchema, id, "The last event seen");
 

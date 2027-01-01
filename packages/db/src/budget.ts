@@ -55,6 +55,10 @@ export async function lockMonth(transaction: Transaction): Promise<void> {
   await transaction.query("select pg_advisory_xact_lock($1)", [MONTH_LOCK]);
 }
 
+/** Goes beside a table `run`, and gives what that run has spent. */
+export const SPENT_BY_RUN = `
+  lateral (select spent from (select ${MONEY} from ${ATTEMPTS} where run_id = run.id) money) used`;
+
 /** An attempt counts towards the calendar month (UTC) that it started in. */
 export async function readMonthBudget(database: Queryable): Promise<Money> {
   const { rows } = await database.query<{ limit: number; spent: number; held: number }>(

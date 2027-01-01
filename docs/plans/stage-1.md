@@ -149,7 +149,7 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
   - Done when: a question gets an answer with its sources, an address made up by the agent is never opened, a question that holds a known secret is refused, the cost shows in the run's spending, and the reader has no access to the repo. Each has a test.
   - Spends tokens: agree an amount first.
   - Built, and tested with a pretend API ([decision 27](../decisions/0027-web-reader.md)). `pnpm try:lookup` asks the real one three questions. A person ran it on January 1, 2027, and all three passed for $0.028, of the $0.50 agreed. The two real questions cost $0.013 and $0.014, and the made-up address stayed closed. For the one about Node.js, the reader could not open the official docs, said so, and answered from other sites. No real agent has used `look_up` yet.
-  - Nothing writes the three settings yet: the sites, the whole web, and how many questions an attempt may ask, where 0 means off. A screen for them is part of task 12d. It must say that one can go past the spending limit, and that their own API key pays for it. Task 15 can list sites with `lookupSites` in the program that `pnpm try:agent` uses.
+  - The screen from task 12d writes the three settings: the sites, the whole web, and how many questions an attempt may ask, where 0 means off. Task 15 can list sites with `lookupSites` in the program that `pnpm try:agent` uses.
 
 ### Brief to pull request
 
@@ -179,13 +179,14 @@ Task 12 was split into four parts on January 1, 2027, which are done in order. H
   - Where images and PDFs are added, the screen says that secrets in them cannot be found and removed.
   - Built as agreed in a mockup on January 1, 2027 ([decision 30](../decisions/0030-brief-screens.md)). Tested in a browser with a fake writer and pretend issues, so no model has drafted a brief from these screens yet.
 
-- [ ] **12d. Screens for repos and runs.** Add a repo, change its settings, and list runs, which so far open only by their address.
+- [x] **12d. Screens for repos and runs.** Add a repo, change its settings, and list runs, which so far open only by their address.
   - Needs: 12c
   - The mockup agreed for 12c has the settings screen. The start page then leads to it from where it names the web search setting, and every page gets links to the new screens and back ([decision 30](../decisions/0030-brief-screens.md)). Leaving the start page by any link, and coming back, must not lose what was typed or added. So far, also the link to the recorded runs empties it.
   - A run can pause at the monthly limit, which so far can be raised only through the API. Give it a control too.
   - The message box of a running agent still cuts pasted text at 20,000 characters without saying so. Refuse it with its length, as the start page does.
   - The settings include a preview command and port ([decision 18](../decisions/0018-app-preview.md)), and those for looking things up: the sites, the whole web, and how many questions an attempt may ask, where 0 means off ([decision 27](../decisions/0027-web-reader.md)). The screen says that one lookup can go past the spending limit, with the amounts, and that the person's own API key pays.
   - Done when: a repo can be added and every setting changed there, and a setting that holds a secret is refused ([decision 12](../decisions/0012-api-and-secret-removal.md)).
+  - Built ([decision 31](../decisions/0031-repo-settings.md)), and tested in a browser with a fake agent. Adding a repo does not check that it is on GitHub, or that the GitHub App can reach it. So a wrong name shows only once a run needs its code.
 
 - [x] **13a. Move code in and out of sandboxes. Plan first.** Implement `CodeTransfer` from `packages/core` with git: download a repo into a copy that the harness keeps, load a commit from it into a sandbox, and save an agent's files as a commit of the harness's own ([decision 23](../decisions/0023-code-transfer.md)).
   - Needs: 9a, 10
@@ -201,7 +202,7 @@ Task 12 was split into four parts on January 1, 2027, which are done in order. H
   - Needs: 7a, 8
   - Done when: the preview updates as the agent edits, and its page cannot reach the web app's session or API.
   - Once there is a preview, runs show that tab instead of Changes, and on a phone it is above the activity. It has the buttons for phone width and full size from the approved mockup.
-  - A repo's settings hold the command that starts its app, and its port ([decision 18](../decisions/0018-app-preview.md)). Nothing writes those settings yet, which is part of task 12d.
+  - A repo's settings hold the command that starts its app, and its port ([decision 18](../decisions/0018-app-preview.md)). The screen from task 12d writes them.
 
 - [x] **14b. Comment on the preview. Plan first.** Let a person click an element in the preview and write what should change. Send it to the agent as a message that names the element, its file and its component.
   - Needs: 11c, 14

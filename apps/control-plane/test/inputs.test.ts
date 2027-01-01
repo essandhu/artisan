@@ -27,7 +27,7 @@ let api: Api;
 beforeAll(async () => {
   await database.pool.query(
     `insert into repo (id, owner, name, default_branch, check_command)
-     values ('app', 'Acme', 'app', 'main', 'pnpm check app')`,
+     values ('app', 'Acme', 'store', 'main', 'pnpm check app')`,
   );
   plane = await startControlPlane({
     ...SETUP,
@@ -72,7 +72,7 @@ const refusal = async (answer: Response) => {
   return { status: answer.status, ...error };
 };
 const text = (words: string): RunInput => ({ kind: "text", text: words });
-const issue = (number: number, repo = "acme/app"): RunInput => ({
+const issue = (number: number, repo = "acme/store"): RunInput => ({
   ...{ kind: "github-issue", repo, number },
 });
 const fromIssue = (words: string, label = "Issue #5"): BriefMaterial => ({
@@ -173,7 +173,7 @@ describe("a run", () => {
       expect(work?.instructions.split("\n")).toContain(JSON.stringify(line));
     }
     // It was kept, so the agent got what the brief was drafted from.
-    expect(world.issueReads.filter((read) => read === "Acme/app#5")).toHaveLength(1);
+    expect(world.issueReads.filter((read) => read === "Acme/store#5")).toHaveLength(1);
   });
 
   it("has the originals in its agent's sandbox before the agent starts", async () => {
@@ -335,7 +335,9 @@ describe("what the web app shows", () => {
     const answer = await read("/repos");
     expect(answer.status).toBe(200);
     const repos = (await answer.json()) as { id: string; owner: string }[];
-    expect(repos[0]).toEqual({ id: "app", owner: "Acme", name: "app", lookups: null });
+    expect(repos.find(({ id }) => id === "app")).toEqual({
+      ...{ id: "app", owner: "Acme", name: "store", lookups: null },
+    });
     expect(repos.filter(({ owner }) => /zed/i.test(owner))).toEqual([
       {
         id: "z",
@@ -346,7 +348,7 @@ describe("what the web app shows", () => {
       { id: "o", owner: "zed", name: "off", lookups: null },
       { id: "w", owner: "zed", name: "whole", lookups: { sites: [], isWholeWeb: true } },
     ]);
-    expect((await fetch(`${api.url}/repos`, { method: "POST" })).status).toBe(405);
+    expect((await fetch(`${api.url}/repos`, { method: "DELETE" })).status).toBe(405);
   });
 
   it("gives back an image or a file of a run, and lets no browser run it", async () => {

@@ -159,6 +159,9 @@ export class RecordingPlayer implements RunSource {
         // A recording has no brief to show, and its approval plays by itself.
         throw new CommandRefusedError("A recorded brief is approved by itself.");
 
+      case "change_month_limit":
+        throw new CommandRefusedError("A recorded run has no monthly limit.");
+
       case "steer":
         if (state.status !== "running" && state.status !== "paused") {
           throw new CommandRefusedError("The agent can’t get a message right now.");

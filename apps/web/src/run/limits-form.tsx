@@ -5,7 +5,7 @@ import { useId, useState, type ReactNode } from "react";
 
 import styles from "./limits-form.module.css";
 import type { PerLimit } from "./words.ts";
-import { formatMoney, parseMoney, problemWith } from "./words.ts";
+import { formatMoney, parseMoney, problemWith, problemWithMonth } from "./words.ts";
 import type { Usage } from "./view.ts";
 
 export const parseCount = (typed: string): number | null =>
@@ -20,19 +20,24 @@ export function LimitsForm(props: {
   check: PerLimit | "changed";
   /** What the budget must have left, if more than any new work needs. */
   neededMicroUsd?: number;
+  /** Asks for a new monthly limit too, which must leave room for more work. */
+  month?: { suggested: number; least: number } | null;
   /** What to call the two fields, if these are not new limits for a run that has some. */
   labels?: { money: string; time: string };
   /** For a form that replaces the button that opened it. */
   takesFocus?: boolean;
   children: ReactNode;
-  onSubmit: (limits: Limits) => void;
+  onSubmit: (limits: Limits, monthMicroUsd: number | null) => void;
 }) {
   const {
     suggested,
     fields,
+    month = null,
     labels = { money: "New budget", time: "New time limit, in minutes" },
   } = props;
   const [money, setMoney] = useState(formatMoney(suggested.microUsd));
+  /** Null until it is changed, because other runs can change what is suggested. */
+  const [monthly, setMonthly] = useState<string | null>(null);
   const [minutes, setMinutes] = useState(String(suggested.minutes));
   const [sandboxes, setSandboxes] = useState(String(suggested.sandboxes));
   const [problem, setProblem] = useState<string | null>(null);
@@ -48,9 +53,12 @@ export function LimitsForm(props: {
       minutes: fields.time ? parseCount(minutes) : suggested.minutes,
       sandboxes: fields.sandboxes ? parseCount(sandboxes) : suggested.sandboxes,
     };
-    const found = problemWith(limits, props.usage, props.check, props.neededMicroUsd);
+    const monthMicroUsd = month && (monthly === null ? month.suggested : parseMoney(monthly));
+    const found =
+      (month && problemWithMonth(monthMicroUsd, month.least)) ??
+      problemWith(limits, props.usage, props.check, props.neededMicroUsd);
     setProblem(found);
-    if (found === null) props.onSubmit(limits as Limits);
+    if (found === null) props.onSubmit(limits as Limits, monthMicroUsd);
   };
 
   const field = (
@@ -83,6 +91,7 @@ export function LimitsForm(props: {
         submit();
       }}
     >
+      {month && field("New monthly limit", monthly ?? formatMoney(month.suggested), setMonthly)}
       {fields.money && field(labels.money, money, setMoney, true)}
       {fields.time && field(labels.time, minutes, setMinutes)}
       {fields.sandboxes && field("New sandbox limit", sandboxes, setSandboxes)}

@@ -8,6 +8,14 @@ export function lookupsOf({ lookups }: RepoSummary): string {
   return `Only the ${length === 1 ? "site" : `${String(length)} sites`} listed for this repo`;
 }
 
+/** The same beside the repo's name. */
+export function lookupsInList({ lookups }: RepoSummary): string {
+  if (!lookups) return "Web search is off";
+  if (lookups.isWholeWeb) return "Web search on the whole web";
+  const { length } = lookups.sites;
+  return `Web search on ${length === 1 ? "1 site" : `${String(length)} sites`}`;
+}
+
 export function formatSize(bytes: number): string {
   if (bytes < 1000) return `${String(bytes)} bytes`;
   return bytes < 999_500

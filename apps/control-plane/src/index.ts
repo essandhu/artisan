@@ -6,9 +6,9 @@ export { GitHubApp, type GitHubAppOptions } from "./code/github-app.ts";
 export { GitHubIssues } from "./code/github-issues.ts";
 export { GitHubIntegrator, type GitHubIntegratorOptions } from "./code/github-integrator.ts";
 export {
+  HostWithKeyError,
   MonthLimitError,
   startControlPlane,
-  UnknownRepoError,
   type ControlPlane,
   type ControlPlaneOptions,
 } from "./control-plane.ts";

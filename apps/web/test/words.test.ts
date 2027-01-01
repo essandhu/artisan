@@ -13,6 +13,7 @@ import {
   pauseAskOf,
   phasesAhead,
   problemWith,
+  problemWithMonth,
 } from "../src/run/words.ts";
 
 const at = (recording: Recording, time: string): RunView => {
@@ -117,6 +118,26 @@ describe("a paused run", () => {
     expect(pauseAskOf(month)).toMatchObject({
       title: "Raise both limits to continue",
       limits: { microUsd: 2_000_000 },
+    });
+    const spent = { spentMicroUsd: 24_000_000, heldMicroUsd: 995_000 };
+    expect(pauseAskOf(month, { limitMicroUsd: 25_000_000, ...spent })).toMatchObject({
+      title: "Raise both limits to continue",
+      month: { suggested: 50_000_000, least: 25_360_000 },
+    });
+    expect(problemWithMonth(25_000_000, 25_360_000)).toBe(
+      "Enter a monthly limit of at least $25.36.",
+    );
+    expect(problemWithMonth(25_360_000, 25_360_000)).toBeNull();
+    expect(problemWithMonth(null, 1)).toContain("as an amount");
+    const room = { limitMicroUsd: 50_000_000, ...spent };
+    expect(pauseAskOf(month, room)).toMatchObject({
+      title: "Keep going with a bigger budget?",
+      month: null,
+    });
+    const raised = { ...month, usage: { ...usage, limits: { ...usage.limits, microUsd: 1e7 } } };
+    expect(pauseAskOf(raised, room)).toMatchObject({
+      title: "The monthly limit has room again",
+      ...{ limits: null, month: null },
     });
     const enough = { ...usage, limits: { ...usage.limits, microUsd: 1_100_000 } };
     expect(pauseAskOf({ ...refused, usage: enough })).toMatchObject({ limits: null });

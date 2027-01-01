@@ -3,6 +3,7 @@ import type {
   Brief,
   BriefEdit,
   Limits,
+  MonthBudget,
   PreviewElement,
   PreviewState,
   RunEvent,
@@ -19,7 +20,9 @@ export type RunCommand =
   | { type: "pause"; key: string }
   | { type: "stop"; key: string }
   | { type: "resume"; key: string }
-  | { type: "change_limits"; key: string; limits: Limits };
+  | { type: "change_limits"; key: string; limits: Limits }
+  /** What all runs together may spend in a month. */
+  | { type: "change_month_limit"; key: string; microUsd: number };
 
 export interface BriefVersion {
   version: number;
@@ -50,6 +53,8 @@ export interface RunSource {
    * be one to show.
    */
   readBrief?(): Promise<BriefVersion>;
+  /** What all runs together have used this month, and may use. */
+  readMonth?(): Promise<MonthBudget>;
   /** Where an image or a file is that the run was given. */
   uploadUrl?(id: string): string;
   /** Starts the app that the agent at work is changing, and says where to see it. */

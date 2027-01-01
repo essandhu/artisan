@@ -21,7 +21,7 @@
 - After `curl -u` and in `.netrc` any password counts. Elsewhere, a named value is left alone when it has no digit, is shorter than eight characters, starts with `$`, `<` or `{{`, or reads as code outside quotes, such as `readToken(…)` or `process.env.TOKEN`. So `PASSWORD=onlyletters` and `password: Xk9(fT2pLq7m` are stored.
 - Also stored: a password in a sentence, after `==` or `-p`, or after a quote inside its own quotes, a value whose name goes on in other ways, such as `passwordValue`, a lower-case name such as `stripe_key`, what follows a backslash, a cookie after one in quotes, a name and value on separate lines, and anything encoded, such as in base64.
 - Removed by mistake: an ordinary word of eight or more characters with a digit right after such a name, such as `token: Token2Type`, a cookie that is only an example, and an example password in a URL. Losing a word costs less than keeping a secret for good.
-- Nothing writes the `repo` table yet. Whatever does must refuse a secret in a repo's settings.
+- A repo's settings are not cleaned but refused if they seem to hold a secret, because a command without its key would fail later for no clear reason ([decision 31](0031-repo-settings.md)).
 - The exact keys that the harness holds are removed by their value too ([decision 16](0016-egress-proxy.md)).
 
 **Rejected:**

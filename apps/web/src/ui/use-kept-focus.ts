@@ -8,6 +8,8 @@ export function useKeptFocus(fallback: RefObject<HTMLElement | null>): void {
   const focused = useRef<Element | null>(null);
 
   useEffect(() => {
+    // The page can be used before its scripts run, so something may have the focus already.
+    if (document.activeElement !== document.body) focused.current = document.activeElement;
     const enter = ({ target }: FocusEvent) => {
       focused.current = target instanceof Element ? target : null;
     };
