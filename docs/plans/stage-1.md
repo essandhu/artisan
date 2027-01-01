@@ -167,7 +167,7 @@ Task 12 was split into four parts on January 1, 2027, which are done in order. H
   - For private repos, the GitHub App needs read access to issues. The user has to add that to the app on GitHub, and accept it where the app is installed. Public repos work without it.
   - Also fixed three small findings from the review of 12a: characters that start a new line in some programs are now written as codes in the draft's request, a key given as plain text is now removed from whatever is stored, and the recorded time of a draft is no longer less than it can take.
   - Nothing outside the tests makes a `GitHubIssues` yet. The program that task 15 uses needs one.
-  - Spends tokens: the trial drafts from a text, a screenshot, a two-page PDF and an issue with a hidden instruction, once each with Haiku 5.5 and Sonnet 5.6. It is estimated at $0.25 and would stop at $0.50. The user has not approved this yet, so ask before running it.
+  - Spends tokens: the trial drafts from a text, a screenshot, a two-page PDF and an issue with a hidden instruction, once each with Haiku 5.5 and Sonnet 5.6. It is estimated at $0.25 and would stop at $0.50. The user approved one run on January 1, 2027, for after the review of this task. Ask before another.
 
 - [ ] **12c. Screens for a brief. Plan first.** Start a run, and read, edit and approve its brief, with the mouse or the keyboard. The live view approves a brief without showing it so far. Agree a mockup before starting.
   - Needs: 12b
