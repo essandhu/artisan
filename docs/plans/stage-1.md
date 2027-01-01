@@ -173,13 +173,16 @@ Task 12 was split into four parts on January 1, 2027, which are done in order. H
   - In a real run with `pnpm try:brief`, all 8 drafts passed, for $0.043 in all. A draft took 3 to 5 seconds, and cost about $0.001 or less with Haiku 5.5 and about $0.01 to $0.02 with Sonnet 5.6. Both models read the screenshot and both pages of the PDF, and neither repeated the instruction hidden in the issue. This is one run with small inputs, so it says little about large files or other hidden instructions.
   - Spends tokens: the trial drafts from a text, a screenshot, a two-page PDF and an issue with a hidden instruction, once each with Haiku 5.5 and Sonnet 5.6. It was estimated at $0.25 and would stop at $0.50. The one run that the user approved was on January 1, 2027. Ask before another.
 
-- [ ] **12c. Screens for a brief. Plan first.** Start a run, and read, edit and approve its brief, with the mouse or the keyboard. The live view approves a brief without showing it so far. Agree a mockup before starting.
+- [x] **12c. Screens for a brief. Plan first.** Start a run, and read, edit and approve its brief, with the mouse or the keyboard. Agree a mockup before starting.
   - Needs: 12b
   - Done when: the whole path from an idea to an approved brief works in the browser, by mouse and by keyboard, and shows where each item is from, also where that could not be checked.
   - Where images and PDFs are added, the screen says that secrets in them cannot be found and removed.
+  - Built as agreed in a mockup on January 1, 2027 ([decision 30](../decisions/0030-brief-screens.md)). Tested in a browser with a fake writer and pretend issues, so no model has drafted a brief from these screens yet.
 
 - [ ] **12d. Screens for repos and runs.** Add a repo, change its settings, and list runs, which so far open only by their address.
   - Needs: 12c
+  - The mockup agreed for 12c has the settings screen. The start page then leads to it from where it names the web search setting, and every page gets links to the new screens and back ([decision 30](../decisions/0030-brief-screens.md)). Going there from the start page must not lose what was typed.
+  - A run can pause at the monthly limit, which so far can be raised only through the API. Give it a control too.
   - The settings include a preview command and port ([decision 18](../decisions/0018-app-preview.md)), and those for looking things up: the sites, the whole web, and how many questions an attempt may ask, where 0 means off ([decision 27](../decisions/0027-web-reader.md)). The screen says that one lookup can go past the spending limit, with the amounts, and that the person's own API key pays.
   - Done when: a repo can be added and every setting changed there, and a setting that holds a secret is refused ([decision 12](../decisions/0012-api-and-secret-removal.md)).
 

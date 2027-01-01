@@ -1,6 +1,7 @@
 import {
   IMAGE_TYPES,
   InputError,
+  MAX_UPLOAD_BYTES,
   numbered,
   removeSecrets,
   removeSecretsInLong,
@@ -36,7 +37,6 @@ export class UnknownUploadError extends Error {
   override readonly name = "UnknownUploadError";
 }
 
-export const MAX_UPLOAD_BYTES = 5_000_000;
 /** All of a run's uploads are in memory together while its brief is drafted. */
 const MAX_RUN_BYTES = 20_000_000;
 /** As many as a brief can name. */

@@ -7,15 +7,16 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   apiAddresses,
   commandSchemas,
+  IMAGE_TYPES,
+  MAX_UPLOAD_BYTES,
   type ApiAddresses,
   type Commands,
   type PreviewState,
 } from "@artisan/core";
-import type { FeedItem, FeedPosition } from "@artisan/db";
+import type { FeedItem, FeedPosition, Upload } from "@artisan/db";
 import { z } from "zod";
 
 import type { ControlPlane } from "./control-plane.ts";
-import { MAX_UPLOAD_BYTES } from "./inputs.ts";
 import { createPreviewGate, refuseUnread } from "./preview-gate.ts";
 import { plainText } from "./problem.ts";
 
@@ -65,6 +66,7 @@ const REFUSALS: Record<string, [status: number, code: string]> = {
   IllegalRunEventError: [409, "not_allowed_now"],
   StaleBriefError: [409, "stale_brief"],
   NoBriefError: [404, "no_brief"],
+  NoUploadError: [404, "no_upload"],
   OldBriefError: [409, "old_brief"],
   UnsupportedInputError: [400, "unsupported_input"],
   UnknownUploadError: [400, "unknown_upload"],
@@ -148,6 +150,11 @@ export async function startApi(options: ApiOptions): Promise<Api> {
       sendJson(res, 201, { runId });
       return;
     }
+    if (pathname === "/repos") {
+      if (!allow("GET")) return;
+      sendJson(res, 200, await plane.listRepos());
+      return;
+    }
     if (pathname === "/uploads") {
       if (!allow("POST")) return;
       const id = readKey(req);
@@ -200,6 +207,12 @@ export async function startApi(options: ApiOptions): Promise<Api> {
         res.writeHead(204).end();
         return;
       }
+    }
+    const [uploadId, ...more] = rest;
+    if (first === "runs" && name === "uploads" && uploadId !== undefined && more.length === 0) {
+      if (!allow("GET")) return;
+      sendUpload(res, await plane.readUpload(readRunId(id ?? ""), readUploadId(uploadId)));
+      return;
     }
     throw new HttpError(404, "unknown_address", "There is nothing at this address");
   }
@@ -387,6 +400,7 @@ function parse<T extends z.ZodType>(schema: T, value: unknown, what: string): z.
 const readKey = (req: IncomingMessage): string =>
   parse(keySchema, req.headers["idempotency-key"], "The Idempotency-Key header");
 const readRunId = (id: string): string => parse(keySchema, id, "The run's id");
+const readUploadId = (id: string): string => parse(keySchema, id, "The upload's id");
 const readPosition = (id: unknown): FeedPosition =>
   parse(positionSchema, id, "The last event seen");
 
@@ -429,6 +443,33 @@ const logError = (error: unknown) => {
   const text = error instanceof Error ? (error.stack ?? error.message) : String(error);
   console.error("The API failed:", plainText(text, 5000));
 };
+
+/**
+ * Someone else may have made the file, so a browser must neither run it nor guess what it is. Only
+ * the web app can show it inside a page, because it asks in a way that names where it is from.
+ */
+function sendUpload(res: ServerResponse, { name, mediaType, content }: Upload) {
+  const isImage = IMAGE_TYPES.includes(mediaType);
+  const how = isImage ? "inline" : "attachment";
+  res
+    .writeHead(200, {
+      "content-type": mediaType === "text/plain" ? "text/plain; charset=utf-8" : mediaType,
+      "content-disposition": `${how}; filename*=UTF-8''${encodeName(name)}`,
+      "content-security-policy": "default-src 'none'; sandbox",
+      "cross-origin-resource-policy": "same-origin",
+      "x-content-type-options": "nosniff",
+      // It never changes, because a run keeps what it was given.
+      "cache-control": "private, max-age=3600, immutable",
+    })
+    .end(content);
+}
+
+/** `encodeURIComponent` leaves these, which mean something else in a header. */
+const encodeName = (name: string) =>
+  encodeURIComponent(name.toWellFormed()).replace(
+    /['()*]/g,
+    (one) => `%${one.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
 
 function sendJson(res: ServerResponse, status: number, body: unknown) {
   if (res.headersSent) {

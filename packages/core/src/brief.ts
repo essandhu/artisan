@@ -8,6 +8,8 @@ const MAX_TITLE = 200;
 const MAX_ITEM = 2000;
 const MAX_QUOTE = 1000;
 const MAX_ITEMS = 30;
+/** How much a person can write in a brief. */
+export const BRIEF_ROOM = { title: MAX_TITLE, item: MAX_ITEM, items: MAX_ITEMS };
 /** Fewer characters than this would be found in almost any text, and so would show nothing. */
 const LEAST_QUOTE = 8;
 

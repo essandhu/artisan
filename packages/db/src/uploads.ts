@@ -8,6 +8,11 @@ export interface Upload {
   content: Uint8Array;
 }
 
+/** The run was not given an image or a file with this id. */
+export class NoUploadError extends Error {
+  override readonly name = "NoUploadError";
+}
+
 /**
  * Keeps an upload for a day, and deletes those that are older. Saving the same id again changes
  * nothing. Returns the kind of the one that is kept.
@@ -68,6 +73,6 @@ export async function readKeptUpload(
      where run_id = $1 and id = $2 and name is not null`,
     [runId, id],
   );
-  if (!rows[0]) throw new Error(`The run has no upload ${id}`);
+  if (!rows[0]) throw new NoUploadError(`The run has no upload ${id}`);
   return rows[0];
 }

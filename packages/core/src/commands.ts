@@ -3,10 +3,23 @@ import { z } from "zod";
 import { briefEditSchema } from "./brief.ts";
 import { activeStatusSchema } from "./events.ts";
 import { runInputSchema } from "./input.ts";
+import type { LookupScope } from "./lookup.ts";
 import { previewElementSchema } from "./preview-element.ts";
-import { id, limitsSchema, microUsd, positive, text } from "./values.ts";
+import { id, limitsSchema, microUsd, positive, text, type Limits } from "./values.ts";
 
 export const DEFAULT_API_PORT = 4000;
+
+/** Eight sandboxes cover three rounds of building and checking, with two spare. */
+export const DEFAULT_LIMITS: Limits = { microUsd: 1_000_000, minutes: 60, sandboxes: 8 };
+
+/** A repo that a run can start in. */
+export interface RepoSummary {
+  id: string;
+  owner: string;
+  name: string;
+  /** Where its agents may look things up on the web. Null when they may not. */
+  lookups: LookupScope | null;
+}
 
 /**
  * Two names for one server on this machine. A browser opens at most six connections to one name, so

@@ -1,4 +1,4 @@
-import type { AgentTextChunk, LookupResult, NewRunEvent, RunEvent } from "@artisan/core";
+import type { AgentTextChunk, LookupResult, NewRunEvent, RunEvent, RunInput } from "@artisan/core";
 import { recordings, type Recording } from "@artisan/runner";
 import { describe, expect, it } from "vitest";
 
@@ -106,6 +106,22 @@ it("has a title before there is a task", () => {
     "Let people download the orders table as a CSV file.",
   );
   expect(at(recordings.fails, "11:00:05").title).toBe("Issue #8 in acme/sample-app");
+});
+
+it("takes its first title from what was typed, and keeps it short", () => {
+  const [created] = recordings.succeeds.run;
+  if (created?.type !== "run.created") throw new Error("A run starts with run.created");
+  const titleOf = (...inputs: RunInput[]) => {
+    const first = { ...created, payload: { ...created.payload, inputs }, seq: 1 } as RunEvent;
+    return buildRunView([first], [], 0).title;
+  };
+  const image = { kind: "image", artifact: { id: "i", mediaType: "image/png" } } as const;
+  expect(titleOf(image, { kind: "text", text: "\n Add search \nAbove the list." })).toBe(
+    "Add search",
+  );
+  expect(titleOf({ kind: "text", text: "x".repeat(500) })).toBe(`${"x".repeat(119)}…`);
+  expect(titleOf(image, { kind: "github-issue", repo: "a/b", number: 4 })).toBe("Issue #4 in a/b");
+  expect(titleOf(image)).toBe("New run");
 });
 
 const start = recordings.succeeds.run.slice(0, 16);

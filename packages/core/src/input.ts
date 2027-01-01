@@ -18,6 +18,9 @@ export type RunInput = z.infer<typeof runInputSchema>;
 export type UploadInput = Extract<RunInput, { kind: "image" | "file" }>;
 export type InputKind = RunInput["kind"];
 
+/** The most that one image or file can have. */
+export const MAX_UPLOAD_BYTES = 5_000_000;
+
 /** The kinds of picture that models can read. */
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 

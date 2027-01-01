@@ -1,0 +1,154 @@
+.start {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.field label,
+.issue label {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.field textarea,
+.issue input,
+.row input,
+.row select {
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+
+.field textarea {
+  field-sizing: content;
+  width: 100%;
+  min-height: 118px;
+  max-height: 50vh;
+  padding: 10px 14px;
+  resize: vertical;
+}
+
+.section h2 {
+  border-bottom: 1px solid var(--line);
+  font-size: 18px;
+  line-height: 44px;
+}
+
+.section h2:focus {
+  outline: none;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 62px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.row > div:first-child {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.row input,
+.row select {
+  height: 44px;
+  padding: 0 12px;
+}
+
+.row input {
+  width: 92px;
+}
+
+.row select {
+  max-width: 100%;
+}
+
+.name {
+  font-weight: 600;
+}
+
+.about {
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.about[data-failed="true"] {
+  color: var(--fail);
+}
+
+.buttons,
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.actions {
+  padding: 12px 0;
+}
+
+.issue {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 12px;
+}
+
+.issue > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.issue input {
+  flex: 1 1 140px;
+  min-width: 0;
+  height: 44px;
+  padding: 0 12px;
+}
+
+.warning {
+  padding: 10px 14px;
+  border: 1px solid var(--ask);
+  border-radius: 8px;
+  font-size: 15px;
+}
+
+.note {
+  padding: 12px 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.problem {
+  color: var(--fail);
+  font-weight: 600;
+}
+
+.section > .problem {
+  padding-bottom: 12px;
+}
+
+/* They stay on the page, so that a screen reader hears of what is put in them. */
+.warning:empty,
+.section > .problem:empty,
+.problem:empty {
+  position: absolute;
+  padding: 0;
+  border: 0;
+}

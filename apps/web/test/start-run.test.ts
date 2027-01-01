@@ -1,0 +1,496 @@
+import { randomUUID } from "node:crypto";
+
+import { type Browser, type Page } from "playwright";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
+
+import { useDatabase } from "../../../packages/db/test/test-database.ts";
+import {
+  startApi,
+  startControlPlane,
+  type Api,
+  type ControlPlane,
+} from "../../control-plane/src/index.ts";
+import { useRuns } from "../../control-plane/test/runs.ts";
+import { SETUP, TIMING } from "../../control-plane/test/setup.ts";
+import { endless, World } from "../../control-plane/test/world.ts";
+import {
+  address,
+  browser,
+  button,
+  focusedText,
+  headline,
+  problemsForAccessibility,
+  tabTo,
+  widthOf,
+  wire,
+  withPage,
+} from "./browser.ts";
+
+// From an idea to an approved brief, in a real browser and on a real control plane.
+
+const it = withPage(test);
+
+/** A picture that a browser can show. */
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+describe("starting a run", { timeout: 60_000 }, () => {
+  const database = useDatabase();
+  const world = new World();
+  const runs = useRuns(database.pool, () => plane);
+  let plane: ControlPlane;
+  let api: Api;
+
+  beforeAll(async () => {
+    await database.pool.query(
+      `insert into repo
+         (id, owner, name, default_branch, check_command, lookup_sites, lookups_per_attempt)
+       values ('books', 'acme', 'books', 'main', 'pnpm check', '{react.dev,nextjs.org}', 10)`,
+    );
+    plane = await startControlPlane({
+      ...SETUP,
+      databaseUrl: database.url,
+      runner: world,
+      sandboxes: world.sandboxes,
+      code: world.code,
+      integrator: world.integrator,
+      briefWriter: world.briefWriter,
+      issues: world.issues,
+      timing: TIMING,
+    });
+    api = await startApi({ plane, userId: "erick", port: 0, origins: [address] });
+  });
+  const connect = () => {
+    wire.connect(Number(new URL(api.url).port));
+  };
+  beforeEach(connect);
+  afterEach(async () => {
+    // First, because an open page would report that the control plane is gone.
+    for (const context of browser?.contexts() ?? []) await context.close();
+  });
+  afterAll(async () => {
+    wire.cut();
+    await api.close();
+    await plane.shutdown();
+  });
+
+  const problem = (page: Page, text: string) =>
+    page.getByRole("alert").filter({ hasText: text }).waitFor();
+  const field = (page: Page, name: string) => page.getByRole("textbox", { name });
+  const runIdOf = (page: Page) => new URL(page.url()).pathname.split("/").at(-1) ?? "";
+  const items = (page: Page, list: string) =>
+    page.getByRole("region", { name: list, exact: true }).getByRole("listitem");
+  /** Waits until the runs' page is there, and gives its run an agent that never finishes. */
+  const untilBrief = async (page: Page) => {
+    await headline(page, "Waiting for approval");
+    await page.getByRole("region", { name: "Goal" }).waitFor();
+    const runId = runIdOf(page);
+    world.script(runId, { attempts: [endless()], speed: "normal" });
+    return runId;
+  };
+  const openBrief = async (page: Page, text: string) => {
+    const runId = randomUUID();
+    await runs.create(runId, text);
+    await page.goto(`${address}/runs/${runId}`);
+    await untilBrief(page);
+    return runId;
+  };
+
+  const ASKED = "Add a search box. Please add no packages.";
+  const source = (text: string, source: string, quote = "") => ({ text, source, quote });
+  /** One item for each way that an item can be marked. */
+  const scriptSearch = (text: string) => {
+    world.scriptDraft(text, {
+      send: () =>
+        Promise.resolve({
+          outcome: "drafted",
+          cost: { microUsd: 1000 },
+          draft: {
+            title: "Add search to the book list",
+            goal: source("People can find a book.", "s4", "let me search"),
+            constraints: [source("Add no packages.", "s1", "Please add no packages.")],
+            criteria: [
+              source("The box is above the list.", "s2", "Search goes here"),
+              source("An empty box shows every book.", ""),
+            ],
+            references: [source("screen.png shows the place.", "s2")],
+            questions: [source("Should it still be there after a reload?", "")],
+          },
+        }),
+    });
+  };
+  const comment = "https://github.com/acme/books/issues/41#issuecomment-1";
+  world.issuesAt.set(41, () => [
+    {
+      ...{ trust: "outside", content: { type: "text", text: "Search the list" } },
+      source: {
+        ...{ kind: "github-issue", label: "Issue #41 by mira" },
+        url: "https://github.com/acme/books/issues/41",
+      },
+    },
+    {
+      ...{ trust: "outside", content: { type: "text", text: "Yes, let me search by title" } },
+      source: { kind: "github-issue", label: "Comment on issue #41 by jonas", url: comment },
+    },
+  ]);
+
+  it("goes from an idea to an approved brief with a mouse", async ({ page }) => {
+    scriptSearch(ASKED);
+    await page.goto(address);
+    await page.getByLabel("Describe it").fill(ASKED);
+    await page.getByLabel("Repo").selectOption("acme/books");
+    await page.getByText("Only the 2 sites listed for this repo").waitFor();
+    await page.getByText("one lookup can go past the spending limit").waitFor();
+
+    expect(await page.getByText("Check images and PDFs").count()).toBe(0);
+    const chooser = page.waitForEvent("filechooser");
+    await button(page, "Add images or files").click();
+    await (
+      await chooser
+    ).setFiles([
+      { name: "screen.png", mimeType: "image/png", buffer: PNG },
+      { name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("Keep it small") },
+    ]);
+    await page.getByText("Image, 70 bytes").waitFor();
+    await page.getByText("Text file, 13 bytes").waitFor();
+    const warning = await page.getByText("Check images and PDFs").locator("..").innerText();
+    expect(warning).toContain("can’t find them in an image or a PDF");
+    await button(page, "Remove notes.md").click();
+    expect(await page.getByText("notes.md").count()).toBe(0);
+
+    await button(page, "Add an issue").click();
+    await field(page, "Number or address").fill("https://github.com/acme/books/issues/41");
+    await button(page, "Add").click();
+    await page.getByText("From acme/books, with its comments").waitFor();
+    await page.getByLabel("Budget").fill("$2");
+    expect(await problemsForAccessibility(page)).toEqual([]);
+    await button(page, "Write the brief").click();
+
+    const runId = await untilBrief(page);
+    expect(await page.locator("main p").first().innerText()).toBe("Add search to the book list");
+    const goal = await page.getByRole("region", { name: "Goal" }).innerText();
+    expect(goal).toContain("Comment on issue #41 by jonas “let me search”");
+    const from = page.getByRole("link", { name: "Comment on issue #41 by jonas" });
+    expect(await from.getAttribute("href")).toBe(comment);
+    expect(await items(page, "Constraints").innerText()).toContain(
+      "What you typed “Please add no packages.”",
+    );
+    const checks = await items(page, "Done when").allInnerTexts();
+    expect(checks[0]).toContain("screen.png, not checked. Claude reads there: “Search goes here”");
+    expect(checks[1]).toContain("Suggested by Claude.");
+    expect(await items(page, "References").innerText()).toContain("look at it yourself");
+
+    // What it was drafted from is beside it.
+    const activity = page.getByRole("region", { name: "Activity" });
+    await activity.getByText(ASKED).waitFor();
+    await activity.getByText("with 1 comment").waitFor();
+    const picture = activity.getByRole("img", { name: "screen.png, as you gave it" });
+    await expect
+      .poll(() => picture.evaluate((image: HTMLImageElement) => image.naturalWidth))
+      .toBe(1);
+    expect(await problemsForAccessibility(page)).toEqual([]);
+
+    await button(page, "Edit: People can find a book.").click();
+    await field(page, "Goal").fill("People can find a book by its title.");
+    await button(page, "Save").click();
+    await page.getByText("Written by you.").waitFor();
+    await button(page, "Answer: Should it still be there after a reload?").click();
+    await field(page, "Your answer to").fill("No.");
+    await button(page, "Save").click();
+    await items(page, "Constraints").getByText("after a reload? No.").waitFor();
+    expect(await items(page, "Open questions").count()).toBe(0);
+    await button(page, "Edit: screen.png shows the place.").click();
+    await button(page, "Remove").click();
+    await expect.poll(() => items(page, "References").count()).toBe(0);
+    await button(page, "Add a check").click();
+    await field(page, "Done when").fill("Capital letters do not matter.");
+    await button(page, "Save").click();
+    await items(page, "Done when").getByText("Capital letters do not matter.").waitFor();
+
+    expect(await page.getByLabel("Budget").inputValue()).toBe("$2.00");
+    await page.getByLabel("Minutes").fill("30");
+    await button(page, "Approve and start").click();
+    await headline(page, "Building");
+    const approved = (await runs.events(runId)).find(({ type }) => type === "run.approved");
+    expect(approved?.payload).toEqual({
+      briefVersion: 5,
+      limits: { microUsd: 2_000_000, minutes: 30, sandboxes: 8 },
+    });
+    expect((await plane.readBrief(runId)).brief).toMatchObject({
+      goal: { text: "People can find a book by its title." },
+      references: [],
+      questions: [],
+    });
+
+    // The approved brief can still be read, but not changed.
+    await page.getByRole("tab", { name: "Brief" }).click();
+    await page.getByText("Capital letters do not matter.").waitFor();
+    expect(await page.getByRole("button", { name: /^Edit/ }).count()).toBe(0);
+    await page.getByRole("link", { name: "New run" }).click();
+    await headline(page, "What should be built?");
+    await runs.stop(runId);
+  });
+
+  it("goes the same way with only a keyboard, and keeps the focus in place", async ({ page }) => {
+    const asked = "Sort the list by author";
+    world.scriptDraft(asked, {
+      send: () =>
+        Promise.resolve({
+          outcome: "drafted",
+          cost: { microUsd: 0 },
+          draft: {
+            title: "Sort",
+            goal: source("Sorted by author.", "s1", asked),
+            ...{ constraints: [], criteria: [], references: [] },
+            questions: [source("Upwards?", "")],
+          },
+        }),
+    });
+    const focused = () => page.evaluate(() => document.activeElement?.ariaLabel);
+    await page.goto(address);
+    await button(page, "Add images or files").waitFor();
+    for (let i = 0; i < 10; i += 1) {
+      await page.keyboard.press("Tab");
+      if (await page.evaluate(() => document.activeElement?.tagName === "TEXTAREA")) break;
+    }
+    await page.keyboard.type(asked);
+    await tabTo(page, "Add an issue");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("41");
+    await page.keyboard.press("Escape");
+    expect(await focusedText(page)).toBe("Add an issue");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("#7");
+    await page.keyboard.press("Enter");
+    expect(await focusedText(page)).toBe("Add an issue");
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Shift+Tab");
+    expect(await focused()).toBe("Remove Issue #7");
+    await page.keyboard.press("Enter");
+    await page.locator("h2:focus", { hasText: "Images, files and issues" }).waitFor();
+    await tabTo(page, "Write the brief");
+    await page.keyboard.press("Enter");
+
+    const runId = await untilBrief(page);
+    await tabTo(page, "Edit");
+    expect(await focused()).toBe("Edit: the title");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type(" the list");
+    await page.keyboard.press("Enter");
+    await page.getByRole("status").filter({ hasText: "Saved." }).waitFor({ state: "attached" });
+    expect(await focused()).toBe("Edit: the title");
+    expect((await plane.readBrief(runId)).brief.title).toBe("Sort the list");
+
+    await tabTo(page, "Edit");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type(" No, not this.");
+    await page.keyboard.press("Escape");
+    await page.locator("[aria-label='Edit: Sorted by author.']:focus").waitFor();
+
+    await tabTo(page, "Answer");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("Yes.");
+    await page.keyboard.press("Enter");
+    await page.locator("h2:focus", { hasText: "Open questions" }).waitFor();
+    await items(page, "Constraints").getByText("Upwards? Yes.").waitFor();
+
+    await tabTo(page, "Add a reference");
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("The old page.");
+    await page.keyboard.press("Enter");
+    await page.locator("button:focus", { hasText: "Add a reference" }).waitFor();
+
+    await page.keyboard.press("ControlOrMeta+Home");
+    await page.locator("h1").evaluate((heading) => {
+      heading.focus();
+    });
+    await tabTo(page, "Approve and start");
+    await page.keyboard.press("Enter");
+    await headline(page, "Building");
+    await runs.stop(runId);
+  });
+
+  it("says what is wrong with what was added or typed", async ({ page }) => {
+    await page.goto(address);
+    await page.getByLabel("Repo").selectOption("acme/app");
+    await page.getByText("Off for this repo").waitFor();
+    await button(page, "Write the brief").click();
+    await problem(page, "Describe what should be built");
+    await page.locator("textarea:focus").waitFor();
+
+    const files = page.locator("input[type=file]");
+    const mimeType = "application/octet-stream";
+    await files.setInputFiles({ name: "big.pdf", mimeType, buffer: Buffer.alloc(5_000_001) });
+    await page.getByText("An image or a file can have up to 5 MB.").waitFor();
+    await button(page, "Write the brief").click();
+    await problem(page, "Remove the files that could not be added");
+    await button(page, "Remove big.pdf").click();
+
+    await button(page, "Add an issue").click();
+    await field(page, "Number or address").fill("https://github.com/acme/books/issues/41");
+    await field(page, "Number or address").press("Enter");
+    await problem(page, "That issue is in acme/books.");
+    await field(page, "Number or address").fill("41");
+    await button(page, "Write the brief").click();
+    await problem(page, "Add the issue first");
+    await field(page, "Number or address").press("Enter");
+    await page.getByText("From acme/app, with its comments").waitFor();
+
+    await page.getByLabel("Budget").fill("lots");
+    await button(page, "Write the brief").click();
+    await problem(page, "Enter the budget as an amount");
+    await page.getByLabel("Budget").fill("$1");
+    await page.getByLabel("Working time").fill("0");
+    await button(page, "Write the brief").click();
+    await problem(page, "Enter the minutes as a whole number");
+    expect(await problemsForAccessibility(page)).toEqual([]);
+  });
+
+  it("approves no brief while a change to it is open", async ({ page }) => {
+    const runId = await openBrief(page, "Hold back");
+    await button(page, "Edit: the title").click();
+    await field(page, "Title").fill("Hold back more");
+    await button(page, "Approve and start").click();
+    await problem(page, "Save or cancel your change to the brief first.");
+    expect(await runs.status(runId)).toBe("awaiting_approval");
+    // A look at another tab does not lose the words.
+    await page.getByRole("tab", { name: "Checks" }).click();
+    await page.getByRole("tab", { name: "Brief" }).click();
+    expect(await field(page, "Title").inputValue()).toBe("Hold back more");
+    await button(page, "Cancel").click();
+    await button(page, "Approve and start").click();
+    await headline(page, "Building");
+    await runs.stop(runId);
+  });
+
+  // Chromium reports refused and lost requests in the console, so these have pages of their own.
+  const openPage = async () => {
+    const page = await (browser as Browser).newPage();
+    page.setDefaultTimeout(20_000);
+    return page;
+  };
+
+  test("undoes nobody’s change, and keeps the words of the one who was late", async () => {
+    const page = await openPage();
+    const runId = await openBrief(page, "Two people");
+    await button(page, "Edit: the title").click();
+    await field(page, "Title").fill("Mine");
+    const { version, brief } = await plane.readBrief(runId);
+    await plane.editBrief(randomUUID(), {
+      ...{ runId, userId: "other", briefVersion: version, title: brief.title, goal: "Theirs" },
+      ...{ constraints: [], criteria: [], references: [], questions: [] },
+    });
+    await page.getByRole("region", { name: "Goal" }).getByText("Theirs").waitFor();
+    await button(page, "Save").click();
+    await problem(page, "The brief was changed in the meantime");
+    expect(await field(page, "Title").inputValue()).toBe("Mine");
+    await button(page, "Save").click();
+    await button(page, "Edit: the title").waitFor();
+    expect((await plane.readBrief(runId)).brief).toMatchObject({
+      ...{ title: "Mine", goal: { text: "Theirs" } },
+    });
+  });
+
+  test("makes one run and one change, though the first answers are lost", async () => {
+    const page = await openPage();
+    await page.goto(address);
+    await page.getByLabel("Describe it").fill("Only once");
+    const loseAnswer = (path: string) =>
+      page.route(
+        path,
+        async (route) => {
+          await route.fetch();
+          await route.abort();
+        },
+        { times: 1 },
+      );
+    await loseAnswer("**/runs");
+    await button(page, "Write the brief").click();
+    await problem(page, "That didn’t go through.");
+    await button(page, "Write the brief").click();
+    const runId = await untilBrief(page);
+    const { rows } = await database.pool.query(
+      `select run_id from event where type = 'run.created' and payload::text like '%Only once%'`,
+    );
+    expect(rows).toHaveLength(1);
+
+    await button(page, "Add a check").click();
+    await field(page, "Done when").fill("It is there.");
+    await loseAnswer("**/brief");
+    await button(page, "Save").click();
+    await problem(page, "That didn’t go through.");
+    await button(page, "Save").click();
+    await button(page, "Add a check").waitFor();
+    expect((await plane.readBrief(runId)).brief.criteria).toHaveLength(1);
+  });
+
+  test("says why a file is refused, and tries again after a lost connection", async () => {
+    const page = await openPage();
+    await page.goto(address);
+    const files = page.locator("input[type=file]");
+    const buffer = Buffer.from([0, 1, 2, 255]);
+    await files.setInputFiles({ name: "app.exe", mimeType: "image/png", buffer });
+    await page.getByText("This file is none of them").waitFor();
+    expect(await button(page, "Try again: app.exe").count()).toBe(0);
+    wire.cut();
+    await files.setInputFiles({ name: "a.png", mimeType: "image/png", buffer: PNG });
+    await page.getByText("It could not be uploaded.").waitFor();
+    connect();
+    await button(page, "Try again: a.png").click();
+    await page.getByText("Image, 70 bytes").waitFor();
+  });
+
+  test("waits for the control plane, and leads to the recorded runs meanwhile", async () => {
+    wire.cut();
+    const page = await openPage();
+    await page.goto(address);
+    await page.getByText("Can’t reach the control plane.").waitFor();
+    await page.getByRole("link", { name: "Recorded runs" }).click();
+    await headline(page, "Recorded runs");
+    await page.getByRole("link", { name: "New run" }).click();
+    await page.getByText("Can’t reach the control plane.").waitFor();
+    connect();
+    await page.getByLabel("Describe it").waitFor();
+  });
+
+  it.for([
+    { theme: "dark", width: 390 },
+    { theme: "light", width: 320 },
+  ])("fits a phone of $width pixels in $theme", async ({ theme, width }, { page }) => {
+    scriptSearch(`Phone ${String(width)}`);
+    await page.setViewportSize({ width, height: 844 });
+    await page.context().addCookies([{ name: "theme", value: theme, url: address }]);
+    await page.goto(address);
+    const files = page.locator("input[type=file]");
+    const name = `${"a-long-name-without-a-space".repeat(4)}.png`;
+    await files.setInputFiles({ name, mimeType: "image/png", buffer: PNG });
+    await page.getByText("Image, 70 bytes").waitFor();
+    await button(page, "Add an issue").click();
+    expect(await widthOf(page)).toBe(width);
+    expect(await problemsForAccessibility(page)).toEqual([]);
+
+    await openBrief(page, `Phone ${String(width)}`);
+    await button(page, "Answer: Should it still be there after a reload?").click();
+    await field(page, "Your answer to").waitFor();
+    expect(await widthOf(page)).toBe(width);
+    expect(await problemsForAccessibility(page)).toEqual([]);
+
+    await page.goto(`${address}/recordings`);
+    expect(await widthOf(page)).toBe(width);
+    expect(await problemsForAccessibility(page)).toEqual([]);
+  });
+
+  test("has a way on from an address that leads nowhere", async () => {
+    const page = await openPage();
+    await page.goto(`${address}/nowhere`);
+    await headline(page, "There’s nothing here");
+    await page.getByRole("link", { name: "New run" }).click();
+    await headline(page, "What should be built?");
+    await page.goto(`${address}/runs/${randomUUID()}`);
+    await headline(page, "There’s no run here");
+    await page.getByRole("link", { name: "Recorded runs" }).click();
+    await headline(page, "Recorded runs");
+  });
+});

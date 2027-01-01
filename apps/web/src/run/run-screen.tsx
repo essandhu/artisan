@@ -1,7 +1,6 @@
 "use client";
 
 import type { PreviewElement } from "@artisan/core";
-import Link from "next/link";
 import {
   useCallback,
   useEffect,
@@ -17,10 +16,11 @@ import { Icon } from "../ui/icon.tsx";
 import { Popover } from "../ui/popover.tsx";
 import { Tabs } from "../ui/tabs.tsx";
 import { useKeptFocus } from "../ui/use-kept-focus.ts";
-import { ThemeButton } from "../ui/theme-button.tsx";
+import { SiteHeader } from "../ui/site-header.tsx";
 import { CommandKeys, type Ask } from "./command-keys.ts";
 import { ApprovalPanel } from "./approval.tsx";
 import { Activity } from "./activity.tsx";
+import { BriefPanel, type OpenEdit } from "./brief.tsx";
 import { Chart } from "./chart.tsx";
 import { CommentForm } from "./comment.tsx";
 import { PauseAskPanel } from "./pause-ask.tsx";
@@ -29,8 +29,9 @@ import { Changes, Checks } from "./results.tsx";
 import styles from "./run-screen.module.css";
 import { CommandRefusedError, type RunSource } from "./source.ts";
 import { UsagePanel } from "./usage.tsx";
+import { useBrief } from "./use-brief.ts";
 import { usePreview } from "./use-preview.ts";
-import { buildRunView, isActive, messagingOf, workingAgent } from "./view.ts";
+import { buildRunView, hasBegun, isActive, messagingOf, workingAgent } from "./view.ts";
 import { detailOf, headlineOf, pauseAskOf } from "./words.ts";
 
 /** Sends a command, and says whether it was accepted. */
@@ -61,6 +62,12 @@ export function RunScreen(props: {
   }, [takesFocus]);
   useKeptFocus(heading);
 
+  const shownBrief = useBrief(source, view.briefVersion);
+  // Kept here, so that words outlive a look at another tab, and hold back an approval.
+  const [edit, setEdit] = useState<OpenEdit | null>(null);
+  const brief = shownBrief.found?.brief;
+  const isBriefing = source.readBrief !== undefined && !hasBegun(view);
+
   const preview = usePreview(source, workingAgent(view));
   // Once there was one, the run stays on that tab, also between two agents.
   const [hadPreview, setHadPreview] = useState(false);
@@ -69,7 +76,7 @@ export function RunScreen(props: {
     setHadPreview(true);
   }
   const [chosenTab, setChosenTab] = useState<string | null>(null);
-  const tab = chosenTab ?? (hadPreview ? "preview" : "changes");
+  const tab = chosenTab ?? (isBriefing ? "brief" : hadPreview ? "preview" : "changes");
   const [size, setSize] = useState({ isPhone: false, isFull: false });
   const isPreviewShown = tab === "preview" && preview?.state === "ready" && canKeepIn();
   const isFull = isPreviewShown && size.isFull;
@@ -89,10 +96,11 @@ export function RunScreen(props: {
     setPicked(null);
   };
 
+  // From the newest events, because the ones on screen can be from before a wait.
+  const sendOrFail = (ask: Ask) => source.send(keys.addTo(ask, source.getFeed().events));
   const send: Send = async (ask) => {
     try {
-      // From the newest events, because the ones on screen can be from before a wait.
-      await source.send(keys.addTo(ask, source.getFeed().events));
+      await sendOrFail(ask);
       setProblem(null);
       return true;
     } catch (error) {
@@ -117,25 +125,17 @@ export function RunScreen(props: {
 
   return (
     <>
-      <header className={styles.header}>
-        <div className={styles.where}>
-          <Link href="/">Artisan</Link>
-          <span>{view.repoId}</span>
-          {props.note !== undefined && <span className={styles.note}>{props.note}</span>}
-        </div>
-        <div className={styles.tools}>
-          {props.actions}
-          <ThemeButton />
-          <Popover label="Usage" title="Usage for this run" look="quiet">
-            {() => <UsagePanel view={view} send={send} />}
-          </Popover>
-        </div>
-      </header>
+      <SiteHeader about={view.repoId} {...(props.note !== undefined && { note: props.note })}>
+        {props.actions}
+        <Popover label="Usage" title="Usage for this run" look="quiet">
+          {() => <UsagePanel view={view} send={send} />}
+        </Popover>
+      </SiteHeader>
 
       <main className={styles.main} data-full={isFull}>
         <div className={styles.hero}>
           <div>
-            <p className={styles.title}>{view.title}</p>
+            <p className={styles.title}>{brief?.title ?? view.title}</p>
             <h1 ref={heading} tabIndex={-1}>
               {headline}
             </h1>
@@ -214,7 +214,12 @@ export function RunScreen(props: {
         </p>
 
         {status === "awaiting_approval" && source.takesApproval && (
-          <ApprovalPanel view={view} send={send} />
+          <ApprovalPanel
+            view={view}
+            found={shownBrief.found}
+            isEditing={edit !== null}
+            send={send}
+          />
         )}
         {/* A new pause gets a new form, with limits worked out for it. */}
         {ask && (
@@ -224,9 +229,14 @@ export function RunScreen(props: {
         <div hidden={isFull}>
           <Chart view={view} />
         </div>
-        <div className={styles.columns} data-preview={hadPreview}>
+        <div className={styles.columns} data-results-first={hadPreview || isBriefing}>
           <div hidden={isFull}>
-            <Activity view={view} send={send} />
+            <Activity
+              view={view}
+              send={send}
+              sources={brief?.sources ?? []}
+              uploadUrl={source.uploadUrl && ((id) => source.uploadUrl?.(id) ?? "")}
+            />
           </div>
           <section aria-label="Results" className={styles.results}>
             <Tabs
@@ -260,6 +270,30 @@ export function RunScreen(props: {
                 )
               }
               tabs={[
+                ...(source.readBrief
+                  ? [
+                      {
+                        id: "brief",
+                        label: "Brief",
+                        content: (
+                          <BriefPanel
+                            shown={shownBrief}
+                            empty={
+                              view.briefVersion !== null
+                                ? "The brief is being loaded."
+                                : status === "stopped"
+                                  ? "This run stopped before it had a brief."
+                                  : "The brief shows here once it’s written. You can change it before any work starts."
+                            }
+                            canEdit={status === "awaiting_approval" && requested === null}
+                            edit={edit}
+                            setEdit={setEdit}
+                            send={sendOrFail}
+                          />
+                        ),
+                      },
+                    ]
+                  : []),
                 {
                   id: "preview",
                   label: "Preview",

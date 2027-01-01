@@ -30,3 +30,9 @@
   border-bottom-color: var(--accent);
   color: var(--ink);
 }
+
+@media (max-width: 640px) {
+  .list {
+    gap: 14px;
+  }
+}

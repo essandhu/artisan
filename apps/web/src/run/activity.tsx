@@ -1,10 +1,12 @@
 "use client";
 
+import type { BriefSource } from "@artisan/core";
 import { useId, useState, type ReactNode } from "react";
 
 import { Icon } from "../ui/icon.tsx";
 import styles from "./activity.module.css";
 import { ElementNote } from "./element-note.tsx";
+import { Given } from "./given.tsx";
 import { MessageForm } from "./message-form.tsx";
 import type { Send } from "./run-screen.tsx";
 import {
@@ -29,7 +31,14 @@ import {
 } from "./words.ts";
 
 /** Everything the chart shows, in words and in order. */
-export function Activity({ view, send }: { view: RunView; send: Send }) {
+export function Activity(props: {
+  view: RunView;
+  send: Send;
+  /** What the brief was drafted from, once it is known. */
+  sources: BriefSource[];
+  uploadUrl?: ((id: string) => string) | undefined;
+}) {
+  const { view, send } = props;
   const latest = view.segments.findLast((segment) => segment.kind === "attempt");
   // Someone's own choice wins over opening only the latest agent.
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
@@ -41,8 +50,13 @@ export function Activity({ view, send }: { view: RunView; send: Send }) {
   return (
     <section aria-labelledby="activity" className={styles.activity}>
       <h2 id="activity">Activity</h2>
-      {view.segments.length === 0 && <p className={styles.empty}>Getting ready to start.</p>}
       <ol>
+        <li className={styles.segment}>
+          <p className={styles.milestone}>
+            <strong>You asked</strong>
+          </p>
+          <Given {...view.given} sources={props.sources} uploadUrl={props.uploadUrl} />
+        </li>
         {view.segments.map((segment) => (
           <li key={segment.id} className={styles.segment}>
             {segment.kind === "attempt" ? (
@@ -62,6 +76,7 @@ export function Activity({ view, send }: { view: RunView; send: Send }) {
           </li>
         ))}
       </ol>
+      {view.segments.length === 0 && <p className={styles.empty}>Getting ready to start.</p>}
       {messaging !== "over" && (
         <div className={styles.form}>
           <MessageForm

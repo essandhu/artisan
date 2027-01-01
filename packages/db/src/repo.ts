@@ -1,4 +1,4 @@
-import type { LookupScope } from "@artisan/core";
+import type { LookupScope, RepoSummary } from "@artisan/core";
 
 import type { Queryable } from "./transaction.ts";
 
@@ -42,6 +42,21 @@ export async function readLookupSettings(
 /** Without a site or the whole web, there is nowhere to look, and agents cannot ask. */
 export const canLookUp = ({ scope, perAttempt }: LookupSettings): boolean =>
   perAttempt > 0 && (scope.isWholeWeb || scope.sites.length > 0);
+
+/** Every repo that a run can start in, by name. */
+export async function listRepos(database: Queryable): Promise<RepoSummary[]> {
+  const { rows } = await database.query<
+    Omit<RepoSummary, "lookups"> & LookupScope & { perAttempt: number }
+  >(
+    `select id, owner, name, lookup_sites as sites, lookup_whole_web as "isWholeWeb",
+       lookups_per_attempt as "perAttempt"
+     from repo order by lower(owner), lower(name), id`,
+  );
+  return rows.map(({ sites, isWholeWeb, perAttempt, ...repo }) => {
+    const scope = { sites, isWholeWeb };
+    return { ...repo, lookups: canLookUp({ scope, perAttempt }) ? scope : null };
+  });
+}
 
 export async function readRepo(database: Queryable, repoId: string): Promise<RepoView> {
   const { rows } = await database.query<RepoView>(

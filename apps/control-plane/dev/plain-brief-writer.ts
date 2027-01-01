@@ -18,10 +18,12 @@ export class PlainBriefWriter implements BriefWriter {
   readonly model = "none";
   readonly maxMicroUsd = 0;
   readonly #wait: () => Promise<unknown>;
+  readonly #draft: typeof plainDraft;
 
   /** `wait` passes the time that a model would take. */
-  constructor(wait: () => Promise<unknown> = () => Promise.resolve()) {
+  constructor(wait: () => Promise<unknown> = () => Promise.resolve(), draft = plainDraft) {
     this.#wait = wait;
+    this.#draft = draft;
   }
 
   prepare(sources: NumberedMaterial[]): Promise<PreparedDraft> {
@@ -29,7 +31,7 @@ export class PlainBriefWriter implements BriefWriter {
       ...{ isReady: true, maxMicroUsd: 0 },
       send: async () => {
         await this.#wait();
-        return { outcome: "drafted", draft: plainDraft(sources), cost: { microUsd: 0 } };
+        return { outcome: "drafted", draft: this.#draft(sources), cost: { microUsd: 0 } };
       },
     });
   }

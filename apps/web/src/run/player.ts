@@ -155,6 +155,8 @@ export class RecordingPlayer implements RunSource {
 
     switch (command.type) {
       case "approve":
+      case "edit_brief":
+        // A recording has no brief to show, and its approval plays by itself.
         throw new CommandRefusedError("A recorded brief is approved by itself.");
 
       case "steer":

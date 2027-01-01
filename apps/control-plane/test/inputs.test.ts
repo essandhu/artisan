@@ -319,3 +319,70 @@ describe("a run", () => {
     }
   });
 });
+
+describe("what the web app shows", () => {
+  const read = (path: string, headers?: Record<string, string>) =>
+    fetch(`${api.url}${path}`, { ...(headers && { headers }) });
+
+  it("lists repos by name, with where their agents may look things up", async () => {
+    await database.pool.query(
+      `insert into repo
+         (id, owner, name, default_branch, check_command, lookup_sites, lookup_whole_web, lookups_per_attempt)
+       values ('z', 'Zed', 'first', 'main', 'x', '{react.dev}', false, 10),
+              ('w', 'zed', 'whole', 'main', 'x', '{}', true, 10),
+              ('o', 'zed', 'off', 'main', 'x', '{react.dev}', true, 0)`,
+    );
+    const answer = await read("/repos");
+    expect(answer.status).toBe(200);
+    const repos = (await answer.json()) as { id: string; owner: string }[];
+    expect(repos[0]).toEqual({ id: "app", owner: "Acme", name: "app", lookups: null });
+    expect(repos.filter(({ owner }) => /zed/i.test(owner))).toEqual([
+      {
+        id: "z",
+        owner: "Zed",
+        name: "first",
+        lookups: { sites: ["react.dev"], isWholeWeb: false },
+      },
+      { id: "o", owner: "zed", name: "off", lookups: null },
+      { id: "w", owner: "zed", name: "whole", lookups: { sites: [], isWholeWeb: true } },
+    ]);
+    expect((await fetch(`${api.url}/repos`, { method: "POST" })).status).toBe(405);
+  });
+
+  it("gives back an image or a file of a run, and lets no browser run it", async () => {
+    const image = await uploaded(PNG, "it's (new) ü.png");
+    const page = await uploaded("<script>alert(1)</script>", "page.html");
+    const { runId } = await create([image, page]);
+
+    const shown = await read(`/runs/${runId}/uploads/${image.artifact.id}`);
+    expect(Buffer.from(await shown.arrayBuffer())).toEqual(PNG);
+    expect(Object.fromEntries(shown.headers)).toMatchObject({
+      "content-type": "image/png",
+      "content-disposition": "inline; filename*=UTF-8''it%27s%20%28new%29%20%C3%BC.png",
+      "content-security-policy": "default-src 'none'; sandbox",
+      "cross-origin-resource-policy": "same-origin",
+      "x-content-type-options": "nosniff",
+    });
+
+    const file = await read(`/runs/${runId}/uploads/${page.artifact.id}`);
+    expect(file.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(file.headers.get("content-disposition")).toMatch(/^attachment;/);
+  });
+
+  it("gives a file only to those who name its run", async () => {
+    const mine = await uploaded(PNG, "mine.png");
+    const { runId } = await create([mine]);
+    const { runId: other } = await create([text("Another")]);
+    for (const path of [
+      `/runs/${other}/uploads/${mine.artifact.id}`,
+      `/runs/${randomUUID()}/uploads/${mine.artifact.id}`,
+      `/runs/${runId}/uploads/${randomUUID()}`,
+    ]) {
+      expect(await refusal(await read(path))).toMatchObject({ status: 404, code: "no_upload" });
+    }
+    const path = `/runs/${runId}/uploads/${mine.artifact.id}`;
+    const foreign = await read(path, { origin: "http://evil.example" });
+    expect(await refusal(foreign)).toMatchObject({ status: 403, code: "wrong_origin" });
+    expect((await read(`/runs/${runId}/uploads/transcript`)).status).toBe(400);
+  });
+});
