@@ -58,7 +58,8 @@ describe("a run that is building", () => {
     expect(view.usage).toEqual({
       spentMicroUsd: 21_800 + 96_400,
       estimateMicroUsd: 0,
-      workedMs: 10_000 + 41_000,
+      // Drafting the brief took 10 seconds more, and does not count.
+      workedMs: 41_000,
       sandboxes: 2,
       limits: { microUsd: 1_000_000, minutes: 60, sandboxes: 3 },
     });
@@ -223,7 +224,7 @@ it("does not leave an action running when its agent has ended", () => {
   expect(last?.kind === "attempt" && last.items).toMatchObject([
     { isRunning: false, outcome: null },
   ]);
-  expect(view.usage.workedMs).toBe(10_000 + 5000);
+  expect(view.usage.workedMs).toBe(5000);
 });
 
 describe("what an agent wrote", () => {

@@ -151,6 +151,43 @@ describe("drafting", () => {
     expect(await spent("stop-draft")).toEqual({ spentMicroUsd: 700, heldMicroUsd: 0 });
   });
 
+  it.each(["pause", "stop"] as const)(
+    "sends nothing more once a %s was asked for, while counting or before another try",
+    async (request) => {
+      const ends = request === "pause" ? "paused" : "stopped";
+      const free = fails({ reason: "Overloaded", isPassing: true, cost: { microUsd: 0 } });
+      let counts = 0;
+      for (const when of ["counting", "trying"] as const) {
+        const runId = `${request}-${when}`;
+        const { promise: isReached, resolve: reach } = Promise.withResolvers<undefined>();
+        const { promise: isReleased, resolve: release } = Promise.withResolvers<undefined>();
+        const wait = async () => {
+          reach(undefined);
+          await isReleased;
+        };
+        world.scriptDraft(runId, {
+          prepare: async () => {
+            if (when === "counting") await wait();
+            else counts++;
+            return undefined;
+          },
+          send: async () => {
+            await wait();
+            return free;
+          },
+        });
+        await runs.create(runId, runId);
+        await isReached;
+        await runs[request](runId);
+        release(undefined);
+        await runs.untilStatus(runId, ends);
+        expect(await spent(runId)).toEqual({ spentMicroUsd: 0, heldMicroUsd: 0 });
+      }
+      expect(world.drafted.get(`${request}-counting`)).toBeUndefined();
+      expect([world.drafted.get(`${request}-trying`), counts]).toEqual([1, 1]);
+    },
+  );
+
   it("pauses after a failure that cost something, and tries again when resumed", async () => {
     let tries = 0;
     world.scriptDraft("Refused once", {

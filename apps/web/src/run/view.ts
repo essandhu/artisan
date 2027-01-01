@@ -457,8 +457,10 @@ export function buildRunView(events: RunEvent[], texts: AgentTextChunk[], now: n
     }
   }
 
+  // Like the limit, this leaves out drafting the brief.
   const workedMs = segments
     .filter((segment) => segment.kind !== "wait")
+    .filter((segment) => segment.kind === "check" || segment.phase !== "brief")
     .reduce((sum, { id, from, to }) => sum + (worked.get(id) ?? to - from), 0);
 
   if (!state) throw new Error("A run has at least one event");

@@ -141,6 +141,8 @@ export type CheckProgress =
 export type DraftedBrief =
   | { outcome: "drafted"; brief: Brief }
   | { outcome: "limit_reached" }
+  /** A person asked for a pause or a stop before the request was sent. */
+  | { outcome: "interrupted" }
   | { outcome: "failed"; problem: Problem };
 
 export interface LeftByAgent {
@@ -231,6 +233,9 @@ export class Outside {
       return failed(`The server stopped while the brief was being drafted.${cost}`);
     }
 
+    const isRequested = async () => (await readRun(this.#database, runId)).requested !== null;
+    // Also before counting, because this may be another try after a long wait.
+    if (await isRequested()) return { outcome: "interrupted" };
     const sources = toSources(await readInputs(this.#database, runId));
     const { briefWriter } = this.#options;
     const prepared = await briefWriter.prepare(sources);
@@ -243,6 +248,7 @@ export class Outside {
           )
         : failed(prepared.reason);
     }
+    if (await isRequested()) return { outcome: "interrupted" };
     const { maxMicroUsd } = prepared;
     const [id, chargedTo] = [randomUUID(), { runId, attemptId }];
     const admission = await this.#ledger.start({
