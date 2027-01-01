@@ -401,6 +401,88 @@ it("reports a command as killed if what watched over it died", async () => {
   expect(await processes(ref)).not.toContain("sleep 1234");
 });
 
+it("keeps following a command while it cannot reach what watches over it", async () => {
+  const ref = await create();
+  const command = await exec(ref, "sh", "-c", "echo $PPID; sleep 4; exit 7");
+  const first = await waitForOutput(command);
+  if (first?.kind !== "output") throw new Error("There was no output");
+  const supervisor = Buffer.from(first.data).toString().trim();
+  // A supervisor that stands still accepts nothing, so its queue fills up and turns readers away.
+  const fill = `
+    process.kill(${supervisor}, "SIGSTOP");
+    const path = "/artisan/commands/${command.id}/socket";
+    const join = () => require("net").connect(path)
+      .on("connect", join)
+      .on("error", ({ code }) => {
+        console.log(code);
+        setTimeout(() => { process.kill(${supervisor}, "SIGCONT"); process.exit(); }, 2000);
+      });
+    join();`;
+  const filling = docker("exec", ref.id, "node", "-e", fill);
+  await delay(1000);
+  const reading = follow(command);
+  expect(await filling).toBe("EAGAIN");
+  expect((await reading).exit).toEqual({ kind: "exit", code: 7, reason: "exited" });
+});
+
+/** An image whose Node first runs this code in each supervisor, with `fs`, `net` and `noMemory`. */
+async function imageWithFaults(code: string) {
+  const faults = `import fs from "node:fs";
+    import net from "node:net";
+    import { syncBuiltinESMExports } from "node:module";
+    const noMemory = () => Object.assign(new Error("No memory"), { code: "ENOMEM" });
+    if (process.argv.includes("supervise")) { ${code} }
+    syncBuiltinESMExports();`;
+  const wrapper = `#!/bin/sh\nexec /usr/local/bin/real-node --import /faults.mjs "$@"\n`;
+  const write = (path: string, content: string) =>
+    `echo ${Buffer.from(content).toString("base64")} | base64 -d >${path}`;
+  const steps = [
+    "cd /usr/local/bin && mv node real-node",
+    write("/faults.mjs", faults),
+    `${write("node", wrapper)} && chmod 755 node`,
+  ];
+  return buildImage(steps.join(" && "));
+}
+
+// When memory runs out, calls to the system fail for a moment, even in a process that is spared.
+it("watches over a command to its end when memory runs out for a moment", async () => {
+  const source = await imageWithFaults(`
+    const failAtFirst = (name, applies) => {
+      const real = fs[name];
+      let left = 3;
+      fs[name] = (...args) => {
+        if (!applies(...args) || left-- <= 0) return real(...args);
+        throw noMemory();
+      };
+    };
+    failAtFirst("writeSync", () => true);
+    failAtFirst("readdirSync", (path) => path === "/proc");
+    failAtFirst("linkSync", (from, to) => to.endsWith("/exit"));
+    const { listen } = net.Server.prototype;
+    net.Server.prototype.listen = function (...args) {
+      setTimeout(() => this.emit("error", noMemory()), 200);
+      return listen.apply(this, args);
+    };`);
+  const ref = await create({ source });
+  const { output, exit } = await run(ref, "sh", "-c", "echo one; sleep 2; echo two; exit 7");
+  expect(output).toBe("one\ntwo\n");
+  expect(exit).toEqual({ kind: "exit", code: 7, reason: "exited" });
+});
+
+it("says how a command ended if what watched over it failed just before", async () => {
+  const source = await imageWithFaults("setTimeout(() => { throw noMemory(); }, 500);");
+  const ref = await create({ source });
+  const [ended, running] = [
+    await exec(ref, "sh", "-c", "sleep 0.8; exit 7"),
+    exec(ref, "sleep", "1234"),
+  ];
+  expect((await follow(ended)).exit).toEqual({ kind: "exit", code: 7, reason: "exited" });
+  // Nothing would keep this one to its time.
+  const { exit } = await follow(await running);
+  expect(exit).toEqual({ kind: "exit", code: null, reason: "killed" });
+  expect(await processes(ref)).not.toContain("sleep 1234");
+});
+
 it("gives the exit code a shell would when a signal ends a program", async () => {
   const { exit } = await run(await create(), "sh", "-c", "kill -TERM $$");
   expect(exit).toEqual({ kind: "exit", code: 143, reason: "exited" });
