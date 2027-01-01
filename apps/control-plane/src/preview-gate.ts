@@ -52,6 +52,14 @@ const NOT_PASSED_BACK = [
  * Without the last part it blocks every redirect, also one to the app itself.
  */
 const OWN_SERVER_ONLY = "(response-origin); redirects=allow";
+/**
+ * For each answer that is not the app's. A page can show one in a frame of its own and act from
+ * there, and then only the rules of that answer count.
+ */
+const NOTHING_ALLOWED = {
+  "connection-allowlist": OWN_SERVER_ONLY,
+  "content-security-policy": "default-src 'none'; form-action 'none'",
+};
 /** They keep the app out of the frame or send reports too. */
 const DIRECTIVES_NOT_PASSED_BACK = ["frame-ancestors", "report-uri", "report-to"];
 
@@ -249,5 +257,24 @@ const without = (headers: IncomingHttpHeaders, names: string[]): IncomingHttpHea
   Object.fromEntries(Object.entries(headers).filter(([name]) => !names.includes(name)));
 
 const refuse = (res: ServerResponse, status: number, message: string) => {
-  res.writeHead(status, { "content-type": "text/plain; charset=utf-8" }).end(`${message}\n`);
+  const headers = { ...NOTHING_ALLOWED, "content-type": "text/plain; charset=utf-8" };
+  res.writeHead(status, headers).end(`${message}\n`);
+};
+
+/** Answers a request that could not be read, such as one with an address that is too long. */
+export function refuseUnread(error: NodeJS.ErrnoException, socket: Duplex): void {
+  if (error.code === "ECONNRESET" || !socket.writable) {
+    socket.destroy();
+    return;
+  }
+  const status = UNREAD[error.code ?? ""] ?? "400 Bad Request";
+  const lines = Object.entries({ ...NOTHING_ALLOWED, connection: "close" });
+  const head = [`HTTP/1.1 ${status}`, ...lines.map(([name, value]) => `${name}: ${value}`)];
+  socket.end(`${head.join("\r\n")}\r\n\r\n`, () => socket.destroy());
+}
+/** As Node would answer them. */
+const UNREAD: Record<string, string> = {
+  HPE_HEADER_OVERFLOW: "431 Request Header Fields Too Large",
+  HPE_CHUNK_EXTENSIONS_OVERFLOW: "413 Payload Too Large",
+  ERR_HTTP_REQUEST_TIMEOUT: "408 Request Timeout",
 };

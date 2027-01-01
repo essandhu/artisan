@@ -230,6 +230,14 @@ describe("commands", () => {
   });
 });
 
+it("lets no page act from the answer to an address that is too long", async () => {
+  // A preview is at the same port, and nobody can tell which of the two it was for.
+  const answer = await fetch(`${api.url}/${"a".repeat(20_000)}`);
+  expect(answer.status).toBe(431);
+  expect(answer.headers.get("content-security-policy")).toContain("default-src 'none'");
+  expect(answer.headers.get("connection-allowlist")).toContain("(response-origin)");
+});
+
 describe("closing", () => {
   const closes = async (plane: ControlPlane, sent: string) => {
     const other = await startApi({ plane, userId: "erick", port: 0, closeGraceMs: 200 });

@@ -48,7 +48,7 @@ export function Preview(props: { preview: PreviewState | null; empty: string; is
 
 function App({ url, isPhone }: { url: string; isPhone: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const { loads, onPointerEnter, onPointerLeave } = useGuardedFrame(frame);
+  const { loads, isCovered, onPointerEnter, onPointerLeave, onCoverClick } = useGuardedFrame(frame);
   return (
     <div className={styles.stage}>
       <iframe
@@ -64,6 +64,8 @@ function App({ url, isPhone }: { url: string; isPhone: boolean }) {
         sandbox="allow-scripts allow-same-origin allow-forms"
         referrerPolicy="no-referrer"
       />
+      {/* Only for the pointer, because the Tab key goes past it into the frame. */}
+      {isCovered && <div className={styles.cover} aria-hidden onClick={onCoverClick} />}
     </div>
   );
 }

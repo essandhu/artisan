@@ -323,6 +323,8 @@ export class RunWorkflow {
         if (read.problem.reason === "sandbox_lost" || ++failures >= TRIES) {
           return giveUp(read.problem);
         }
+        // The agent works on in the meantime.
+        worked.ms += this.#wait(failures);
         await DBOS.sleepms(this.#wait(failures));
         continue;
       }
@@ -360,13 +362,23 @@ export class RunWorkflow {
         stop = { reason, deadline: batch.now + this.#options.stopGraceMs };
         known.isStopping = true;
         // If this fails, the deadline still ends the agent.
-        await this.#step("stop-agent", () => this.#outside.stopAgent(agent, reason), Infinity);
+        const stopped = await this.#step(
+          "stop-agent",
+          () => this.#outside.stopAgent(agent, reason),
+          Infinity,
+        );
+        worked.ms += stopped.ms;
       }
       for (const id of progress.waitingMessages) {
         if (stop || known.messages.includes(id)) continue;
         known.messages.push(id);
         // A message that does not arrive goes to the next agent.
-        await this.#step("steer-agent", () => this.#outside.steerAgent(runId, agent, id), Infinity);
+        const steered = await this.#step(
+          "steer-agent",
+          () => this.#outside.steerAgent(runId, agent, id),
+          Infinity,
+        );
+        worked.ms += steered.ms;
         // Only one for each batch, so that messages that hang cannot hide what the agent spends.
         break;
       }

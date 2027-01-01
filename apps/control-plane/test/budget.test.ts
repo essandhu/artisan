@@ -247,17 +247,21 @@ it("stops an agent that runs out of time, even if it does not stop itself", asyn
     speed: "normal",
     obeys: { microUsd: DOLLAR, minutes: 6000 },
   });
-  await runs.begin("ignores-time");
+  await runs.begin("ignores-time", { ...DEFAULT_LIMITS, minutes: 5 });
   await runs.untilEvent("ignores-time", "spend.recorded");
-  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 61 * 60_000 });
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+  // In small steps, because one that falls between two reads does not count as work.
+  const ticking = setInterval(() => vi.setSystemTime(Date.now() + 60_000), 50);
   try {
     await runs.untilEvent("ignores-time", "attempt.finished");
   } finally {
+    clearInterval(ticking);
     vi.useRealTimers();
   }
   expect(await runs.whyPaused("ignores-time")).toMatchObject({ reason: "run_limit" });
   const [ended] = await runs.find("ignores-time", "attempt.finished");
   expect(ended?.payload.outcome).toBe("limit_reached");
+  expect(ended?.payload.workedMs).toBeGreaterThanOrEqual(5 * 60_000);
 });
 
 it("gives an agent all of its time, however long the setup took", async () => {
@@ -280,6 +284,23 @@ it("gives an agent all of its time, however long the setup took", async () => {
   const [ended] = await runs.find("slow-setup", "attempt.finished");
   expect(ended?.payload.outcome).toBe("completed");
   expect(ended?.payload.workedMs).toBeLessThan(60_000);
+});
+
+it("counts the time in which an agent did not answer", async () => {
+  world.script("no-answer", {
+    attempts: [agent(usage(1000), [1200, finished()])],
+    speed: "normal",
+    hangs: ["steer"],
+  });
+  await runs.begin("no-answer");
+  await runs.untilEvent("no-answer", "spend.recorded");
+  for (const text of ["One", "Two", "Three"]) await runs.steer("no-answer", text);
+  await runs.untilEvent("no-answer", "attempt.finished");
+  const [ended] = await runs.find("no-answer", "attempt.finished");
+  expect(ended?.payload.workedMs).toBeGreaterThan(1000);
+  // Its messages went to another agent, which would hold on to some of the month's money.
+  await runs.pause("no-answer");
+  await runs.whyPaused("no-answer");
 });
 
 it("saves an agent's work before its sandbox ends, also after a long outage", async () => {

@@ -496,8 +496,14 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
       if (said.text().startsWith("key ")) heard.push(said.text());
     });
     const message = page.getByLabel("Message the agent");
+    /** Twice, because the first click may only lead into the app. */
+    const clickApp = async () => {
+      const heading = await frame.getByRole("heading", { name: "Orders" }).boundingBox();
+      if (!heading) throw new Error("The app does not show");
+      for (let i = 0; i < 2; i++) await page.mouse.click(heading.x + 10, heading.y + 10);
+    };
     const typeAfterClick = async (text: string) => {
-      await frame.getByRole("heading", { name: "Orders" }).click();
+      await clickApp();
       await message.click();
       await message.press("End");
       for (const key of text) {
@@ -551,12 +557,16 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     expect(heard.length).toBeLessThanOrEqual(2);
     expect(await isFirst()).toBe(false);
 
+    const box = await shown.boundingBox();
+    if (!box) throw new Error("The app does not show");
+    const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+
     // A pointer that only passes over the app says nothing about where the person wants to be.
     heard.length = 0;
     await grabAfter(800);
-    await frame.getByRole("heading", { name: "Orders" }).click();
+    await clickApp();
     await message.click();
-    await shown.hover();
+    await page.mouse.move(middle.x, middle.y);
     await message.hover();
     await expect.poll(isFirst).toBe(false);
     await page.keyboard.type("more");
@@ -564,7 +574,7 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
 
     // Nor does pressing Tab, once it has led to something here.
     await grabAfter(800);
-    await frame.getByRole("heading", { name: "Orders" }).click();
+    await clickApp();
     await message.click();
     await new Promise((resolve) => setTimeout(resolve, 400));
     await page.keyboard.press("Tab");
@@ -572,6 +582,60 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     expect(await focusedText(page)).toBe("Send");
     await page.keyboard.type("more");
     expect(heard).toEqual([]);
+
+    // Nor does a pointer that rests on the app while someone types.
+    heard.length = 0;
+    await grabAfter(800);
+    await clickApp();
+    await message.click();
+    await page.mouse.move(middle.x, middle.y);
+    await page.keyboard.type("more");
+    await expect.poll(isFirst).toBe(false);
+    await page.keyboard.type("more");
+    expect(heard).toEqual([]);
+
+    // A page can also hide that it was clicked, by keeping the focus from moving to it.
+    await grabAfter(800);
+    const { app: hiding } = await appIn(page);
+    await hiding.evaluate(() => {
+      window.addEventListener("mousedown", (event) => {
+        event.preventDefault();
+      });
+    });
+    await message.click();
+    // Long enough for the page to count as left alone.
+    await new Promise((resolve) => setTimeout(resolve, 6500));
+    await clickApp();
+    await message.click();
+    await expect.poll(isFirst).toBe(false);
+    await page.keyboard.type("more");
+    expect(heard).toEqual([]);
+  }, 60_000);
+
+  it("leaves the app as it is when a person goes back to it at once", async ({ page }) => {
+    await page.goto(await offerRun(1));
+    await button(page, "Approve and start").click();
+    const { frame, app } = await appIn(page);
+    await app.evaluate(() => {
+      window.addEventListener("click", () => {
+        document.body.append(" clicked");
+      });
+    });
+    const shown = page.locator("iframe");
+    await shown.evaluate((element) => {
+      element.setAttribute("data-first", "");
+    });
+    const heading = await frame.getByRole("heading", { name: "Orders" }).boundingBox();
+    if (!heading) throw new Error("The app does not show");
+    const click = () => page.mouse.click(heading.x + 10, heading.y + 10);
+    await click();
+    await frame.getByText("clicked").waitFor();
+    // Away from the app without moving the mouse out of it.
+    await button(page, "Full size").focus();
+    await click();
+    await click();
+    await frame.getByText("clicked clicked").waitFor();
+    expect(await shown.getAttribute("data-first")).toBe("");
   });
 
   it("shows no app in a browser that cannot keep it in", async ({ page }) => {

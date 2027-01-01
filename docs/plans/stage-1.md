@@ -122,7 +122,7 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
   - Done when: each problem below is fixed, with a test.
   - In the preview ([decision 18](../decisions/0018-app-preview.md)):
     - A page could send data to any server with WebRTC, and small amounts with connection hints or name lookups. The gate now sends the header `Connection-Allowlist`, and a browser without it shows a message in place of the preview.
-    - The page could take the keyboard focus from the web app for a few seconds after a click in it. The web app now loads such a page again and takes the focus back. The user had agreed to hide the frame instead, but a hidden page still gets the keys.
+    - The page could take the keyboard focus from the web app for a few seconds after a click in it. The web app now covers the page for those seconds. If the page still takes the focus, it is loaded again and the focus goes back. The user had agreed to hide the frame instead, but a hidden page still gets the keys.
   - In the control plane. The last review of task 5 found these:
     - An agent that was out of reach for about 30 seconds had its transcript lost, and was not told to stop. The control plane now looks for it until it is found or its sandbox is gone ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106661454)).
     - An agent that finished while out of reach had its result or question ignored. Both now count ([details](https://github.com/essandhu/artisan/pull/8#discussion_r5106670823)).
