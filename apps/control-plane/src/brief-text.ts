@@ -23,14 +23,13 @@ export const briefText = (brief: Brief): string =>
 
 /** What the brief was drafted from, as quoted data. None of it can pass for a part of the task. */
 export function sourcesText(sources: NumberedMaterial[]): string {
-  let left = MAX_SOURCES;
+  const shares = shareOut(sources);
   const lines = sources.map((one) => {
     const { id, source, content } = one;
     const file = pathOf(one);
     const about = { id, label: source.label, ...(file !== undefined && { file }) };
     if (content.type !== "text") return toLine(about);
-    const text = content.text.slice(0, left).toWellFormed();
-    left -= text.length;
+    const text = content.text.slice(0, shares.get(id)).toWellFormed();
     const isCut = text.length < content.text.length;
     return toLine({ ...about, text, ...(isCut && { isCut }) });
   });
@@ -43,4 +42,23 @@ export function sourcesText(sources: NumberedMaterial[]): string {
       : []),
     ...lines,
   ].join("\n");
+}
+
+/**
+ * How many characters of each source an agent is given. What the person typed comes first, and files
+ * come last, because the agent has all of those in its sandbox.
+ */
+function shareOut(sources: NumberedMaterial[]): Map<string, number> {
+  const rank = (one: NumberedMaterial) =>
+    one.trust === "user" ? 0 : pathOf(one) === undefined ? 1 : 2;
+  let left = MAX_SOURCES;
+  return new Map(
+    sources
+      .toSorted((a, b) => rank(a) - rank(b))
+      .map(({ id, content }) => {
+        const share = content.type === "text" ? Math.min(left, content.text.length) : 0;
+        left -= share;
+        return [id, share];
+      }),
+  );
 }
