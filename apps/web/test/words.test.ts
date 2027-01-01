@@ -169,6 +169,17 @@ describe("a paused run", () => {
     });
   });
 
+  it("says what is left when only the pull request is missing", () => {
+    const view = at(succeeds, "10:02:13");
+    const titleFor = (reason: PauseReason) =>
+      pauseAskOf({
+        ...{ ...view, status: "paused" },
+        pause: { reason, explanation: "Why.", resumeTo: "checking" },
+      })?.title;
+    expect(titleFor("pull_request_blocked")).toBe("Clear the way, then continue");
+    expect(titleFor("service_unavailable")).toBe("Try to open the pull request again?");
+  });
+
   it("has words for every reason, and asks for no limit it does not need", () => {
     const paused = at(overBudget, "12:01:45");
     const usage = {

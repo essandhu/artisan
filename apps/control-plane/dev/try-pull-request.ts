@@ -66,6 +66,9 @@ export async function tryPullRequest(
   const code = new GitCode({
     ...{ sandboxes, database, folder, ...address },
     token: (of) => app.token(of, "read"),
+    forgetToken: (of) => {
+      app.forgetToken(of, "read");
+    },
     size: (of) => app.sizeOf(of),
   });
   try {

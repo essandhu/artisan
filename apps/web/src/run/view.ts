@@ -113,7 +113,7 @@ export const checksOf = (view: RunView): Check[] =>
   view.segments.filter((segment) => segment.kind === "check");
 
 /** What a paused run does first when it goes on. The workflow in the control plane decides alike. */
-export function workAhead(view: RunView): "agent" | "check" | "nothing" {
+export function workAhead(view: RunView): "agent" | "check" | "push" {
   const messages = view.segments.flatMap((segment) =>
     segment.kind === "attempt"
       ? segment.items.filter((item) => item.kind === "message")
@@ -123,7 +123,7 @@ export function workAhead(view: RunView): "agent" | "check" | "nothing" {
   if (messages.some((message) => !message.isDelivered)) return "agent";
   const last = view.segments.findLast((segment) => segment.kind !== "wait");
   if (view.pause?.resumeTo === "checking") {
-    return last?.kind === "check" && last.result === "passed" ? "nothing" : "check";
+    return last?.kind === "check" && last.result === "passed" ? "push" : "check";
   }
   const isBuilt =
     last?.kind === "attempt" && last.role !== "brief-writer" && last.outcome === "completed";

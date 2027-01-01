@@ -64,9 +64,10 @@ export async function pretendGitHub(tipOf: (branch: string) => Promise<string | 
       state.granted.push(body);
       const { contents } = body["permissions"] as { contents: "read" | "write" };
       const expires = new Date(Date.now() + state.tokenLastsMs).toISOString();
-      return send(201, { token: TOKENS[contents], expires_at: expires });
+      return send(201, { token: state.tokens[contents], expires_at: expires });
     }
-    if (token !== TOKENS.read && token !== TOKENS.write) return send(401, { message: "Bad token" });
+    if (token !== state.tokens.read && token !== state.tokens.write)
+      return send(401, { message: "Bad token" });
     if (asked === "GET /repos/acme/app") {
       return send(200, { size: state.size, default_branch: "main" });
     }
@@ -84,7 +85,7 @@ export async function pretendGitHub(tipOf: (branch: string) => Promise<string | 
       return send(200, found);
     }
     if (asked === "POST /repos/acme/app/pulls") {
-      if (token !== TOKENS.write) return send(403, { message: "Resource not accessible" });
+      if (token !== state.tokens.write) return send(403, { message: "Resource not accessible" });
       const { title, body: text, head, base, draft } = body as Record<string, string>;
       if (state.pulls.some((pull) => pull.head.ref === head && pull.state === "open")) {
         const errors = [{ message: `A pull request already exists for acme:${String(head)}.` }];

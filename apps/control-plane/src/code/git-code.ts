@@ -8,6 +8,7 @@ import { hasUnfinishedRun, readRepo, type Queryable, type RepoView } from "@arti
 import { plainText } from "../problem.ts";
 import { linksIn, readChanges, readTree, type ChangeLimits } from "./changes.ts";
 import { authorizationOf, nameOf } from "./github-app.ts";
+import { reachingGitHub } from "./reaching-github.ts";
 import {
   hash,
   RepoCopies,
@@ -23,6 +24,8 @@ export interface GitCodeOptions {
   folder: string;
   /** Returns a token that can read this repo and do nothing else. A public repo needs none. */
   token?: (repo: RepoView) => Promise<string>;
+  /** Called when a download fails, so that the next one does not get the same token. */
+  forgetToken?: (repo: RepoView) => void;
   /** Returns how many bytes GitHub says a repo takes up, to refuse one before it is downloaded. */
   size?: (repo: RepoView) => Promise<number>;
   /** Where to download a repo. Tests change this. */
@@ -45,6 +48,8 @@ const DEFAULT_LIMITS: CodeLimits = {
 /** The names of the changed files come before their content. */
 const MAX_HEADER_BYTES = 5_000_000;
 const TIDY_MS = 10 * 60_000;
+/** Files that GitHub Actions runs, which the harness may not push. */
+export const WORKFLOWS = ".github/workflows";
 const AUTHOR = "Artisan <artisan@artisan.invalid>";
 
 let script: string | undefined;
@@ -163,14 +168,40 @@ export class GitCode implements CodeTransfer {
     const changes = readChanges(printed, { files, links: new Map(leadsTo) }, limits);
     if (changes.length === 0) return base;
     const message = `Changes for ${branch}`;
-    const commit = await copy.commit(base, changes, { message, author: AUTHOR });
-    return (await copy.treeOf(commit)) === (await copy.treeOf(base)) ? base : commit;
+    const about = { message, author: AUTHOR };
+    const made = await copy.commit(base, changes, about);
+    const tree = await copy.treeOf(made);
+    if (tree === (await copy.treeOf(base))) return base;
+    const parent = await this.#beforeUndone(copy, made, base);
+    const commit = parent === base ? made : await copy.commitTree(parent, tree, about);
+    await copy.nameOnce(madeHere(commit), commit);
+    return commit;
+  }
+
+  /**
+   * Returns the commit that new work has to follow. It is `base`, unless the work undoes what earlier
+   * work of the run did to GitHub Actions files. Then it is the commit from before that, because
+   * GitHub may refuse a branch with such a change anywhere in its history.
+   */
+  async #beforeUndone(copy: RepoCopy, made: string, base: string): Promise<string> {
+    const wanted = await copy.entryOf(made, WORKFLOWS);
+    let commit = base;
+    while ((await copy.entryOf(commit, WORKFLOWS)) !== wanted) {
+      // What came before the harness's own commits is the repo's, so the change is not an undo.
+      if ((await copy.find(madeHere(commit))) === undefined) return base;
+      commit = await copy.parentOf(commit);
+    }
+    return commit;
   }
 
   async #findCommit(copy: RepoCopy, repo: RepoView, commit?: string): Promise<string> {
     if (commit !== undefined && (await copy.has(commit))) return commit;
     await this.#checkSize(copy, repo);
-    const newest = await copy.download(await this.#remoteOf(repo), this.#limits.download);
+    const remote = await this.#remoteOf(repo);
+    const newest = await reachingGitHub(
+      () => copy.download(remote, this.#limits.download),
+      () => this.#options.forgetToken?.(repo),
+    );
     if (commit === undefined) return newest;
     if (await copy.has(commit)) return commit;
     throw new Error("The harness no longer has the code that this run needs");
@@ -241,4 +272,6 @@ export class GitCode implements CodeTransfer {
 }
 
 const idOf = ({ provider, id }: SandboxRef) => hash(`${provider}\0${id}`);
+/** Marks a commit as one of the harness's own. */
+const madeHere = (commit: string) => `refs/artisan/made/${commit}`;
 const loadedInto = (sandbox: SandboxRef) => `refs/artisan/loaded/${idOf(sandbox)}`;

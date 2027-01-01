@@ -16,7 +16,10 @@ export interface PushedWork {
   repoId: string;
   branch: string;
   commit: string;
-  /** The first commit that the run made. What came before it is the repo's own. */
+  /**
+   * The first commit that the run made. Its parent is the repo's own, and the work builds on that.
+   * The work need not build on this commit, because a later one can replace it.
+   */
   firstCommit: string;
 }
 

@@ -1,26 +1,34 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 import { IntegratorError, type Integrator, type PullRequest, type PushedWork } from "@artisan/core";
 import { readRepo, type Queryable, type RepoView } from "@artisan/db";
 import { z } from "zod";
 
-import { gitHubUrl, type GitCode } from "./git-code.ts";
+import { gitHubUrl, WORKFLOWS, type GitCode } from "./git-code.ts";
 import { accepted, authorizationOf, type GitHubApp } from "./github-app.ts";
+import { reachingGitHub } from "./reaching-github.ts";
 import type { RepoCopy } from "./repo-copies.ts";
 
 export interface GitHubIntegratorOptions {
-  app: Pick<GitHubApp, "token" | "request">;
+  app: Pick<GitHubApp, "token" | "forgetToken" | "request">;
   /** Holds the work that is pushed. */
   code: GitCode;
   database: Queryable;
   /** Where to push to. Tests change this. */
   url?: (repo: RepoView) => string;
+  /** How long to wait before looking again at a branch that GitHub's API may not show yet. */
+  lookAgainMs?: number;
 }
 
 /** Shorter than all the tries of a run together, so that no push is under way once it has paused. */
 const PUSH_MS = 5 * 60_000;
-const WORKFLOWS = ".github/workflows";
 /** What GitHub says when it will not take a push, however often it is tried. */
 const REFUSED = /refusing to allow|protected branch|rule violations|hook declined|\bGH\d{3}\b/i;
 
+/** How often to look for a pushed branch before someone else must have changed it. */
+const LOOKS = 6;
+
+const refSchema = z.object({ object: z.object({ sha: z.string() }) });
 const pullRequestSchema = z.object({
   number: z.int().positive(),
   html_url: z.url({ protocol: /^https$/ }),
@@ -53,14 +61,8 @@ export class GitHubIntegrator implements Integrator {
   openPullRequest(work: PushedWork & { title: string; body: string }): Promise<PullRequest> {
     return this.#once(`open ${work.idempotencyKey}`, async () => {
       const repo = await this.#repoFor(work);
-      const { branch, commit, title, body } = work;
-      const path = `/git/ref/heads/${branch}`;
-      const ref = await this.#options.app.request(repo, "write", "GET", path);
-      const tip =
-        ref.status === 404
-          ? undefined
-          : z.object({ object: z.object({ sha: z.string() }) }).parse(accepted(ref)).object.sha;
-      if (tip !== commit) throw changedByOthers(branch);
+      const { branch, title, body } = work;
+      await this.#waitForBranch(repo, work);
 
       const existing = await this.#find(repo, work);
       if (existing) return existing;
@@ -71,6 +73,17 @@ export class GitHubIntegrator implements Integrator {
       const opened = answer.status === 422 ? await this.#find(repo, work) : undefined;
       return opened ?? toPullRequest(pullRequestSchema.parse(accepted(answer)));
     });
+  }
+
+  /** GitHub's API can be a little behind what git has just pushed. */
+  async #waitForBranch(repo: RepoView, { branch, commit }: PushedWork): Promise<void> {
+    const { app, lookAgainMs = 2000 } = this.#options;
+    for (let looks = 1; ; looks++) {
+      const ref = await app.request(repo, "write", "GET", `/git/ref/heads/${branch}`);
+      if (ref.status !== 404 && refSchema.parse(accepted(ref)).object.sha === commit) return;
+      if (looks >= LOOKS) throw changedByOthers(branch);
+      await delay(lookAgainMs);
+    }
   }
 
   async #find(repo: RepoView, { branch, commit }: PushedWork): Promise<PullRequest | undefined> {
@@ -107,14 +120,16 @@ export class GitHubIntegrator implements Integrator {
     if (!(await copy.has(commit)) || !(await copy.has(firstCommit))) {
       throw new Error("The harness no longer has the work of this run");
     }
-    if (!(await isWithin(copy, firstCommit, commit))) {
-      throw new Error("The work does not build on the run's first commit");
+    const base = await copy.parentOf(firstCommit);
+    if (!(await isWithin(copy, base, commit))) {
+      throw new Error("The work does not build on the code that the run began with");
     }
+    // In each commit, because GitHub may look at all of them.
     const listed = await copy.run([
-      ...["diff-tree", "-r", "-z", "--name-only", "--no-renames"],
-      ...[`${firstCommit}^`, commit, "--", WORKFLOWS],
+      ...["log", "--format=", "-z", "--name-only", "--no-renames", "--full-history"],
+      ...[`${base}..${commit}`, "--", WORKFLOWS],
     ]);
-    const files = listed.toString().split("\0").filter(Boolean);
+    const files = [...new Set(listed.toString().split("\0").filter(Boolean))];
     if (files.length > 0) {
       throw new IntegratorError(
         "refused",
@@ -128,9 +143,16 @@ export class GitHubIntegrator implements Integrator {
       protocol: new URL(address).protocol.slice(0, -1),
       authorization: authorizationOf(await app.token(repo, "write")),
     };
+    const reaching = (args: string[], maxMs?: number) =>
+      reachingGitHub(
+        () => copy.run(args, { ...options, ...(maxMs !== undefined && { maxMs }) }),
+        () => {
+          app.forgetToken(repo, "write");
+        },
+      );
     const ref = `refs/heads/${branch}`;
     const readTip = async () => {
-      const printed = (await copy.run(["ls-remote", address, ref], options)).toString();
+      const printed = (await reaching(["ls-remote", address, ref])).toString();
       const found = printed.split("\n").map((line) => line.split("\t"));
       return found.find(([, name]) => name === ref)?.[0];
     };
@@ -147,10 +169,8 @@ export class GitHubIntegrator implements Integrator {
     if (await isThere()) return;
     try {
       // Without force, so GitHub refuses it if the branch has changed since it was looked at.
-      await copy.run(["push", "--quiet", "--no-follow-tags", address, `${commit}:${ref}`], {
-        ...options,
-        maxMs: PUSH_MS,
-      });
+      const args = ["push", "--quiet", "--no-follow-tags", address, `${commit}:${ref}`];
+      await reaching(args, PUSH_MS);
     } catch (error) {
       if (await isThere()) return;
       const message = error instanceof Error ? error.message : String(error);

@@ -61,10 +61,10 @@ export interface PerLimit {
 }
 
 /** Which limits must leave room for this work. A check calls no model, so it needs no money. */
-export const needsOf = (work: "agent" | "check" | "nothing"): PerLimit => ({
+export const needsOf = (work: "agent" | "check" | "push"): PerLimit => ({
   money: work === "agent",
-  time: work !== "nothing",
-  sandboxes: work !== "nothing",
+  time: work !== "push",
+  sandboxes: work !== "push",
 });
 
 export const shortfallOf = (
@@ -250,10 +250,12 @@ export function pauseAskOf(view: RunView): PauseAsk | null {
     if (reason === "month_limit") return "Raise the monthly limit to continue";
     if (money) return "Keep going with a bigger budget?";
     if (time) return "Keep going for longer?";
+    if (reason === "pull_request_blocked") return "Clear the way, then continue";
     if (reason === "requested") return "Continue when you’re ready";
     if (reason === "check_keeps_failing") return "Tell the agent what to try";
     if (reason === "no_progress") return "Tell the agent what you expected";
     if (reason === "run_limit" && !sandbox) return "Keep going?";
+    if (workAhead(view) === "push") return "Try to open the pull request again?";
     return "Try again with a new agent?";
   })();
   const needsSandbox = "Continuing needs one more sandbox than this run allows.";

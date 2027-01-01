@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { removeSecrets } from "@artisan/core";
@@ -22,7 +22,7 @@ const database = useDatabase();
 const BRANCH = "artisan/run-1";
 const cleanUp: (() => unknown)[] = [];
 afterEach(async () => {
-  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const step of cleanUp.splice(0).reverse()) await step();
 });
 
@@ -32,6 +32,8 @@ let github: Awaited<ReturnType<typeof pretendGitHub>>;
 let gitAsked: { path: string; token: string }[];
 /** Runs before git's requests are answered. */
 let beforeGit: (req: IncomingMessage) => void;
+/** Answers git with this status instead, if it returns one. */
+let gitStatus: (token: string) => number | undefined;
 let folder: string;
 let sandboxes: FakeSandboxProvider;
 let code: GitCode;
@@ -47,12 +49,15 @@ beforeEach(async () => {
   await origin.git("config", "http.receivepack", "true");
   gitAsked = [];
   beforeGit = () => undefined;
-  const served = await origin.serve((req) => {
+  gitStatus = () => undefined;
+  const served = await origin.serve((req, res) => {
     const [, encoded = ""] = (req.headers.authorization ?? "").split(" ");
     const token = Buffer.from(encoded, "base64").toString().replace("x-access-token:", "");
     gitAsked.push({ path: req.url ?? "", token });
     beforeGit(req);
-    return false;
+    const status = gitStatus(token);
+    if (status !== undefined) res.writeHead(status).end();
+    return status !== undefined;
   });
   github = await pretendGitHub(tipOf);
   app = new GitHubApp({ id: "Iv1.app", privateKey: github.privateKey, apiUrl: github.url });
@@ -60,10 +65,13 @@ beforeEach(async () => {
   code = new GitCode({
     ...{ sandboxes, folder, database: database.pool, url: () => served.url },
     token: (repo) => app.token(repo, "read"),
+    forgetToken: (repo) => {
+      app.forgetToken(repo, "read");
+    },
     size: (repo) => app.sizeOf(repo),
   });
   integrator = new GitHubIntegrator({
-    ...{ app, code, database: database.pool, url: () => served.url },
+    ...{ app, code, database: database.pool, url: () => served.url, lookAgainMs: 1 },
   });
   cleanUp.push(
     () => rm(folder, { recursive: true, force: true }),
@@ -187,6 +195,52 @@ describe("a push", () => {
     expect(await tipOf(BRANCH)).toBeUndefined();
   });
 
+  it("sees an edit of a GitHub Actions file that a later commit undid", async () => {
+    const first = await work(commit, edit(".github/workflows/ci.yml", "on: pull_request\n"));
+    const last = await work(first, edit(".github/workflows/ci.yml", "on: push\n"));
+    await expect(integrator.push(pushed(last, commit))).rejects.toMatchObject({ code: "refused" });
+  });
+
+  it("gets a new token after git was refused, as when the app was installed again", async () => {
+    const isOld = new Set([github.tokens.write]);
+    gitStatus = (token) => (isOld.has(token) ? 401 : undefined);
+    await expect(integrator.push(pushed(commit))).rejects.toThrow();
+    github.tokens = { ...github.tokens, write: "ghs_second_notARealToken_0123456" };
+    await integrator.push(pushed(commit));
+    expect(await tipOf(BRANCH)).toBe(commit);
+  });
+
+  it.each([500, 503, 429])("counts %i from git as GitHub being unavailable", async (status) => {
+    gitStatus = () => status;
+    await expect(integrator.push(pushed(commit))).rejects.toMatchObject({ code: "unavailable" });
+  });
+
+  it("counts a refused connection as GitHub being unavailable", async () => {
+    const url = () => "http://127.0.0.1:1/app.git";
+    const away = new GitHubIntegrator({ app, code, database: database.pool, url });
+    await expect(away.push(pushed(commit))).rejects.toMatchObject({ code: "unavailable" });
+  });
+
+  // Windows cannot run the script that stands in for git here.
+  it.skipIf(process.platform === "win32")("never shows its token in a command", async () => {
+    const programs = await mkdtemp(join(tmpdir(), "programs-"));
+    cleanUp.push(() => rm(programs, { recursive: true }));
+    const log = join(programs, "log");
+    const path = process.env["PATH"] ?? "";
+    await writeFile(
+      join(programs, "git"),
+      `#!/bin/sh\necho "$@" >> '${log}'\nPATH='${path}' exec git "$@"\n`,
+    );
+    await chmod(join(programs, "git"), 0o755);
+    vi.stubEnv("PATH", `${programs}${delimiter}${path}`);
+    await integrator.push(pushed(commit));
+    const commands = await readFile(log, "utf8");
+    expect(commands).toMatch(/ls-remote[^]* push /);
+    expect(commands).not.toContain(github.tokens.write);
+    const encoded = Buffer.from(`x-access-token:${github.tokens.write}`).toString("base64");
+    expect(commands).not.toContain(encoded);
+  });
+
   it("is refused for good when GitHub's own rules say no", async () => {
     const hook = join(fileURLToPath(origin.url), ".git/hooks/pre-receive");
     await writeFile(
@@ -292,6 +346,17 @@ describe("a pull request", () => {
     expect((await open()).number).toBe(2);
   });
 
+  it("waits until GitHub's API shows the branch that was pushed", async () => {
+    let looks = 0;
+    github.intercept = (asked, _, res) => {
+      if (!asked.includes("/git/ref/heads/") || looks++ > 2) return false;
+      if (looks === 1) res.writeHead(404).end("{}");
+      else res.writeHead(200).end(JSON.stringify({ object: { sha: origin.first } }));
+      return true;
+    };
+    expect(await open()).toEqual(opened);
+  });
+
   it("is not opened for a branch that someone else has changed or deleted", async () => {
     await origin.git("update-ref", `refs/heads/${BRANCH}`, origin.first);
     await expect(open()).rejects.toMatchObject({ code: "refused" });
@@ -339,6 +404,17 @@ describe("the GitHub App", () => {
     const make = () => new GitHubApp({ id: "1", privateKey: "-----BEGIN secret-text" });
     expect(make).toThrow("not a valid .pem file");
     expect(make).not.toThrow("secret-text");
+  });
+
+  it("gives a download a new token too, and says when GitHub cannot be reached", async () => {
+    gitStatus = (token) => (token === github.tokens.read ? 401 : undefined);
+    await expect(download()).rejects.toThrow();
+    gitStatus = () => 502;
+    await expect(download()).rejects.toMatchObject({ code: "unavailable" });
+    gitStatus = () => undefined;
+    github.tokens = { ...github.tokens, read: "ghs_second_notARealToken_0123456" };
+    await download();
+    expect(gitAsked.at(-1)?.token).toBe(github.tokens.read);
   });
 
   it("stops a download that GitHub says is too large, before it begins", async () => {

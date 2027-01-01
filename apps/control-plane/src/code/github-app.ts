@@ -86,6 +86,11 @@ export class GitHubApp {
     return (await created).token;
   }
 
+  /** Makes the next use get a new token. One ends early when the app is taken off the repo. */
+  forgetToken(repo: RepoView, access: Access): void {
+    this.#tokens.delete(`${access} ${nameOf(repo)}`);
+  }
+
   /** About how many bytes the repo takes up at GitHub, with all of its branches. */
   async sizeOf(repo: RepoView): Promise<number> {
     const { size } = z
@@ -104,8 +109,7 @@ export class GitHubApp {
   ): Promise<GitHubAnswer> {
     const token = await this.token(repo, access);
     const answer = await this.#send(token, method, `/repos/${nameOf(repo)}${path}`, body);
-    // The app may have been taken off the repo and put back, which ends its tokens.
-    if (answer.status === 401) this.#tokens.delete(`${access} ${nameOf(repo)}`);
+    if (answer.status === 401) this.forgetToken(repo, access);
     return answer;
   }
 
