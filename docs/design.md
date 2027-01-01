@@ -331,7 +331,7 @@ Looking something up counts against the attempt too. It holds $0.15 while it is 
 
 ### Models and cost
 
-Tests of the harness's own mechanics use Claude Haiku 5.5, and real planning and coding start with Claude Sonnet 5.6. A 40-step task is estimated at about $0.05 on Haiku and $0.80 on Sonnet. That assumes 60,000 cached tokens read per step, plus 100,000 tokens written to the cache and 30,000 tokens of output in total. In the first real runs, on a small app with Haiku, a bug fix took 8 requests and cost $0.004, and a small feature took 14 requests and cost $0.019. For as many steps, the estimate gives $0.010 and $0.018. Looking something up is estimated at $0.03, mostly for the searches, and has not been measured yet.
+Tests of the harness's own mechanics use Claude Haiku 5.5, and real planning and coding start with Claude Sonnet 5.6. A 40-step task is estimated at about $0.05 on Haiku and $0.80 on Sonnet. That assumes 60,000 cached tokens read per step, plus 100,000 tokens written to the cache and 30,000 tokens of output in total. In the first real runs, on a small app with Haiku, a bug fix took 8 requests and cost $0.004, and a small feature took 14 requests and cost $0.019. For as many steps, the estimate gives $0.010 and $0.018. Looking something up is estimated at $0.03, mostly for the searches. The first two real lookups cost $0.013 and $0.014, with one search each.
 
 Stage 1 replaces these estimates with measurements. The $1 default suits development, so a run with several Sonnet tasks will need a higher limit, set when its plan is approved. Even one Sonnet task can need $1.50, because its last request has to fit in full.
 

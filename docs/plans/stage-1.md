@@ -148,7 +148,7 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
   - Questions are short, checked for known secrets, and recorded with the pages that were read. The cost counts against the run's budget.
   - Done when: a question gets an answer with its sources, an address made up by the agent is never opened, a question that holds a known secret is refused, the cost shows in the run's spending, and the reader has no access to the repo. Each has a test.
   - Spends tokens: agree an amount first.
-  - Built, and tested with a pretend API ([decision 27](../decisions/0027-web-reader.md)). `pnpm try:lookup` asks the real one three questions. A person runs it, and it has not been run yet. Up to $0.50 was agreed for it.
+  - Built, and tested with a pretend API ([decision 27](../decisions/0027-web-reader.md)). `pnpm try:lookup` asks the real one three questions. A person ran it on January 1, 2027, and all three passed for $0.028, of the $0.50 agreed. The two real questions cost $0.013 and $0.014, and the made-up address stayed closed. For the one about Node.js, the reader could not open the official docs, said so, and answered from other sites. No real agent has used `look_up` yet.
   - Nothing writes the three settings yet: the sites, the whole web, and how many questions an attempt may ask, where 0 means off. A screen for them is part of task 12. It must say that one can go past the spending limit, and that their own API key pays for it. Task 15 can list sites with `lookupSites` in the program that `pnpm try:agent` uses.
 
 ### Brief to pull request
