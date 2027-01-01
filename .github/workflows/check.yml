@@ -12,10 +12,40 @@ concurrency:
   group: check-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Together these do what `pnpm check` does. Only `check`, the last one, says whether all of it
+# passed. test/check-workflow.test.ts fails if a job or a group of tests is left out.
 jobs:
-  check:
+  changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
+    outputs:
+      documents-only: ${{ steps.documents.outputs.documents-only }}
+    steps:
+      # GitHub merges a pull request into its base to check it. Two commits are enough to compare.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      # No test reads these documents. Anything else, or any doubt, runs every test.
+      - id: documents
+        shell: bash
+        run: |
+          only=false
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_BASE_REF" == main ]]; then
+            changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            if [[ -n "$changed" ]]; then only=true; fi
+            while IFS= read -r path; do
+              case "$path" in
+                README.md | CLAUDE.md | docs/*.md) ;;
+                *) only=false ;;
+              esac
+            done <<< "$changed"
+          fi
+          echo "documents-only=$only" >> "$GITHUB_OUTPUT"
+
+  code:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -26,6 +56,52 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @artisan/web exec playwright install --with-deps chromium-headless-shell
+      - run: pnpm check:code
+
+  tests:
+    needs: changes
+    if: needs.changes.outputs.documents-only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The projects in vitest.config.ts.
+        tests: [main, browser, docker, docker-agent, docker-provider]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - if: matrix.tests == 'main' || matrix.tests == 'browser'
+        run: pnpm --filter @artisan/web exec playwright install --with-deps chromium-headless-shell
       - run: pnpm db:up
-      - run: pnpm check
+      - run: pnpm test --project ${{ matrix.tests }}
+
+  # The one to require before a merge. GitHub counts a skipped job as passed, so this never skips.
+  check:
+    needs: [changes, code, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - id: result
+        if: always()
+        shell: bash
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          DOCUMENTS_ONLY: ${{ needs.changes.outputs.documents-only }}
+        run: |
+          echo "Results: $RESULTS. Documents only: $DOCUMENTS_ONLY."
+          for result in $RESULTS; do
+            case "$result" in
+              success) ;;
+              skipped) [[ "$DOCUMENTS_ONLY" == true ]] || exit 1 ;;
+              *) exit 1 ;;
+            esac
+          done
