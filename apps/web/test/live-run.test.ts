@@ -982,7 +982,7 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
       await next("p “Exported 0 times”");
       await next("label “Search”");
       // What a person typed into the app stays there.
-      await next("input “Customer”");
+      await next("input “Search”");
       for (let i = 1; i <= 40; i++) await next(`li “Customer ${String(i)}”`);
       const box = await outline(page).boundingBox();
       const stage = await page.locator("iframe").boundingBox();
@@ -1249,6 +1249,79 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
       await page.mouse.click((box?.x ?? 0) + 3, (box?.y ?? 0) + 3);
       await page.getByText("On button “Orders”").waitFor();
       await page.getByText("OrdersPage in src/orders-page.tsx:20").waitFor();
+    });
+
+    it("goes on after the words already written when another element is picked", async ({
+      page,
+    }) => {
+      const { frame } = await openRun(page);
+      await button(page, "Comment").click();
+      await page.mouse.click(...(await middleOf(frame.locator("h1"))));
+      const comment = page.getByLabel("Comment on this");
+      await comment.waitFor();
+      await page.keyboard.type("Make this bigger");
+      await page.mouse.click(...(await middleOf(frame.getByText("Exported 0 times"))));
+      await page.getByText("On p “Exported 0 times”").waitFor();
+      await page.keyboard.type(" and red");
+      expect(await comment.inputValue()).toBe("Make this bigger and red");
+    });
+
+    it("picks an icon as a whole, or the button that it is for", async ({ page }) => {
+      const { frame, app } = await openRun(page);
+      await app.evaluate(() => {
+        const icon = (attributes: string) =>
+          `<svg width="40" height="40" ${attributes}><g><rect width="40" height="40" /></g></svg>`;
+        document.querySelector("h1")?.insertAdjacentHTML(
+          "afterend",
+          `<button aria-label="Close">${icon('id="close"')}</button>
+           <a href="/help" title="Help">${icon('id="help"')}</a>
+           <button>Sort ${icon('id="up" aria-label="Upwards"')}</button>
+           ${icon('id="logo"')}`,
+        );
+      });
+      await button(page, "Comment").click();
+      const hint = page.getByRole("status").filter({ hasText: /“|arrow keys|^svg/ });
+      for (const [id, words] of [
+        ["#close", "button “Close”"],
+        ["#help", "a “Help”"],
+        ["#up", "svg “Upwards”"],
+        ["#logo", /^svg, /],
+      ] as const) {
+        await page.mouse.move(...(await middleOf(frame.locator(id))));
+        await hint.filter({ hasText: words }).waitFor({ timeout: 3000 });
+      }
+      // The arrow keys stop at the same things.
+      for (const words of ["svg “Upwards”", "button “Sort", "a “Help”", "button “Close”"]) {
+        await page.keyboard.press("ArrowUp");
+        await hint.filter({ hasText: words }).waitFor({ timeout: 3000 });
+      }
+    });
+
+    it("names a field by its label, and never by what was typed", async ({ page }) => {
+      const { frame, app } = await openRun(page);
+      await app.evaluate(() => {
+        document.querySelector("h1")?.insertAdjacentHTML(
+          "afterend",
+          `<label>Note <textarea id="around">typed</textarea></label>
+           <label for="email">Email</label><input id="email" value="typed" placeholder="Required">
+           <b id="city-name">City</b><select id="city" aria-labelledby="city-name">
+             <option>typed</option></select>
+           <input id="save" type="submit" value="Save order">
+           <input id="bare" value="typed">`,
+        );
+      });
+      await button(page, "Comment").click();
+      const hint = page.getByRole("status").filter({ hasText: /^(input|textarea|select)/ });
+      for (const [id, words] of [
+        ["#around", /^textarea “Note”/],
+        ["#email", /^input “Email”/],
+        ["#city", /^select “City”/],
+        ["#save", /^input “Save order”/],
+        ["#bare", /^input,/],
+      ] as const) {
+        await page.mouse.move(...(await middleOf(frame.locator(id))));
+        await hint.filter({ hasText: words }).waitFor({ timeout: 3000 });
+      }
     });
 
     it("says so when a page does not answer", async ({ page }) => {

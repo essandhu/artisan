@@ -25,6 +25,7 @@ interface Place {
 
 /** How long to wait for the source of a file, before answering without it. */
 const SOURCE_MS = 2000;
+const FIELDS = "input, textarea, select";
 /** What a person may want to point at with the keyboard, apart from anything with text of its own. */
 const CHOICES = "a, button, input, select, textarea, img, svg, video, canvas, [role], [tabindex]";
 
@@ -71,9 +72,24 @@ function elementAt(x: number, y: number): Element | null {
   let found = document.elementFromPoint(x, y);
   for (;;) {
     const inside = found?.shadowRoot?.elementFromPoint(x, y);
-    if (!inside || inside === found) return found;
+    if (!inside || inside === found) return found && wholeOf(found);
     found = inside;
   }
+}
+
+/**
+ * What a person means by a part of an image: all of it, or the button or link that it is the icon of.
+ * The source of an icon is often shared by every button that has it.
+ */
+function wholeOf(element: Element): Element {
+  let image: Element | null = null;
+  for (let at = element.closest("svg"); at; at = at.parentElement?.closest("svg") ?? null)
+    image = at;
+  if (!image) return element;
+  if (wordsOf(image)) return image;
+  for (let at = parentOf(image); at; at = parentOf(at))
+    if (at.matches("button, a, [role=button], [role=link]")) return at;
+  return image;
 }
 
 /** Also leads out of a web component, to the element that it belongs to. */
@@ -97,8 +113,7 @@ function step(by: 1 | -1): Element | null {
     (element) =>
       element === current ||
       ((element.matches(CHOICES) || hasOwnText(element)) &&
-        // Its parts say nothing that the whole image does not.
-        !element.parentElement?.closest("svg") &&
+        wholeOf(element) === element &&
         element.checkVisibility({ visibilityProperty: true }) &&
         element.getBoundingClientRect().width > 0),
   );
@@ -135,15 +150,39 @@ function scrollerFor({ x, y, byX, byY }: { x: number; y: number; byX: number; by
 
 /** What the element says to a person who looks at it. What they typed into it stays out. */
 function wordsOf(element: Element): string {
-  const label = ["aria-label", "alt", "placeholder", "title"]
-    .map((name) => element.getAttribute(name)?.trim())
-    .find(Boolean);
-  const isField = element.matches("input, textarea, select");
+  const isField = element.matches(FIELDS);
+  const label = [
+    element.getAttribute("aria-label"),
+    labelsOf(element),
+    // Nobody types what a button says.
+    element.matches("[type=submit], [type=button], [type=reset]") && element.getAttribute("value"),
+    ...["alt", "placeholder", "title"].map((name) => element.getAttribute(name)),
+  ].find((words) => words && words.trim() !== "");
   const shown = element instanceof HTMLElement && !isField ? element.innerText.trim() : "";
-  if (shown || label || isField) return short(shown || (label ?? ""), 200);
+  if (shown || label || isField) return short(shown || (label || "").trim(), 200);
   // A web component shows text that is in the page outside it.
   const root = element.getRootNode();
   return root instanceof ShadowRoot ? wordsOf(root.host) : "";
+}
+
+/** The text of its labels, without that of a field inside them. */
+function labelsOf(element: Element): string {
+  const labels = [
+    ...(element.ariaLabelledByElements ?? []),
+    ...((element as Partial<HTMLInputElement>).labels ?? []),
+  ];
+  return labels
+    .flatMap((label) => {
+      const texts = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+      const words: string[] = [];
+      while (texts.nextNode()) {
+        const { parentElement, nodeValue } = texts.currentNode;
+        if (!parentElement?.closest(FIELDS)) words.push(nodeValue ?? "");
+      }
+      return words;
+    })
+    .join(" ")
+    .trim();
 }
 
 const short = (text: string, maxLength: number) =>

@@ -24,6 +24,11 @@ export function CommentForm(props: {
   const { element, pickedAt, onClose, ...form } = props;
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    // It can start with words that were written about another element.
+    const field = box.current?.querySelector("textarea");
+    field?.setSelectionRange(field.value.length, field.value.length);
+  }, []);
+  useEffect(() => {
     box.current?.querySelector("textarea")?.focus();
   }, [pickedAt]);
   return (
