@@ -454,6 +454,25 @@ describe("starting a run", { timeout: 60_000 }, () => {
     await items(page, "Constraints").getByText("On a phone too? No.").waitFor();
   });
 
+  test("leaves a new question alone when the one that was answered is gone", async () => {
+    const page = await openPage();
+    const runId = await openBrief(page, "Another question");
+    await changeElsewhere(runId, { questions: [{ text: "On a phone?" }] });
+    await button(page, "Answer: On a phone?").click();
+    await field(page, "Your answer to").fill("No.");
+    await changeElsewhere(runId, {});
+    await changeElsewhere(runId, { questions: [{ text: "In which language?" }] });
+    await items(page, "Open questions").getByText("In which language?").waitFor();
+    await page.getByText("It was removed in the meantime.").waitFor();
+    await button(page, "Save").click();
+    await problem(page, "The brief was changed in the meantime");
+    await button(page, "Save").click();
+    await items(page, "Constraints").getByText("On a phone? No.").waitFor();
+    expect((await plane.readBrief(runId)).brief.questions).toMatchObject([
+      { text: "In which language?" },
+    ]);
+  });
+
   test("lets nobody type into a change that is being saved", async () => {
     const page = await openPage();
     const runId = await openBrief(page, "Slow save");

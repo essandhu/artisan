@@ -183,6 +183,7 @@ Task 12 was split into four parts on January 1, 2027, which are done in order. H
   - Needs: 12c
   - The mockup agreed for 12c has the settings screen. The start page then leads to it from where it names the web search setting, and every page gets links to the new screens and back ([decision 30](../decisions/0030-brief-screens.md)). Leaving the start page by any link, and coming back, must not lose what was typed or added. So far, also the link to the recorded runs empties it.
   - A run can pause at the monthly limit, which so far can be raised only through the API. Give it a control too.
+  - The message box of a running agent still cuts pasted text at 20,000 characters without saying so. Refuse it with its length, as the start page does.
   - The settings include a preview command and port ([decision 18](../decisions/0018-app-preview.md)), and those for looking things up: the sites, the whole web, and how many questions an attempt may ask, where 0 means off ([decision 27](../decisions/0027-web-reader.md)). The screen says that one lookup can go past the spending limit, with the amounts, and that the person's own API key pays.
   - Done when: a repo can be added and every setting changed there, and a setting that holds a secret is refused ([decision 12](../decisions/0012-api-and-secret-removal.md)).
 
