@@ -19,7 +19,7 @@
 - With more than six runs in view, in windows side by side, the next one says that it is not connected until another is hidden or closed. Its commands still work.
 - A hidden page does not learn that its run needs a person. Notifications would need one shared stream for all runs.
 - There is no list of runs yet, so a run is opened by its address.
-- The page cannot show the brief that it approves. The API has no way to read one until task 12.
+- The page cannot show the brief that it approves. The API can read one since task 12a, and the page shows it from task 12c.
 - A fake run ends with a made-up pull request, whose link leads nowhere real.
 - A fake agent lives in memory. After the program restarts, its run pauses and can go on with a new agent.
 

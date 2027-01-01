@@ -172,7 +172,7 @@ interface InputSource<K extends RunInput["kind"]> {
 }
 ```
 
-Every source produces the same brief material, marked with where it came from. Only text the person typed is trusted, and everything else is marked as outside data. Adding Figma later means writing one more source, with no change to planning.
+Every source produces the same brief material, marked with where it came from. Only text the person typed is trusted, and everything else is marked as outside data. Each item of a brief shows which source it quotes, if the harness finds the quoted words there. Otherwise it is marked as a suggestion, or as edited by a person. Adding Figma later means writing one more source, with no change to planning.
 
 ### Code transfer
 
@@ -234,7 +234,9 @@ The control plane serves its commands and events over HTTP, on localhost only un
 
 | Request | What it does |
 | --- | --- |
-| `POST /runs` | Creates a run |
+| `POST /runs` | Creates a run, and starts drafting its brief |
+| `GET /runs/{id}/brief` | Gives the newest version of the brief |
+| `POST /runs/{id}/brief` | Saves the next version, and names the one it replaces |
 | `POST /runs/{id}/approve` | Approves the brief version seen, with limits |
 | `POST /runs/{id}/messages` | Steers the run with a message, which can name an element of the preview |
 | `POST /runs/{id}/pause`, `/resume`, `/stop` | Asks the run to pause, resume or stop |
@@ -290,9 +292,9 @@ stateDiagram-v2
 | Every state except Pull request open | Stopped | `run.stopped` |
 
 - **Waiting for approval:** in stage 1 a person approves the brief and its limits, and the harness creates one task. From stage 4 the same state also covers the plan.
-- **Before approval:** only a brief-writer can start while the run is drafting, so no code is written until a person approves.
+- **Before approval:** only a brief-writer can start while the run is drafting, so no code is written until a person approves. It is one request to a model that sees only what the run was given. It has no tools and no sandbox, and does not see the repo ([decision 28](decisions/0028-brief-drafting.md)).
 - **Pausing and stopping:** a person can stop a run in any state until its pull request opens, and pause it while it is drafting, running or checking. The run counts as paused or stopped only once its agent has stopped, so nothing is running or spending. Until then it shows the request, and no new attempt or check starts.
-- **Late requests:** a stop replaces a pause. A pause is dropped if the draft finishes first. Once the harness has begun pushing the branch, it finishes opening the pull request ([decision 24](decisions/0024-integrator.md)).
+- **Late requests:** a stop replaces a pause. Either waits for the request that drafts a brief, because breaking it off could cost as much. A pause is dropped if that gives a brief. Once the harness has begun pushing the branch, it finishes opening the pull request ([decision 24](decisions/0024-integrator.md)).
 - **Resuming:** a run returns to the state it paused in. A run paused while checking can also go back to running, so the agent can fix a failure or act on a message. If a message is waiting, it goes back to running unless the person says otherwise, because a check would show the message to nobody.
 - **Failed checks:** the run goes back to running with the failure attached. When a check has failed three times since a person last stepped in, the run pauses instead.
 - **Agents that will not stop:** after 30 seconds the harness takes up to 10 more to read what the agent left, or longer if the connection to it fails, then destroys the sandbox. If it cannot confirm that the sandbox is gone, it keeps trying, and the run goes on showing the request.
@@ -323,9 +325,9 @@ The times and limits above are starting values to tune during stage 2.
 
 ### Budgets
 
-Every run has limits on money, time and number of sandboxes. The defaults are $1, 60 minutes and 8 sandboxes per run, and $20 per calendar month (UTC) across all runs, including tests of the harness itself. Reaching the monthly limit blocks new runs until someone raises it. The orchestrator reserves an attempt's budget before starting it, so parallel tasks cannot overspend together. Drafting the brief is an attempt too, so its cost is reserved and counted the same way. It warns at 80% and starts nothing new once the remaining budget is reserved. Any attempt that reaches its own limit saves and stops.
+Every run has limits on money, time and number of sandboxes. The defaults are $1, 60 minutes and 8 sandboxes per run, and $20 per calendar month (UTC) across all runs, including tests of the harness itself. Reaching the monthly limit blocks new runs until someone raises it. The orchestrator reserves an attempt's budget before starting it, so parallel tasks cannot overspend together. Drafting the brief is an attempt too, so its cost is reserved and counted the same way. But it is a single request, so it reserves only the most that one can cost, which is about $0.02 on Haiku and $0.35 on Sonnet ([decision 28](decisions/0028-brief-drafting.md)). It warns at 80% and starts nothing new once the remaining budget is reserved. Any attempt that reaches its own limit saves and stops.
 
-In stage 1 a run has one task, so an attempt reserves all that is left of the run's limit, or of the month's if that is less. What it does not spend is released when it ends. Minutes count agents and checks at work, not setup, time when the server was down, or time spent waiting for a person. A sandbox ends 30 minutes after the time that its agent was given, whatever that went on. So an agent also stops, and its work is saved, ten minutes before its sandbox ends. The egress proxy refuses a request whose highest possible cost does not fit in what the attempt has left, and the agent is then stopped. So an attempt never passes its limit, and ends with a little of it unused ([decision 22](decisions/0022-attempt-limits.md)). Budgets count what the proxy measured, even if an agent reports nothing. A request that never ended counts as the most it could have cost.
+In stage 1 a run has one task, so an attempt at it reserves all that is left of the run's limit, or of the month's if that is less. What it does not spend is released when it ends. Minutes count agents and checks at work, not drafting the brief, setup, time when the server was down, or time spent waiting for a person. A sandbox ends 30 minutes after the time that its agent was given, whatever that went on. So an agent also stops, and its work is saved, ten minutes before its sandbox ends. The egress proxy refuses a request whose highest possible cost does not fit in what the attempt has left, and the agent is then stopped. So an attempt never passes its limit, and ends with a little of it unused ([decision 22](decisions/0022-attempt-limits.md)). Budgets count what the proxy measured, even if an agent reports nothing. A request that never ended counts as the most it could have cost.
 
 Looking something up counts against the attempt too. It holds $0.15 while it is under way, and is refused if that does not fit, without stopping the agent. That amount is a guess and not a proven maximum, so a lookup is the one thing that could take an attempt past its limit. In theory that could be by about $5.50. Only one runs at a time for each run. Nothing more is looked up after one that went over, or whose cost is not known. The web app warns of this where a run is approved and under Usage ([decision 27](decisions/0027-web-reader.md)).
 

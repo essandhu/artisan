@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
   agentEventSchema,
+  toBrief,
   removeSecrets,
   removeSecretsFromJson,
   SandboxError,
@@ -9,10 +11,13 @@ import {
   type AgentRef,
   type AgentRunner,
   type AgentWork,
+  type Brief,
+  type BriefWriter,
   type CodeTransfer,
   type CredentialRef,
   type ExecRef,
   type Integrator,
+  type ModelLedger,
   type OutputChunk,
   type PullRequest,
   type PushedWork,
@@ -33,7 +38,9 @@ import {
   readArtifact,
   readAttemptSpending,
   readHandoff,
+  readInputs,
   readMessage,
+  readModelUse,
   readRun,
   readWaitingMessages,
   readWork,
@@ -43,7 +50,9 @@ import {
 
 import { toAgent } from "./agent-message.ts";
 import { AgentWords, type WordChunk } from "./agent-words.ts";
-import { withLimit } from "./problem.ts";
+import { briefText, sourcesText } from "./brief-text.ts";
+import { toSources } from "./inputs.ts";
+import { plainText, UnavailableError, withLimit, type Problem } from "./problem.ts";
 import { Reader } from "./reader.ts";
 import {
   logId,
@@ -58,6 +67,8 @@ export interface OutsideOptions {
   sandboxes: SandboxProvider;
   code: CodeTransfer;
   integrator: Integrator;
+  briefWriter: BriefWriter;
+  /** The model of the agents that do the work. */
   model: string;
   /** What each new sandbox is made from. */
   sandbox: Pick<SandboxSpec, "source" | "resources">;
@@ -127,6 +138,13 @@ export type CheckProgress =
   | { kind: "ended_early" }
   | { kind: "requested" };
 
+export type DraftedBrief =
+  | { outcome: "drafted"; brief: Brief }
+  | { outcome: "limit_reached" }
+  /** A person asked for a pause or a stop before the request was sent. */
+  | { outcome: "interrupted" }
+  | { outcome: "failed"; problem: Problem };
+
 export interface LeftByAgent {
   usage?: Extract<AgentEvent, { type: "usage" }>;
   transcript?: TranscriptRef;
@@ -163,6 +181,9 @@ export const mustStopAt = ({ startedAt, minutes }: StartedAttempt): number =>
 /** GitHub refuses a longer one. */
 const MAX_TITLE = 256;
 
+/** With enough digits for what a draft costs. */
+const cents = (microUsd: number) => `$${(microUsd / 1_000_000).toFixed(3)}`;
+
 const agentKey = (runId: string, attemptId: string) => `${runId}/${attemptId}`;
 
 /**
@@ -175,6 +196,7 @@ const agentKey = (runId: string, attemptId: string) => `${runId}/${attemptId}`;
 export class Outside {
   readonly #options: OutsideOptions;
   readonly #database: Queryable;
+  readonly #ledger: ModelLedger;
   /** Requests to a model from before this belong to a harness that is gone, and never end. */
   readonly #begunAt = new Date();
   /** Open streams of agents' events, by attempt, so that each batch need not start a new one. */
@@ -184,9 +206,76 @@ export class Outside {
   /** The same for the output of checks, by idempotency key, with the end of what each printed. */
   readonly #checks = new Map<string, { reader: Reader<OutputChunk>; log: Tail }>();
 
-  constructor(options: OutsideOptions, database: Queryable) {
+  constructor(options: OutsideOptions, database: Queryable, ledger: ModelLedger) {
     this.#options = options;
     this.#database = database;
+    this.#ledger = ledger;
+  }
+
+  get briefWriter(): BriefWriter {
+    return this.#options.briefWriter;
+  }
+
+  /**
+   * Has a brief drafted from what the run was given. Nothing tells a model's API that a request is a
+   * repeat. So once one was sent that may have cost something, this sends no other for the attempt.
+   */
+  async draftBrief(runId: string, attemptId: string): Promise<DraftedBrief> {
+    const failed = (message: string, reason: Problem["reason"] = "internal_error") =>
+      ({ outcome: "failed", problem: { reason, message: plainText(message, 1000) } }) as const;
+    const before = await readModelUse(this.#database, runId, attemptId);
+    if (before.spentMicroUsd + before.heldMicroUsd > 0) {
+      const held = before.heldMicroUsd;
+      const cost =
+        held > 0
+          ? ` What it cost is not known, so ${cents(held)} is counted, which is the most it can be.`
+          : "";
+      return failed(`The server stopped while the brief was being drafted.${cost}`);
+    }
+
+    const isRequested = async () => (await readRun(this.#database, runId)).requested !== null;
+    // Also before counting, because this may be another try after a long wait.
+    if (await isRequested()) return { outcome: "interrupted" };
+    const sources = toSources(await readInputs(this.#database, runId));
+    const { briefWriter } = this.#options;
+    const prepared = await briefWriter.prepare(sources);
+    if (!prepared.isReady) {
+      if (prepared.why === "unavailable") throw new UnavailableError(prepared.reason);
+      return prepared.why === "too_large"
+        ? failed(
+            `${prepared.reason} Stop this run, and start another with less.`,
+            "inputs_unusable",
+          )
+        : failed(prepared.reason);
+    }
+    if (await isRequested()) return { outcome: "interrupted" };
+    const { maxMicroUsd } = prepared;
+    const [id, chargedTo] = [randomUUID(), { runId, attemptId }];
+    const admission = await this.#ledger.start({
+      ...{ id, chargedTo, model: briefWriter.model, maxMicroUsd },
+    });
+    if (!admission.isAllowed) {
+      if (admission.reason !== "over_limit") return failed("The draft could not be paid for.");
+      await this.#ledger.refuse({ chargedTo, maxMicroUsd });
+      return { outcome: "limit_reached" };
+    }
+    const drafting = await prepared.send();
+    const { cost } = drafting;
+    await this.#ledger.end(id, cost).catch((error: unknown) => {
+      // The highest cost stays.
+      console.error("Could not save what a draft cost:", error);
+    });
+    if (drafting.outcome === "failed") {
+      if (drafting.isPassing) throw new UnavailableError(drafting.reason);
+      const isKnown = cost.microUsd === 0 || cost.tokens !== undefined;
+      return failed(
+        isKnown
+          ? drafting.reason
+          : `${drafting.reason} What it cost is not known, so ${cents(cost.microUsd)} is counted, which is the most it can be.`,
+      );
+    }
+    const brief = toBrief(drafting.draft, sources);
+    return brief ? { outcome: "drafted", brief } : failed("The draft had no goal in it.");
   }
 
   async createSandbox(
@@ -271,19 +360,19 @@ export class Outside {
 
   async startAgent(runId: string, attempt: StartedAttempt, sandbox: SandboxRef): Promise<AgentRef> {
     const { transcript, messages } = await readHandoff(this.#database, runId);
+    const brief = await readApprovedBrief(this.#database, runId);
     const work: AgentWork = {
       idempotencyKey: agentKey(runId, attempt.attemptId),
       role: "implementer",
       model: this.#options.model,
       instructions: [
-        await this.#task(runId),
+        await this.#task(runId, brief),
         ...messages
           // One sent since the attempt was recorded is steered to the agent instead.
           .filter(({ id, isDelivered }) => isDelivered || attempt.messages.includes(id))
           .map((message) => `Message from a person: ${toAgent(message)}`),
       ].join("\n\n"),
-      // Task 12 gives briefs a fixed shape. Until then the whole brief is in the instructions.
-      acceptanceCriteria: [],
+      acceptanceCriteria: brief.criteria.map(({ id, text }) => ({ id, text })),
       references: [],
       editablePaths: [],
       ...(transcript && { resumeFrom: transcript }),
@@ -292,8 +381,11 @@ export class Outside {
     return this.#options.runner.start(work, sandbox);
   }
 
-  async #task(runId: string): Promise<string> {
-    const brief = JSON.stringify(await readApprovedBrief(this.#database, runId), null, 2);
+  async #task(runId: string, approved: Brief): Promise<string> {
+    const brief = [
+      briefText(approved),
+      sourcesText(toSources(await readInputs(this.#database, runId))),
+    ].join("\n\n");
     // An agent sent to fix a check may have been cut off, and left work that no check has seen.
     const { commit, lastCheck } = await readWork(this.#database, runId);
     if (lastCheck?.result !== "failed") return `Do what this brief asks.\n\n${brief}`;

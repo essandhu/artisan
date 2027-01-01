@@ -149,14 +149,31 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
   - Done when: a question gets an answer with its sources, an address made up by the agent is never opened, a question that holds a known secret is refused, the cost shows in the run's spending, and the reader has no access to the repo. Each has a test.
   - Spends tokens: agree an amount first.
   - Built, and tested with a pretend API ([decision 27](../decisions/0027-web-reader.md)). `pnpm try:lookup` asks the real one three questions. A person ran it on January 1, 2027, and all three passed for $0.028, of the $0.50 agreed. The two real questions cost $0.013 and $0.014, and the made-up address stayed closed. For the one about Node.js, the reader could not open the official docs, said so, and answered from other sites. No real agent has used `look_up` yet.
-  - Nothing writes the three settings yet: the sites, the whole web, and how many questions an attempt may ask, where 0 means off. A screen for them is part of task 12. It must say that one can go past the spending limit, and that their own API key pays for it. Task 15 can list sites with `lookupSites` in the program that `pnpm try:agent` uses.
+  - Nothing writes the three settings yet: the sites, the whole web, and how many questions an attempt may ask, where 0 means off. A screen for them is part of task 12d. It must say that one can go past the spending limit, and that their own API key pays for it. Task 15 can list sites with `lookupSites` in the program that `pnpm try:agent` uses.
 
 ### Brief to pull request
 
-- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)) and can include a preview command and port ([decision 18](../decisions/0018-app-preview.md)) and the settings for looking things up, which need a screen ([decision 27](../decisions/0027-web-reader.md)). It cannot list runs either, so a live run is opened by its address. The live view approves a brief without showing it, and calls the work after the run's id, until the brief has a title.
+Task 12 was split into four parts on January 1, 2027, which are done in order. How briefs are drafted was agreed for all of them ([decision 28](../decisions/0028-brief-drafting.md)).
+
+- [x] **12a. Draft a brief from typed text.** Give briefs a fixed shape, add the drafting step with pause, stop, retry and a budget, and let the API read and edit a brief. Use the approved brief for the agent's task and criteria, and for the pull request's title.
   - Needs: 7c, 11c
-  - Done when: each input type produces a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
-  - Spends tokens.
+  - Done when: a typed request becomes a brief that can be edited and approved, and a restart during drafting neither loses the run nor hides a cost.
+  - Tested with a pretend API and a fake writer. No real model has drafted a brief yet, which `pnpm try:brief` in 12b is for.
+
+- [ ] **12b. Images, files and GitHub issues.** Draft from PNG, JPEG, WebP and GIF images, and from PDF and plain text files, of up to 5 MB each. Draft from an issue of the run's own repo, with its title, text and comments, but without its pictures. Mark quotes from images and PDFs as not checked. Put the originals in the agent's sandbox, outside the repo. Add `pnpm try:brief`.
+  - Needs: 12a
+  - Done when: each kind of input gives a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
+  - For private repos, the GitHub App needs permission to read issues.
+  - Spends tokens: the trial drafts from a text, a screenshot, a two-page PDF and an issue with a hidden instruction, once each with Haiku 5.5 and Sonnet 5.6. It is estimated at $0.25 and would stop at $0.50. The user has not approved this yet, so ask before running it.
+
+- [ ] **12c. Screens for a brief. Plan first.** Start a run, and read, edit and approve its brief, with the mouse or the keyboard. The live view approves a brief without showing it so far. Agree a mockup before starting.
+  - Needs: 12b
+  - Done when: the whole path from an idea to an approved brief works in the browser, by mouse and by keyboard, and shows where each item is from.
+
+- [ ] **12d. Screens for repos and runs.** Add a repo, change its settings, and list runs, which so far open only by their address.
+  - Needs: 12c
+  - The settings include a preview command and port ([decision 18](../decisions/0018-app-preview.md)), and those for looking things up: the sites, the whole web, and how many questions an attempt may ask, where 0 means off ([decision 27](../decisions/0027-web-reader.md)). The screen says that one lookup can go past the spending limit, with the amounts, and that the person's own API key pays.
+  - Done when: a repo can be added and every setting changed there, and a setting that holds a secret is refused ([decision 12](../decisions/0012-api-and-secret-removal.md)).
 
 - [x] **13a. Move code in and out of sandboxes. Plan first.** Implement `CodeTransfer` from `packages/core` with git: download a repo into a copy that the harness keeps, load a commit from it into a sandbox, and save an agent's files as a commit of the harness's own ([decision 23](../decisions/0023-code-transfer.md)).
   - Needs: 9a, 10
@@ -172,7 +189,7 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
   - Needs: 7a, 8
   - Done when: the preview updates as the agent edits, and its page cannot reach the web app's session or API.
   - Once there is a preview, runs show that tab instead of Changes, and on a phone it is above the activity. It has the buttons for phone width and full size from the approved mockup.
-  - A repo's settings hold the command that starts its app, and its port ([decision 18](../decisions/0018-app-preview.md)). Nothing writes those settings yet, which is part of task 12.
+  - A repo's settings hold the command that starts its app, and its port ([decision 18](../decisions/0018-app-preview.md)). Nothing writes those settings yet, which is part of task 12d.
 
 - [x] **14b. Comment on the preview. Plan first.** Let a person click an element in the preview and write what should change. Send it to the agent as a message that names the element, its file and its component.
   - Needs: 11c, 14
@@ -183,7 +200,7 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
 ### Finish
 
 - [ ] **15. Full run.** Turn a real issue in the sample app into a pull request and check all three "done when" items for the stage. Also run the same few issues with and without web lookup, to see how much it helps.
-  - Needs: 11c, 11d, 12, 13b, 14, 14b
+  - Needs: 11c, 11d, 12d, 13b, 14, 14b
   - Done when: the evidence is saved in the repo with private content removed, and measured costs replace the estimates in the design, and the results with and without web lookup are compared.
   - See how often agents look things up. Only then decide whether a person should be able to approve each lookup first ([decision 27](../decisions/0027-web-reader.md)).
   - Spends tokens.
@@ -203,7 +220,7 @@ Work through tasks 1 to 4 one at a time, because everything else depends on them
 | 8, then 9a, then 9b | 7b, then 7c |
 | 11a, 11b, 11c, 11d, with 13a, then 13b | 14, then 14b |
 
-Tasks 12, 15 and 16 are best done alone.
+Tasks 12a to 12d, 15 and 16 are best done alone.
 
 ## First after stage 1
 

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { briefEditSchema } from "./brief.ts";
 import { activeStatusSchema } from "./events.ts";
 import { runInputSchema } from "./input.ts";
 import { previewElementSchema } from "./preview-element.ts";
@@ -46,6 +47,8 @@ export const commandSchemas = {
     briefVersion: positive,
     limits: limitsSchema,
   }),
+  /** Saves a new version of the brief. */
+  brief: briefEditSchema,
   messages: z.strictObject({
     text: text(20_000),
     /** What it is about, when it was written on the preview. */

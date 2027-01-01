@@ -17,6 +17,7 @@ import { anthropicKey } from "@artisan/sandbox";
 import { expect, it, vi } from "vitest";
 
 import { examples } from "../../../packages/core/test/examples.ts";
+import { briefOf } from "../../../packages/core/test/brief-of.ts";
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
 import { PretendApi, runs, says } from "../../../packages/runner/test/pretend-api.ts";
 import { docker } from "../../../packages/sandbox/test/docker.ts";
@@ -47,7 +48,7 @@ async function leaveUnfinished(microUsd: number) {
       } as NewRunEvent),
     );
   await record("run.created", { repoId: "trial" });
-  await inTransaction(pool, (tx) => saveBrief(tx, runId, { goal: "Old work" }));
+  await inTransaction(pool, (tx) => saveBrief(tx, runId, briefOf("Old work")));
   await record("run.brief_ready", { briefVersion: 1 });
   await record("run.approved", { briefVersion: 1 });
   await record("task.created");

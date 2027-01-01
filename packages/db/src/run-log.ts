@@ -8,6 +8,7 @@ import {
   runEventSchema,
   type ActiveStatus,
   type AgentTextChunk,
+  type Brief,
   type NewRunEvent,
   type RunEvent,
   type RunState,
@@ -119,7 +120,7 @@ async function writeEvent(client: ClientBase, event: NewRunEvent): Promise<RunEv
 export async function saveBrief(
   transaction: Transaction,
   runId: string,
-  content: Record<string, unknown>,
+  content: Brief,
 ): Promise<number> {
   // Turned into JSON first, as it will be stored, so that no text is hidden in a date or a class.
   const cleaned = removeSecretsFromJson(JSON.parse(JSON.stringify(content)));

@@ -60,6 +60,7 @@ export const workOf = (kind: ActionKind): Work =>
 const PAUSED_AS: Record<PauseReason, string> = {
   requested: "Paused",
   question: "The agent has a question",
+  inputs_unusable: "Can’t draft a brief from this",
   run_limit: "Paused at its limit",
   month_limit: "Paused at the monthly limit",
   check_keeps_failing: "The check keeps failing",
@@ -104,7 +105,7 @@ export function whyLimited(usage: Usage, needs: PerLimit): string | null {
     return `The run has spent ${formatMoney(spentMicroUsd)} of its ${formatMoney(limits.microUsd)} limit. Raise the limit to continue.`;
   }
   if (short.time) {
-    return `The run has worked for its limit of ${plural(limits.minutes, "minute")}. Raise the limit to continue.`;
+    return `The run has less than a minute left of its limit of ${plural(limits.minutes, "minute")}. Raise the limit to continue.`;
   }
   if (short.sandboxes) {
     return `The run has used its limit of ${String(limits.sandboxes)} sandboxes. Raise the limit to continue.`;

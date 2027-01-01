@@ -81,7 +81,9 @@ export async function readRunBudget(database: Queryable, runId: string): Promise
        run.limit_sandboxes::float8 as sandbox_limit, money.spent, money.held,
        (select coalesce(sum(coalesce(ms, extract(epoch from
             coalesce(finished_at, clock_timestamp()) - started_at) * 1000)), 0)::float8
-          from (select started_at, finished_at, worked_ms as ms from attempt where run_id = $1
+          from (-- Without drafts. Each is one request with a time limit of its own.
+                select started_at, finished_at, worked_ms as ms from attempt
+                where run_id = $1 and role <> 'brief-writer'
                 union all
                 select started_at, finished_at, duration_ms from check_result where run_id = $1) work
        ) as worked_ms,

@@ -31,5 +31,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [25](0025-claude-agent.md) | Run the Claude agent as one command in its sandbox, and keep its transcript outside |
 | [26](0026-preview-comments.md) | Pick an element through a script in the app's page, and pass what the page says on as data |
 | [27](0027-web-reader.md) | Let Claude's own web tools do the looking up, in a request that holds only the question |
+| [28](0028-brief-drafting.md) | Draft a brief with one request that sees only its sources, and let the harness say where each item is from |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.

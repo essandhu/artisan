@@ -3,6 +3,7 @@ import {
   LEAST_ATTEMPT,
   MAX_LOOKUP_MS,
   type AttemptFailure,
+  type Brief,
   type FileChange,
   type NewRunEvent,
   type PauseReason,
@@ -20,6 +21,7 @@ import {
   endLostLookups,
   readAttemptSpending,
   readCheckCommand,
+  readDrafts,
   readMonthBudget,
   readRequester,
   readRunBudget,
@@ -29,6 +31,7 @@ import {
   readWaitingMessages,
   readWork,
   recordAgentText,
+  saveBrief,
   saveWorkedTime,
   recordRunEvent,
   wasWarned,
@@ -72,8 +75,11 @@ export const dollars = (microUsd: number): string => `$${(microUsd / 1_000_000).
 /** Also counts requests to a model that never ended, because they may have cost that much. */
 const usedMicroUsd = (run: Money): number => run.spentMicroUsd + run.heldMicroUsd;
 
-/** Says why no more work may start, if so. Without a month, money is not needed. */
-function whyLimited(run: RunBudget, month?: Money): Pause | undefined {
+/**
+ * Says why no more work may start, if so. Without a month, money is not needed. A draft needs no
+ * sandbox.
+ */
+function whyLimited(run: RunBudget, month?: Money, needsSandbox = true): Pause | undefined {
   if (month && moneyLeft(run) < LEAST_ATTEMPT_MICRO_USD) {
     return {
       reason: "run_limit",
@@ -89,10 +95,10 @@ function whyLimited(run: RunBudget, month?: Money): Pause | undefined {
   if (run.limits.minutes * 60_000 - run.workedMs < LEAST_ATTEMPT_MS) {
     return {
       reason: "run_limit",
-      explanation: `The run has worked for its limit of ${String(run.limits.minutes)} minutes. Raise the limit to continue.`,
+      explanation: `The run has less than a minute left of its limit of ${String(run.limits.minutes)} minutes. Raise the limit to continue.`,
     };
   }
-  if (run.sandboxes >= run.limits.sandboxes) {
+  if (needsSandbox && run.sandboxes >= run.limits.sandboxes) {
     return {
       reason: "run_limit",
       explanation: `The run has used its limit of ${String(run.limits.sandboxes)} sandboxes. Raise the limit to continue.`,
@@ -201,7 +207,90 @@ export interface StartedAttempt {
 }
 
 export type NextBuild =
-  { next: "nothing" } | { next: "check" } | { next: "attempt"; attempt: StartedAttempt };
+  | { next: "nothing" }
+  | { next: "draft" }
+  | { next: "check" }
+  | { next: "attempt"; attempt: StartedAttempt };
+
+export interface StartedDraft {
+  attemptId: string;
+  microUsd: number;
+}
+
+/** More than any draft takes, with every call and retry. */
+const DRAFT_MINUTES = 5;
+
+/**
+ * Reserves the money for drafting the brief. Unlike an agent, a draft is one request whose highest
+ * cost is known, so this leaves the rest of the month to other runs.
+ */
+export async function startDraft(
+  tx: Transaction,
+  runId: string,
+  { model, maxMicroUsd }: { model: string; maxMicroUsd: number },
+): Promise<StartedDraft | null> {
+  await lockMonth(tx);
+  const run = await lockRun(tx, runId);
+  if (run.status !== "drafting") return null;
+  if (run.requested) {
+    await settleRequest(tx, run);
+    return null;
+  }
+  const { count, last } = await readDrafts(tx, runId);
+  const budget = await readRunBudget(tx, runId);
+  const month = await readMonthBudget(tx);
+  const blocked =
+    (last?.outcome === "limit_reached"
+      ? await whyStillRefused(tx, runId, last.id, budget, month)
+      : undefined) ?? whyLimited(budget, month, false);
+  if (blocked) {
+    await pause(tx, run, blocked);
+    return null;
+  }
+  const attemptId = `draft-${String(count + 1)}`;
+  const microUsd = Math.min(moneyLeft(budget), moneyLeft(month), maxMicroUsd);
+  await recorder(
+    tx,
+    runId,
+  )({
+    type: "attempt.started",
+    attemptId,
+    payload: { role: "brief-writer", model, reservedMicroUsd: microUsd, minutes: DRAFT_MINUTES },
+  });
+  return { attemptId, microUsd };
+}
+
+export type DraftEnd = { outcome: "drafted"; brief: Brief } | AttemptEnd;
+
+/** Records how a draft ended, and offers the brief to a person if there is one. */
+export async function finishDraft(
+  tx: Transaction,
+  runId: string,
+  { attemptId }: StartedDraft,
+  end: DraftEnd,
+  workedMs: number,
+): Promise<void> {
+  await lockRun(tx, runId);
+  await recordMeasured(tx, runId, { attemptId });
+  await warnAboutSpend(tx, runId);
+  const ended = end.outcome === "drafted" ? ({ outcome: "completed" } as const) : end;
+  await recordAttemptEnd(tx, runId, { attemptId }, ended, workedMs);
+
+  const run = await lockRun(tx, runId);
+  // With a brief, the run waits for a person in any case, which is what a pause asks for.
+  if (end.outcome === "drafted" && run.requested !== "stop") {
+    const briefVersion = await saveBrief(tx, runId, end.brief);
+    await recorder(tx, runId)({ type: "run.brief_ready", payload: { briefVersion } });
+    return;
+  }
+  if (run.requested) {
+    await settleRequest(tx, run);
+    return;
+  }
+  const why =
+    end.outcome === "drafted" ? undefined : await whyPauseAfter(tx, runId, attemptId, end);
+  if (why) await pause(tx, run, why);
+}
 
 /** Decides what a running run does next, and reserves the money for it if that is an attempt. */
 export async function startBuild(
@@ -211,6 +300,7 @@ export async function startBuild(
 ): Promise<NextBuild> {
   await lockMonth(tx);
   const run = await lockRun(tx, runId);
+  if (run.status === "drafting") return { next: "draft" };
   // A stretch that began by resuming a check has nothing to build first.
   if (run.status === "checking") return { next: "check" };
   if (run.status !== "running") return { next: "nothing" };
@@ -710,7 +800,7 @@ export const logId = (checkId: string): string => `${checkId}-log`;
 function mustClose(run: RunView, stretch: number, isUnexpected: boolean): boolean {
   if (run.stretch !== stretch) return false;
   if (run.requested) return true;
-  return isUnexpected && (run.status === "running" || run.status === "checking");
+  return isUnexpected && ["drafting", "running", "checking"].includes(run.status);
 }
 
 /** What a sandbox is for. Each attempt or check has exactly one, so this gives it its key. */

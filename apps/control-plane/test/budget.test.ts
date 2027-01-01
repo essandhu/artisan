@@ -25,6 +25,7 @@ beforeAll(async () => {
     sandboxes: world.sandboxes,
     code: world.code,
     integrator: world.integrator,
+    briefWriter: world.briefWriter,
     timing: TIMING,
   });
 });
@@ -355,18 +356,33 @@ it("pauses when the run is out of sandboxes, and the check waits for more", asyn
 
 it("pauses when the run has worked for its limit of minutes", async () => {
   await runs.draft("minutes");
-  // An earlier attempt that ran for an hour.
+  // An earlier check that ran for an hour.
   await database.pool.query(
-    `insert into attempt (run_id, id, role, model, reserved_micro_usd, limit_minutes,
-       started_at, finished_at, outcome)
-     values ('minutes', 'old', 'brief-writer', 'fake', 0, 60,
-       clock_timestamp() - interval '1 hour', clock_timestamp(), 'completed')`,
+    `insert into check_result (run_id, id, command, commit, started_at, finished_at, result,
+       exit_code)
+     values ('minutes', 'old', 'true', $1, clock_timestamp() - interval '1 hour',
+       clock_timestamp(), 'passed', 0)`,
+    ["a".repeat(40)],
   );
   world.script("minutes", { attempts: [works()] });
   await runs.approve("minutes");
   const why = await runs.whyPaused("minutes");
   expect(why.reason).toBe("run_limit");
   expect(why.explanation).toContain("60 minutes");
+});
+
+it("does not count drafting, so that a run of one minute can still start an agent", async () => {
+  world.script("one-minute", { attempts: [works()] });
+  const limits = { ...DEFAULT_LIMITS, minutes: 1 };
+  await runs.draft("one-minute", limits);
+  await database.pool.query(
+    `update attempt set started_at = started_at - interval '2 minutes', worked_ms = 120000
+     where run_id = 'one-minute'`,
+  );
+  await runs.approve("one-minute", limits);
+  // The agent used some of the minute, so the check waits for more time.
+  expect(await runs.whyPaused("one-minute")).toMatchObject({ resumeTo: "checking" });
+  expect(await runs.find("one-minute", "attempt.started")).toHaveLength(1);
 });
 
 it("runs a check again after more time is allowed, if it ran out of time", async () => {

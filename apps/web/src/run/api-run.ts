@@ -237,7 +237,7 @@ const pause = (ms: number, signal: AbortSignal) =>
 
 type Request = {
   [K in keyof Commands]: { name: K; body: Commands[K] };
-}[Exclude<keyof Commands, "create" | "monthLimit">];
+}[Exclude<keyof Commands, "create" | "monthLimit" | "brief">];
 
 function toRequest(command: RunCommand): Request {
   switch (command.type) {
@@ -274,6 +274,8 @@ function whyRefused(command: RunCommand, code: string): string | null {
       return NOT_NOW[command.type];
     case "stale_brief":
       return "The brief has changed since. Look at it again before you approve it.";
+    case "old_brief":
+      return "This brief is from an older version of Artisan. Start a new run.";
     case "unknown_run":
       return "The control plane doesn’t have this run any more.";
     case "invalid_request":

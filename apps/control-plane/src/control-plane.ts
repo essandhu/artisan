@@ -1,12 +1,23 @@
-import type { ActiveStatus, Limits, PreviewElement, RunInput } from "@artisan/core";
+import {
+  editBrief,
+  type ActiveStatus,
+  type Brief,
+  type BriefEdit,
+  type Limits,
+  type PreviewElement,
+  type RunInput,
+} from "@artisan/core";
 import {
   inTransaction,
   joinTransaction,
   lockMonth,
   lockRun,
+  modelLedger,
   moneyLeft,
   noteCommand,
   readActiveRuns,
+  readApprovedBrief,
+  readBrief,
   readMessage,
   readMonthBudget,
   readRun,
@@ -16,6 +27,8 @@ import {
   recordRunEvent,
   refuseSecretIds,
   repoExists,
+  saveBrief,
+  StaleBriefError,
   setMonthLimit,
   runExists,
   type FeedItem,
@@ -27,6 +40,7 @@ import { DBOS } from "@dbos-inc/dbos-sdk";
 import { NodePostgresDataSource } from "@dbos-inc/node-pg-datasource";
 import { Pool } from "pg";
 
+import { requireSupported } from "./inputs.ts";
 import { Outside, type OutsideOptions, type Timing } from "./outside.ts";
 import { Previews, type OpenPreview } from "./previews.ts";
 import { dollars, LEAST_ATTEMPT_MICRO_USD, system } from "./records.ts";
@@ -34,7 +48,7 @@ import { RunWorkflow } from "./run-workflow.ts";
 import type { Transact } from "./transact.ts";
 import { sourceVersion } from "./version.ts";
 
-/** Eight sandboxes cover drafting and three rounds of building and checking, with one spare. */
+/** Eight sandboxes cover three rounds of building and checking, with two spare. */
 export const DEFAULT_LIMITS: Limits = { microUsd: 1_000_000, minutes: 60, sandboxes: 8 };
 
 const DEFAULT_TIMING: Timing = {
@@ -67,7 +81,7 @@ export class UnknownRepoError extends Error {
  * same command sent again with the same key does nothing. One that was refused can be sent again.
  */
 export interface ControlPlane {
-  /** The run's id is its idempotency key. */
+  /** The run's id is its idempotency key. Drafting its brief starts at once. */
   createRun(run: {
     runId: string;
     userId: string;
@@ -84,6 +98,10 @@ export interface ControlPlane {
     /** What it is about, when it was written on the preview. */
     element?: PreviewElement;
   }): Promise<void>;
+  /** The newest version of the run's brief. */
+  readBrief(runId: string): Promise<{ version: number; brief: Brief }>;
+  /** Saves the next version, while the brief waits for approval. */
+  editBrief(key: string, edit: { runId: string; userId: string } & BriefEdit): Promise<void>;
   approveRun(
     key: string,
     approval: { runId: string; userId: string; briefVersion: number; limits: Limits },
@@ -145,7 +163,7 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
   const source = new NodePostgresDataSource("artisan", { connectionString: databaseUrl });
   const transact: Transact = (name, work) =>
     source.runTransaction(() => joinTransaction(source.client, work), { name });
-  const outside = new Outside({ ...options, timing }, pool);
+  const outside = new Outside({ ...options, timing }, pool, modelLedger(pool));
   const previews = new Previews(options.sandboxes, outside, pool, timing);
   const run = new RunWorkflow(outside, transact, {
     model,
@@ -162,11 +180,11 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
 
   /** Waits for the workflow that is ending the work, then checks that it did. */
   const settle = DBOS.registerWorkflow(
-    async (runId: string, stretch: number, hasWorker: boolean) => {
+    async (runId: string, stretch: number) => {
       // DBOS would wait for ever for a workflow that was never started. A worker that is about to
       // start gets a moment. One that starts later still finds the request.
       let exists = false;
-      for (let tries = 0; hasWorker && !exists && tries < WORKER_TRIES; tries++) {
+      for (let tries = 0; !exists && tries < WORKER_TRIES; tries++) {
         if (tries > 0) await DBOS.sleepms(timing.retryMs);
         exists = (await DBOS.getWorkflowStatus(workerId({ id: runId, stretch }))) !== null;
       }
@@ -219,8 +237,10 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
           runId,
           actor: system,
           taskId: "task-1",
-          // Task 12 gives briefs a fixed shape, and so a better title.
-          payload: { title: `Work for ${runId}`, branch: `artisan/${runId}` },
+          payload: {
+            title: (await readApprovedBrief(tx, runId)).title,
+            branch: `artisan/${runId}`,
+          },
         });
         return seq;
       });
@@ -242,10 +262,9 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
       const type = stopsNow ? "run.stopped" : event;
       const actor = user(userId);
       await recordRunEvent(tx, { type, version: 1, runId, actor, payload: {} });
-      // Approving or resuming into any other state starts a worker, if perhaps a moment later.
-      return stopsNow ? null : { stretch, hasWorker: status !== "drafting" };
+      return stopsNow ? null : { stretch };
     });
-    if (settling) await DBOS.startWorkflow(settle)(runId, settling.stretch, settling.hasWorker);
+    if (settling) await DBOS.startWorkflow(settle)(runId, settling.stretch);
   };
   const pause = DBOS.registerWorkflow(
     (key: string, { runId, userId }: Of<"pauseRun">) =>
@@ -275,8 +294,7 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
         });
         return { target, stretch: seq };
       });
-      // Task 12 adds the workflow that drafts a brief.
-      if (resumed && resumed.target !== "drafting") await startWork(runId, resumed.stretch);
+      if (resumed) await startWork(runId, resumed.stretch);
     },
     { name: "resume" },
   );
@@ -347,6 +365,11 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
       const worker = await DBOS.getWorkflowStatus(workerId(active));
       if (worker ? isCurrent(worker) && isUnfinished(worker.status) : willStart.has(active.id))
         continue;
+      // Creating a run and starting its worker are two steps, and the server may stop between them.
+      if (!worker && active.status === "drafting" && active.stretch === 0 && !active.requested) {
+        await startWork(active.id, 0);
+        continue;
+      }
       const why =
         worker && !isCurrent(worker)
           ? "The server restarted with different code, so this work could not continue."
@@ -358,10 +381,10 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
   }
 
   return {
-    // These two store text that a person typed, so they do not go through DBOS. Nothing follows
-    // from them, so one transaction is enough.
-    createRun: ({ runId, userId, repoId, inputs, limits = DEFAULT_LIMITS }) =>
-      inTransaction(pool, async (tx) => {
+    // These store text that a person typed, so they do not go through DBOS.
+    async createRun({ runId, userId, repoId, inputs, limits = DEFAULT_LIMITS }) {
+      requireSupported(inputs);
+      await inTransaction(pool, async (tx) => {
         await lockMonth(tx);
         if (await runExists(tx, runId)) return;
         if (!(await repoExists(tx, repoId))) {
@@ -379,6 +402,31 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
           runId,
           actor: user(userId),
           payload: { repoId, inputs, limits },
+        });
+      });
+      // Also when the run exists already, because the server may have stopped right here. A worker
+      // that has been started is not started again.
+      const { status, stretch } = await readRun(pool, runId);
+      if (status === "drafting" && stretch === 0) await startWork(runId, 0);
+    },
+    readBrief: (runId) => readBrief(pool, runId),
+    editBrief: (key, { runId, userId, ...edit }) =>
+      inTransaction(pool, async (tx) => {
+        await lockRun(tx, runId);
+        if (!(await noteCommand(tx, `edit-brief/${key}`))) return;
+        const { version: replaces, brief } = await readBrief(tx, runId);
+        if (edit.briefVersion !== replaces) {
+          throw new StaleBriefError(
+            `This edit is for brief version ${String(edit.briefVersion)}, but the latest is ${String(replaces)}`,
+          );
+        }
+        const version = await saveBrief(tx, runId, editBrief(brief, edit));
+        await recordRunEvent(tx, {
+          type: "brief.edited",
+          version: 1,
+          runId,
+          actor: user(userId),
+          payload: { version, replaces },
         });
       }),
     steerRun: ({ runId, userId, messageId, text, element }) =>

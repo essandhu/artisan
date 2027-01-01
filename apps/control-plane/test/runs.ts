@@ -1,14 +1,7 @@
 import type { Limits, RunEvent } from "@artisan/core";
 import type { ControlPlane } from "@artisan/control-plane";
 import { DEFAULT_LIMITS } from "@artisan/control-plane";
-import {
-  inTransaction,
-  readRun,
-  readRunEvents,
-  recordRunEvent,
-  saveBrief,
-  type RunView,
-} from "@artisan/db";
+import { readRun, readRunEvents, type RunView } from "@artisan/db";
 import type { Pool } from "pg";
 import { expect } from "vitest";
 
@@ -19,6 +12,10 @@ export const useRuns = (pool: Pool, plane: () => ControlPlane) => {
   const status = async (runId: string) => (await readRun(pool, runId)).status;
   const events = (runId: string): Promise<RunEvent[]> => readRunEvents(pool, runId);
 
+  /** What most tests are about: everything after the brief. `drafts.test.ts` looks at drafting. */
+  const withoutDraft = async (runId: string) =>
+    (await events(runId)).filter(({ attemptId }) => !attemptId?.startsWith("draft-"));
+
   const until = async (what: string, check: () => Promise<boolean>, waitMs = 15_000) => {
     const deadline = performance.now() + waitMs;
     while (!(await check())) {
@@ -28,37 +25,28 @@ export const useRuns = (pool: Pool, plane: () => ControlPlane) => {
   };
   const untilEvent = async (runId: string, type: RunEvent["type"], times = 1) => {
     await until(`${runId} has ${String(times)} ${type}`, async () => {
-      return (await events(runId)).filter((event) => event.type === type).length >= times;
+      return (await withoutDraft(runId)).filter((event) => event.type === type).length >= times;
     });
   };
   const untilStatus = (runId: string, wanted: RunView["status"]) =>
     until(`${runId} is ${wanted}`, async () => (await status(runId)) === wanted);
 
-  /** Gives a run that is drafting a brief to approve. Task 12 adds the workflow that does this. */
-  const offerBrief = (
-    runId: string,
-    content: Record<string, unknown> = { goal: "Add CSV export" },
-  ) =>
-    inTransaction(pool, async (tx) => {
-      const briefVersion = await saveBrief(tx, runId, content);
-      await recordRunEvent(tx, {
-        type: "run.brief_ready",
-        version: 1,
-        runId,
-        actor: { kind: "system", id: "test" },
-        payload: { briefVersion },
-      });
-    });
-  /** Creates a run in its own repo, with a brief waiting for approval. */
-  const draft = async (runId: string, limits: Limits = DEFAULT_LIMITS) => {
-    await pool.query(
+  const addRepo = (runId: string) =>
+    pool.query(
       `insert into repo (id, owner, name, default_branch, check_command)
        values ($1, 'acme', $1, 'main', $2) on conflict do nothing`,
       [runId, `pnpm check ${runId}`],
     );
-    const inputs = [{ kind: "text" as const, text: "Add CSV export" }];
+  /** Creates a run in its own repo, from this text, and waits for nothing. */
+  const create = async (runId: string, text: string, limits: Limits = DEFAULT_LIMITS) => {
+    await addRepo(runId);
+    const inputs = [{ kind: "text" as const, text }];
     await plane().createRun({ runId, userId, repoId: runId, inputs, limits });
-    await offerBrief(runId);
+  };
+  /** Creates a run whose brief is drafted and waits for approval. */
+  const draft = async (runId: string, limits?: Limits) => {
+    await create(runId, "Add CSV export", limits);
+    await untilStatus(runId, "awaiting_approval");
   };
   const approve = (runId: string, limits: Limits = DEFAULT_LIMITS) =>
     plane().approveRun(`${runId}-approve`, { runId, userId, briefVersion: 1, limits });
@@ -75,7 +63,7 @@ export const useRuns = (pool: Pool, plane: () => ControlPlane) => {
     until,
     untilEvent,
     untilStatus,
-    offerBrief,
+    create,
     draft,
     approve,
     begin,
@@ -90,10 +78,10 @@ export const useRuns = (pool: Pool, plane: () => ControlPlane) => {
     limitMonth: (microUsd: number) => plane().changeMonthLimit(key(), { userId, microUsd }),
 
     async types(runId: string) {
-      return (await events(runId)).map((event) => event.type);
+      return (await withoutDraft(runId)).map((event) => event.type);
     },
     async find<T extends RunEvent["type"]>(runId: string, type: T) {
-      return (await events(runId)).filter(
+      return (await withoutDraft(runId)).filter(
         (event): event is Extract<RunEvent, { type: T }> => event.type === type,
       );
     },

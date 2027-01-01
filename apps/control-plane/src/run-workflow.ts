@@ -20,6 +20,7 @@ import {
   closeUnfinishedWork,
   finishBuild,
   finishCheck,
+  finishDraft,
   finishPush,
   isRequested,
   readWorkToClose,
@@ -31,9 +32,11 @@ import {
   recordSandbox,
   startBuild,
   startCheck,
+  startDraft,
   startPush,
   type AttemptEnd,
   type CheckEnd,
+  type DraftEnd,
   type EndedSandbox,
   type KeptWork,
   type SandboxUse,
@@ -41,7 +44,7 @@ import {
 } from "./records.ts";
 import type { Transact } from "./transact.ts";
 
-type Next = "build" | "check" | "push" | "nothing";
+type Next = "draft" | "build" | "check" | "push" | "nothing";
 type CheckEnded = Exclude<CheckProgress, { kind: "running" }>;
 
 /** Any longer and a person would wonder whether the run is stuck. */
@@ -57,8 +60,9 @@ export interface WorkflowOptions {
 }
 
 /**
- * The work of one stretch: from an approval or resumption until its pull request is open, or the run
- * pauses or stops. It builds, checks, goes back to building when a check fails, and pushes the work
+ * The work of one stretch. The first drafts a brief and ends when a person has to approve it. Any
+ * other goes from an approval or resumption until its pull request is open, or the run pauses or
+ * stops. It builds, checks, goes back to building when a check fails, and pushes the work
  * once one passes.
  *
  * DBOS replays this after a restart, feeding it the saved result of each finished step. So it
@@ -83,6 +87,7 @@ export class RunWorkflow {
       let next: Next = "build";
       while (next !== "nothing") {
         if (next === "build") next = await this.#build(runId);
+        else if (next === "draft") next = await this.#draft(runId);
         else if (next === "check") next = await this.#check(runId);
         else next = await this.#push(runId);
       }
@@ -144,7 +149,8 @@ export class RunWorkflow {
     // exists. If the provider cannot say, its own time limit ends it, and no agent ever ran in it.
     const unrecorded: SandboxUse[] = [
       ...work.attempts
-        .filter(({ sandbox }) => !sandbox)
+        // Drafting a brief uses none.
+        .filter(({ sandbox, taskId }) => !sandbox && taskId !== null)
         .map(({ id, taskId }) => ({
           purpose: "agent" as const,
           workId: id,
@@ -213,6 +219,30 @@ export class RunWorkflow {
     if (!heard.ok || !heard.value) return;
     const left = heard.value;
     await this.#transact("record-heard", (tx) => recordLeft(tx, runId, attemptId, left));
+  }
+
+  /**
+   * Drafts the brief with one request to a model, and then waits for a person. A pause or a stop
+   * comes after the request, because one that is broken off costs as much and brings nothing.
+   */
+  async #draft(runId: string): Promise<Next> {
+    const draft = await this.#transact("start-draft", (tx) =>
+      startDraft(tx, runId, this.#outside.briefWriter),
+    );
+    if (!draft) return "nothing";
+    const drafted = await this.#retry(
+      "draft-brief",
+      () => this.#outside.draftBrief(runId, draft.attemptId),
+      // It ends by itself. Not waiting for that would leave its cost unknown.
+      { limitMs: Infinity },
+    );
+    const end: DraftEnd = !drafted.ok
+      ? failed(drafted.problem)
+      : drafted.value.outcome === "failed"
+        ? failed(drafted.value.problem)
+        : drafted.value;
+    await this.#transact("finish-draft", (tx) => finishDraft(tx, runId, draft, end, drafted.ms));
+    return "nothing";
   }
 
   async #build(runId: string): Promise<Next> {
@@ -564,7 +594,7 @@ export class RunWorkflow {
     name: string,
     work: () => Promise<T>,
     { tries = TRIES, limitMs }: { tries?: number; limitMs?: number } = {},
-  ): Promise<Result<T>> {
+  ): Promise<Result<T> & { ms: number }> {
     for (let failures = 1; ; failures++) {
       const result = await this.#step(name, work, limitMs);
       if (result.ok || failures >= tries) return result;

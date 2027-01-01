@@ -11,6 +11,7 @@ export interface Problem {
     | "service_unavailable"
     | "pull_request_blocked"
     | "no_progress"
+    | "inputs_unusable"
     | "internal_error"
   >;
   message: string;
@@ -21,11 +22,14 @@ export type Result<T> = { ok: true; value: T } | { ok: false; problem: Problem }
 /** Whether a person has to do something first, so that another try does not help. */
 export const needsPerson = (
   reason: Problem["reason"],
-): reason is "pull_request_blocked" | "no_progress" =>
-  reason === "pull_request_blocked" || reason === "no_progress";
+): reason is "pull_request_blocked" | "no_progress" | "inputs_unusable" =>
+  reason === "pull_request_blocked" || reason === "no_progress" || reason === "inputs_unusable";
+
+/** A service did not answer, and trying again later may work. */
+export class UnavailableError extends Error {}
 
 /** A call that took too long. It may still have its effect later. */
-class NoAnswerError extends Error {}
+class NoAnswerError extends UnavailableError {}
 
 /** Gives up on a call after `ms`, because one that hangs would hold up the run for good. */
 export async function withLimit<T>(work: () => Promise<T>, ms: number): Promise<T> {
@@ -52,7 +56,7 @@ export function toProblem(error: unknown): Problem {
     return { reason, message };
   }
   if (
-    error instanceof NoAnswerError ||
+    error instanceof UnavailableError ||
     error instanceof IntegratorError ||
     (error instanceof SandboxError && error.code === "unavailable")
   ) {

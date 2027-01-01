@@ -34,6 +34,8 @@ export type ActiveStatus = z.infer<typeof activeStatusSchema>;
 export const pauseReasonSchema = z.enum([
   "requested",
   "question",
+  /** The brief cannot be drafted from what the run was given. */
+  "inputs_unusable",
   "run_limit",
   "month_limit",
   "check_keeps_failing",
