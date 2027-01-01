@@ -8,6 +8,7 @@ import {
   type BriefWriter,
   type CodeTransfer,
   type Drafting,
+  type InputSource,
   type Integrator,
   type IntegratorErrorCode,
   type OutputChunk,
@@ -73,6 +74,8 @@ export function serveWorld(
       }
       case "draft":
         return sends.get(a)?.() ?? Promise.reject(new Error("There is no such draft"));
+      case "issue":
+        return world.issues.load(a);
       case "push":
         return integrator.push(a);
       case "open":
@@ -123,6 +126,7 @@ export function connectWorld(): {
   code: CodeTransfer;
   integrator: Integrator;
   briefWriter: BriefWriter;
+  issues: InputSource<"github-issue">;
 } {
   const waiting = new Map<number, (reply: Reply) => void>();
   let calls = 0;
@@ -178,6 +182,7 @@ export function connectWorld(): {
       push: (work) => call("push", work),
       openPullRequest: (work) => call("open", work),
     },
+    issues: { kind: "github-issue", load: (input) => call("issue", input) },
     briefWriter: {
       ...{ model: "fake-writer", maxMicroUsd: 200_000 },
       prepare: async (sources) => {

@@ -9,6 +9,7 @@ import { plainText } from "../problem.ts";
 /** What a token may do. A download never needs more than to read. */
 const PERMISSIONS = {
   read: { contents: "read", metadata: "read" },
+  issues: { issues: "read", metadata: "read" },
   write: { contents: "write", metadata: "read", pull_requests: "write" },
 } as const;
 export type Access = keyof typeof PERMISSIONS;

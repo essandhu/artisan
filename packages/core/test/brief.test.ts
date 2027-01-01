@@ -64,6 +64,19 @@ it.each([
   expect(goalFrom(quote, source)).toEqual({ kind: "suggested" });
 });
 
+it.each(["image", "pdf"] as const)("marks what is from an %s as unchecked", (type) => {
+  const sources = numbered([
+    {
+      ...{ source: { kind: "file", label: "design" }, trust: "outside" },
+      content: { type, mediaType: "any", bytes: new Uint8Array() },
+    },
+  ]);
+  const from = { kind: "unchecked", source: "s1" };
+  expect(goalFrom(" Save\n as ", "s1", sources)).toEqual({ ...from, quote: "Save as" });
+  expect(goalFrom("", "s1", sources)).toEqual(from);
+  expect(goalFrom("Save", "s2", sources)).toEqual({ kind: "suggested" });
+});
+
 it("accepts a short quote when it is the whole source", () => {
   expect(goalFrom("Dark UI", "s1", typed(" Dark UI\n"))).toMatchObject({ kind: "quoted" });
   expect(goalFrom("Dark", "s1", typed(" Dark UI\n"))).toEqual({ kind: "suggested" });

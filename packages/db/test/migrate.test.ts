@@ -17,6 +17,7 @@ it("applies each migration once, even when two servers start together", async ()
     "0007_model_refusals.sql",
     "0008_repo_hosts.sql",
     "0009_lookups.sql",
+    "0010_uploads.sql",
   ]);
   expect(await migrate(database.pool)).toEqual([]);
 
@@ -38,5 +39,6 @@ it("applies each migration once, even when two servers start together", async ()
     "run",
     "schema_migration",
     "task",
+    "upload",
   ]);
 });

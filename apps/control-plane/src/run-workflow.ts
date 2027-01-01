@@ -301,6 +301,10 @@ export class RunWorkflow {
       this.#outside.loadCode(runId, attempt.attemptId, sandbox, attempt.commit),
     );
     if (!loaded.ok) return failed(loaded.problem);
+    const added = await this.#retry("add-originals", () =>
+      this.#outside.addOriginals(runId, sandbox),
+    );
+    if (!added.ok) return failed(added.problem);
     // Loading can take minutes. Nothing that costs money starts after a person asked to stop.
     if (await this.#transact("read-request", (tx) => isRequested(tx, runId))) {
       return { outcome: "interrupted" };

@@ -20,7 +20,7 @@ import type {
 import { FakeAgentRunner, type RecordedAttempt } from "@artisan/runner";
 import { FakeSandboxProvider } from "@artisan/sandbox";
 
-import { PlainBriefWriter } from "./plain-brief-writer.ts";
+import { noIssues, PlainBriefWriter } from "./plain-brief-writer.ts";
 
 /** Where the fake repo keeps its app, which is a single page. */
 const PAGE = "index.html";
@@ -199,5 +199,6 @@ export function fakeWorld(attempt: RecordedAttempt, speed: number) {
     integrator,
     sandboxes,
     briefWriter: new PlainBriefWriter(() => delay(1000 / speed)),
+    issues: noIssues,
   };
 }

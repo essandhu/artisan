@@ -11,6 +11,7 @@
     "dev:fake": "node apps/control-plane/dev/start-fake.ts",
     "try:model": "node packages/sandbox/dev/try-model.ts",
     "try:lookup": "node packages/sandbox/dev/try-lookup.ts",
+    "try:brief": "node packages/sandbox/dev/try-brief.ts",
     "agent:image": "docker build --tag artisan-agent packages/runner/image",
     "try:agent": "node apps/control-plane/dev/try-agent.ts",
     "try:github": "node apps/control-plane/dev/try-github.ts",

@@ -1,4 +1,10 @@
-import { IntegratorError, removeSecrets, SandboxError, type PauseReason } from "@artisan/core";
+import {
+  InputError,
+  IntegratorError,
+  removeSecrets,
+  SandboxError,
+  type PauseReason,
+} from "@artisan/core";
 
 /**
  * Something outside the control plane that did not work, as plain data. DBOS stores what a step
@@ -55,7 +61,11 @@ export function toProblem(error: unknown): Problem {
     const reason = error.code === "no_changes" ? "no_progress" : "pull_request_blocked";
     return { reason, message };
   }
+  if (error instanceof InputError && error.code === "unusable") {
+    return { reason: "inputs_unusable", message };
+  }
   if (
+    error instanceof InputError ||
     error instanceof UnavailableError ||
     error instanceof IntegratorError ||
     (error instanceof SandboxError && error.code === "unavailable")

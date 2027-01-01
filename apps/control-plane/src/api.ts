@@ -15,6 +15,7 @@ import type { FeedItem, FeedPosition } from "@artisan/db";
 import { z } from "zod";
 
 import type { ControlPlane } from "./control-plane.ts";
+import { MAX_UPLOAD_BYTES } from "./inputs.ts";
 import { createPreviewGate, refuseUnread } from "./preview-gate.ts";
 import { plainText } from "./problem.ts";
 
@@ -37,8 +38,8 @@ export interface Api extends ApiAddresses {
   close(): Promise<void>;
 }
 
-/** Room for a run's largest allowed input. */
-const MAX_BODY_BYTES = 5_000_000;
+/** Room for a run's largest typed input, and for the largest upload. */
+const MAX_BODY_BYTES = MAX_UPLOAD_BYTES;
 /** An idle stream sends something this often, so that both ends notice a dead connection. */
 const HEARTBEAT_MS = 15_000;
 /** The longest wait before trying again to read events that could not be read. */
@@ -66,6 +67,7 @@ const REFUSALS: Record<string, [status: number, code: string]> = {
   NoBriefError: [404, "no_brief"],
   OldBriefError: [409, "old_brief"],
   UnsupportedInputError: [400, "unsupported_input"],
+  UnknownUploadError: [400, "unknown_upload"],
   MonthLimitError: [409, "month_limit"],
   SecretInIdError: [400, "invalid_request"],
 };
@@ -144,6 +146,14 @@ export async function startApi(options: ApiOptions): Promise<Api> {
       const run = await readBody(req, commandSchemas.create);
       await plane.createRun({ runId, userId, ...run });
       sendJson(res, 201, { runId });
+      return;
+    }
+    if (pathname === "/uploads") {
+      if (!allow("POST")) return;
+      const id = readKey(req);
+      const name = searchParams.get("name") ?? "";
+      const content = await readBytes(req);
+      sendJson(res, 201, await plane.upload({ id, name, content }));
       return;
     }
     if (pathname === "/month-limit") {
@@ -380,7 +390,7 @@ const readRunId = (id: string): string => parse(keySchema, id, "The run's id");
 const readPosition = (id: unknown): FeedPosition =>
   parse(positionSchema, id, "The last event seen");
 
-async function readBody<T extends z.ZodType>(req: IncomingMessage, schema: T): Promise<z.infer<T>> {
+async function readBytes(req: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   // Leaving the loop must not close the connection, because the answer still has to go out.
@@ -389,10 +399,15 @@ async function readBody<T extends z.ZodType>(req: IncomingMessage, schema: T): P
     if (size > MAX_BODY_BYTES) throw new HttpError(413, "too_large", "The request is too large");
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks);
+}
+
+async function readBody<T extends z.ZodType>(req: IncomingMessage, schema: T): Promise<z.infer<T>> {
+  const bytes = await readBytes(req);
   let body: unknown = {};
-  if (size > 0) {
+  if (bytes.length > 0) {
     try {
-      body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+      body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     } catch {
       throw new HttpError(400, "invalid_request", "The body must be JSON");
     }

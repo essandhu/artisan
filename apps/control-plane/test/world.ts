@@ -7,8 +7,10 @@ import {
   type AgentRunner,
   type AgentWork,
   type BriefWriter,
+  type BriefMaterial,
   type CodeTransfer,
   type Drafting,
+  type InputSource,
   type Integrator,
   type NumberedMaterial,
   type PreparedDraft,
@@ -164,6 +166,17 @@ export class World implements AgentRunner {
       this.pullRequests.set(branch, { number, title, body });
       await this.#scripts.get(repoId)?.afterOpening?.();
       return { number, url: `https://github.com/acme/${repoId}/pull/${String(number)}` };
+    },
+  };
+
+  /** What is in each issue, by its number, and how often each was read. */
+  readonly issuesAt = new Map<number, () => BriefMaterial[]>();
+  readonly issueReads: string[] = [];
+  readonly issues: InputSource<"github-issue"> = {
+    kind: "github-issue",
+    load: async ({ repo, number }) => {
+      this.issueReads.push(`${repo}#${String(number)}`);
+      return Promise.resolve(this.issuesAt.get(number)?.() ?? []);
     },
   };
 

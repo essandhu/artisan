@@ -184,6 +184,49 @@ it("works in the repo, reports it, and can be read again after a restart", async
   expect(api.requests).toHaveLength(3);
 });
 
+/** A PDF with this many pages, each saying which it is. */
+function pdfOf(pages: number): Buffer {
+  const numbers = Array.from({ length: pages }, (_, i) => i + 1);
+  const kids = numbers.map((n) => `${String(2 * n + 2)} 0 R`).join(" ");
+  const objects = [
+    "<</Type/Catalog/Pages 2 0 R>>",
+    `<</Type/Pages/Count ${String(pages)}/Kids[${kids}]>>`,
+    "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+    ...numbers.flatMap((n) => {
+      const words = `BT /F1 24 Tf 20 100 Td (Page ${String(n)}) Tj ET`;
+      const resources = "/Resources<</Font<</F1 3 0 R>>>>";
+      return [
+        `<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]${resources}/Contents ${String(2 * n + 3)} 0 R>>`,
+        `<</Length ${String(words.length)}>>stream\n${words}\nendstream`,
+      ];
+    }),
+  ];
+  let pdf = "%PDF-1.4\n";
+  const starts = objects.map((object, i) => {
+    const start = pdf.length;
+    pdf += `${String(i + 1)} 0 obj${object}endobj\n`;
+    return `${String(start).padStart(10, "0")} 00000 n \n`;
+  });
+  const size = String(objects.length + 1);
+  const table = `xref\n0 ${size}\n0000000000 65535 f \n${starts.join("")}`;
+  const end = `trailer<</Size ${size}/Root 1 0 R>>\nstartxref\n${String(pdf.length)}\n%%EOF\n`;
+  return Buffer.from(pdf + table + end);
+}
+
+it("can open the last pages of a long PDF that its run was given", async () => {
+  const path = "/tmp/artisan-inputs/s1.pdf";
+  const input = { file_path: path, pages: "11-12" };
+  api.answers = [[{ type: "tool_use", id: "t1", name: "Read", input }], [says("Done.")]];
+  const sandbox = await createSandbox();
+  await sandboxes.writeFiles(sandbox, [{ path, content: pdfOf(12) }]);
+  const events = await follow(await runner().start(workOf(), sandbox));
+  expect(events.find(({ type }) => type === "action_finished")).toMatchObject({ outcome: "ok" });
+  expect(events.at(-1)).toMatchObject({ outcome: "completed" });
+  expect(ledger.refused).toEqual([]);
+  // The model sees a picture of each page.
+  expect(saidToModel().match(/"media_type":"image\/\w+"/g)).toHaveLength(2);
+});
+
 it("finds no agent where none was started, and then none can start", async () => {
   const sandbox = await createSandbox();
   const work = workOf();

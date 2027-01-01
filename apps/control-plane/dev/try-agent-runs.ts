@@ -33,7 +33,7 @@ import { Pool } from "pg";
 
 import { git } from "../src/code/git.ts";
 import { hash } from "../src/code/repo-copies.ts";
-import { PlainBriefWriter } from "./plain-brief-writer.ts";
+import { noIssues, PlainBriefWriter } from "./plain-brief-writer.ts";
 
 export interface Trial {
   /** Names its files. */
@@ -142,6 +142,7 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
       ...{ databaseUrl, runner, sandboxes, code, integrator, model },
       // The issue is the brief, so that only the agent is tried here.
       briefWriter: new PlainBriefWriter(),
+      issues: noIssues,
       sandbox: {
         source: { kind: "image", name: image },
         resources: { cpus: 2, memoryGb: 4 },

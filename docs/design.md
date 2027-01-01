@@ -172,7 +172,9 @@ interface InputSource<K extends RunInput["kind"]> {
 }
 ```
 
-Every source produces the same brief material, marked with where it came from. Only text the person typed is trusted, and everything else is marked as outside data. Each item of a brief shows which source it quotes, if the harness finds the quoted words there. Otherwise it is marked as a suggestion, or as edited by a person. Adding Figma later means writing one more source, with no change to planning.
+Every source produces the same brief material, marked with where it came from. Only text the person typed is trusted, and everything else is marked as outside data. Each item of a brief shows which source it quotes, if the harness finds the quoted words there. What is said to be from an image or a PDF is marked as unchecked, because the harness cannot read those. Otherwise an item is marked as a suggestion, or as edited by a person. Adding Figma later means writing one more source, with no change to planning.
+
+Images and files are uploaded before the run is created, which then keeps them. An issue must be from the run's own repo. It is fetched once, with each comment as a source of its own, and kept as well. The agent finds the images and files in its sandbox, outside the repo ([decision 29](decisions/0029-images-files-and-issues.md)).
 
 ### Code transfer
 
@@ -215,7 +217,7 @@ interface RunEvent {
 
 Stage 1 has 30 event types, defined with their schemas in `packages/core/src/events.ts`. An event with a missing, unknown or invalid field is rejected.
 
-Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, artifact, applied command, agent text, model request and model refusal, in `packages/db/migrations`. The other records arrive with the features that need them.
+Stage 1 has tables for repo, run, brief, task, attempt, check result, event, monthly limit, upload, artifact, applied command, agent text, model request and model refusal, in `packages/db/migrations`. The other records arrive with the features that need them.
 
 - **One way to write:** `recordRunEvent` in `packages/db` locks the run, applies the event, updates the tables and adds the event to the log. The caller's transaction commits all of it or none.
 - **Order:** the lock makes writers to one run take turns, so `seq` has no gaps or repeats and times follow the same order.
@@ -226,7 +228,7 @@ Stage 1 has tables for repo, run, brief, task, attempt, check result, event, mon
 - **Live updates:** the browser streams a run's events from the first one and builds the current state from them. After a dropped connection it asks for what it missed, by the id of the last thing it has. Until it is connected again, the page says that it may be out of date. A page that nobody can see closes its stream, because browsers allow only a few.
 - **Replay:** the timeline applies the same events in order, so a recorded run plays in the browser with no backend.
 - **Agent text:** streamed words are grouped into short chunks of whole lines, and stored apart from the main log. Each has a fixed place among the events ([decision 15](decisions/0015-agent-text.md)). Full transcripts go to object storage.
-- **Privacy:** known secret patterns, and the exact keys that the harness holds, are removed before anything is stored, inside the functions that store it. What DBOS keeps is cleaned before it gets there.
+- **Privacy:** known secret patterns, and the exact keys that the harness holds, are removed before anything is stored, inside the functions that store it. What DBOS keeps is cleaned before it gets there. Secrets in an image or a PDF cannot be found, so they stay.
 
 ### API
 
@@ -234,6 +236,7 @@ The control plane serves its commands and events over HTTP, on localhost only un
 
 | Request | What it does |
 | --- | --- |
+| `POST /uploads?name=` | Keeps an image or a file for a day, and returns the input to create a run with |
 | `POST /runs` | Creates a run, and starts drafting its brief |
 | `GET /runs/{id}/brief` | Gives the newest version of the brief |
 | `POST /runs/{id}/brief` | Saves the next version, and names the one it replaces |
@@ -505,7 +508,7 @@ The harness treats everything inside a sandbox as untrusted, including the repo'
 | Pushed code runs in GitHub Actions before review | Work that changes a workflow or an action is not pushed ([decision 24](decisions/0024-integrator.md)) | Workflows also run scripts and tests that an agent can change, so those that run for `artisan/` branches should get no secrets that matter |
 | A preview page attacks the web app | Each preview has a site of its own, a sandboxed frame, a link that ends with its sandbox, and rules that let the page connect only to its own app ([decision 18](decisions/0018-app-preview.md)). What it says about an element that a person picks is checked for its form and quoted as data | Anyone on this machine who holds a live link can open it until then. A page can name the wrong element or file |
 
-- **GitHub access:** a GitHub App installed only on chosen repos. Sandboxes get no access, because the harness brings them the code. Downloads use a token that can only read. The integrator gets write access to code and pull requests, and not to GitHub Actions files ([decision 24](decisions/0024-integrator.md)).
+- **GitHub access:** a GitHub App installed only on chosen repos. Sandboxes get no access, because the harness brings them the code. Downloads use a token that can only read, and reading an issue uses one that can only read issues. The integrator gets write access to code and pull requests, and not to GitHub Actions files ([decision 24](decisions/0024-integrator.md)).
 - **Sign-in:** GitHub login with an allowlist of accounts.
 - **Claude API:** short-lived tokens where possible, from a CLI sign-in on a person's own computer and from Workload Identity Federation once hosted ([decision 20](decisions/0020-claude-api-sign-in.md)). The harness uses the CLI sign-in, or an API key if one is set.
 - **Test secrets:** a repo's tests may need values inside the sandbox. Only low-value test credentials belong there.

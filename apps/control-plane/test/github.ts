@@ -7,6 +7,7 @@ const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 20
 const TOKENS = {
   read: "ghs_read_notARealToken_0123456789",
   write: "ghs_write_notARealToken_012345",
+  issues: "ghs_issues_notARealToken_01234",
 };
 
 interface Pull {
@@ -33,6 +34,12 @@ export async function pretendGitHub(tipOf: (branch: string) => Promise<string | 
     /** In kilobytes, as GitHub says it. */
     size: 10,
     isInstalled: true,
+    /** Whether the app was given the right to read issues. */
+    mayReadIssues: true,
+    /** Whether anyone can read the repo. */
+    isPublic: false,
+    /** What is at each path after the repo's own, for reading issues. */
+    issues: new Map<string, unknown>(),
     /** What holds for main. */
     rules: [] as unknown[],
     tokenLastsMs: 3_600_000,
@@ -63,9 +70,19 @@ export async function pretendGitHub(tipOf: (branch: string) => Promise<string | 
     if (asked === "POST /app/installations/7/access_tokens") {
       if (!isSigned(token)) return send(401, { message: "Bad JWT" });
       state.granted.push(body);
-      const { contents } = body["permissions"] as { contents: "read" | "write" };
+      const { contents, issues } = body["permissions"] as Record<string, "read" | "write">;
+      if (issues && !state.mayReadIssues) {
+        return send(422, { message: "The permissions requested are not granted" });
+      }
       const expires = new Date(Date.now() + state.tokenLastsMs).toISOString();
-      return send(201, { token: state.tokens[contents], expires_at: expires });
+      return send(201, { token: state.tokens[contents ?? "issues"], expires_at: expires });
+    }
+    if (pathname.startsWith("/repos/acme/app/issues/")) {
+      if (token !== state.tokens.issues && !state.isPublic) {
+        return send(403, { message: "Resource not accessible by integration" });
+      }
+      const found = state.issues.get(pathname.replace("/repos/acme/app", ""));
+      return found === undefined ? send(404, { message: "Not Found" }) : send(200, found);
     }
     if (token !== state.tokens.read && token !== state.tokens.write)
       return send(401, { message: "Bad token" });

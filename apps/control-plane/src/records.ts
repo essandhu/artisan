@@ -217,8 +217,11 @@ export interface StartedDraft {
   microUsd: number;
 }
 
-/** More than any draft takes, with every call and retry. */
-const DRAFT_MINUTES = 5;
+/**
+ * More than a draft should take. It is tried up to five times, and each time the sign-in, the count
+ * and the request have a time limit of their own. This is only recorded, and nothing enforces it.
+ */
+const DRAFT_MINUTES = 30;
 
 /**
  * Reserves the money for drafting the brief. Unlike an agent, a draft is one request whose highest
