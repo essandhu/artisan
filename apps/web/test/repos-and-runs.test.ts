@@ -623,6 +623,19 @@ describe("repos and runs", { timeout: 60_000 }, () => {
     await runs.stop(runId);
   });
 
+  it("starts the app of an open run once its repo says how", async ({ page }) => {
+    const runId = randomUUID();
+    await runs.draft(runId);
+    world.script(runId, { attempts: [endless()], speed: "normal" });
+    await runs.approve(runId);
+    await page.goto(`${address}/runs/${runId}`);
+    await page.getByRole("tab", { name: "Preview" }).click();
+    await page.getByText("There’s no preview").waitFor();
+    await change(runId, { preview: { command: "pnpm dev", port: 3000 } });
+    await page.getByText("Starting the app").waitFor();
+    await runs.stop(runId);
+  });
+
   it("shows when the keyboard is on the repo of a run", async ({ page }) => {
     const runId = randomUUID();
     await runs.draft(runId);

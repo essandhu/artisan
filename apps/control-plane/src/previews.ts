@@ -57,8 +57,13 @@ interface App {
 
 /** Holds what a command prints first. */
 const MARK = "ARTISAN_PREVIEW_START";
-/** An id of the call that started the command, and the tag of the settings that it was for. */
-const MARKED = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-([0-9a-f]{32})$/;
+/**
+ * An id of the call that started the command, and the tag of the settings that it was for, on a
+ * line of their own. Before settings could change, there was no tag, and then it has to start anew.
+ */
+const MARKED = /(?:^|\n)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:-([0-9a-f]{32}))?)\n/;
+/** A shell can print a warning before the mark. What comes after this much is not looked at. */
+const MAX_START = 1000;
 /** The app has no time limit of its own. It ends with its sandbox. */
 const MAX_SECONDS = 24 * 60 * 60;
 /** How long one question waits for the app. The next one finds what came of it. */
@@ -101,19 +106,21 @@ export class Previews {
   async open(runId: string): Promise<OpenPreview> {
     await readRun(this.#database, runId);
     const settings = await readPreviewSettings(this.#database, runId);
+    // No real key may enter a sandbox. The run itself does not depend on this command.
+    const isRefused = settings !== null && hasSecret(settings.command);
+    if (!settings || isRefused) this.#end(runId);
     if (!settings) return { state: "none" };
     const { attempts } = await readUnfinishedWork(this.#database, runId);
     // An agent that drafts the brief changes nothing that could be seen.
     const attempt = attempts.find(({ taskId }) => taskId !== null);
     if (!attempt) return { state: "off" };
     if (!attempt.sandbox) return { state: "starting" };
-    // No real key may enter a sandbox. The run itself does not depend on this command.
-    if (hasSecret(settings.command)) return { state: "failed" };
+    if (isRefused) return { state: "failed" };
 
     const id = `${runId}/${attempt.id}`;
     const tag = tagOf(settings);
     let app = this.#apps.get(id);
-    if (app?.tag !== tag) {
+    if (app?.tag !== tag || app.gone.signal.aborted) {
       const old = app;
       old?.gone.abort();
       app = {
@@ -138,6 +145,11 @@ export class Previews {
     if (isExpired || !isAnswering || gone.signal.aborted) return { state: "starting" };
     // With other settings it is another app, so a page that shows the old one has to load it.
     return { state: "ready", id: `${id}/${tag}`, address, gone: gone.signal };
+  }
+
+  /** Ends the apps of a run. Each stays here until it has, so that the next one can wait for it. */
+  #end(runId: string): void {
+    for (const [id, { gone }] of this.#apps) if (id.startsWith(`${runId}/`)) gone.abort();
   }
 
   /** Stops following the apps. They go on in their sandboxes. */
@@ -190,7 +202,11 @@ export class Previews {
           tries++;
           // This may have ended long ago, before a restart or while nobody was looking. It says
           // nothing about whether the app would start now.
-          if (isFound) continue;
+          if (isFound) {
+            app.state = "starting";
+            app.isAnswering = false;
+            continue;
+          }
         } catch (error) {
           if (error instanceof SandboxError && error.code === "lost") return;
           logError(error);
@@ -222,18 +238,23 @@ export class Previews {
       while (!this.#closing.signal.aborted) {
         const item = await reader.next(1000);
         if (item?.done || item?.value.kind === "exit") break;
-        if (item && start.length < mark.length) {
-          start = (start + Buffer.from(item.value.data).toString("latin1")).slice(0, mark.length);
-          if (MARKED.exec(start)?.[1] === app.tag) app.state = "running";
+        if (item && start.length < MAX_START) {
+          start = (start + Buffer.from(item.value.data).toString("latin1")).slice(0, MAX_START);
         }
-        const tag = MARKED.exec(start)?.[1];
-        const isOutOfDate = app.gone.signal.aborted || (tag !== undefined && tag !== app.tag);
-        if (isOutOfDate && !isKilled) {
+        const marked = MARKED.exec(start);
+        const isOutOfDate = app.gone.signal.aborted || (marked !== null && marked[2] !== app.tag);
+        if (!isOutOfDate) {
+          // Without a mark by now, such as in a sandbox that cannot print one, it is taken as new.
+          if (marked || !item || start.length === MAX_START) app.state = "running";
+        } else if (!isKilled) {
+          app.state = "starting";
+          app.isAnswering = false;
           await withLimit(() => this.#sandboxes.kill(command), this.#timing.callMs);
           isKilled = true;
         }
       }
-      return MARKED.test(start) && start !== mark;
+      const found = MARKED.exec(start)?.[1];
+      return found !== undefined && found !== mark;
     } finally {
       reader.close();
     }
