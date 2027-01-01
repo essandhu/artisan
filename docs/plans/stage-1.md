@@ -163,7 +163,7 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
 - [x] **13b. Open pull requests.** Once the checks have passed, push a branch and open a pull request, ready for review, through a GitHub App ([decision 24](../decisions/0024-integrator.md)). The approach was agreed with 13a. The run workflow now goes on to the end.
   - Needs: 13a
   - Done when: failing checks block the pull request, a retry finds the existing one instead of opening another, and a push to main is refused.
-  - At the end, the user creates the app, adds a rule on the sample app's `main`, and runs `pnpm try:github`, which opens a small real pull request, tries again, and confirms the rule. It uses no model, and has not been run yet.
+  - At the end, the user creates the app, adds a rule on the sample app's `main`, and runs `pnpm try:github`, which opens a small real pull request, tries again, and confirms the rule. It uses no model. Tried on January 1, 2027 (UTC), on Windows: it opened one pull request, found the same one again, and found the rule on main.
   - Nothing outside the tests and that command makes a `GitHubApp` or a `GitHubIntegrator` yet. The program that task 11c adds for real runs needs both.
 
 - [x] **14. App preview.** Show the sandbox's running app inside the live view, in a sandboxed frame on a separate origin.
