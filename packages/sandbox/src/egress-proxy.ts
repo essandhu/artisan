@@ -24,6 +24,7 @@ import { text } from "node:stream/consumers";
 
 import {
   holdSecrets,
+  isHostName,
   limitRefusal,
   type ChargedTo,
   type LookupResult,
@@ -800,8 +801,7 @@ function forwarded(headers: IncomingHttpHeaders): IncomingHttpHeaders {
 
 /** Whole names only, so that a list says exactly what can be reached. An IP address is not a name. */
 function requireHost(host: string): void {
-  const label = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
-  if (host.length <= 253 && new RegExp(`^(?:${label}\\.)+(?=[a-z])${label}$`).test(host)) return;
+  if (isHostName(host)) return;
   throw new Error(`"${host}" is not a host that can be listed, such as registry.npmjs.org`);
 }
 

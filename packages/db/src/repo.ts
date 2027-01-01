@@ -1,6 +1,14 @@
-import type { LookupScope, RepoSummary } from "@artisan/core";
+import {
+  hasSecret,
+  removeSecretsFromJson,
+  type LookupScope,
+  type NewRepo,
+  type RepoDetails,
+  type RepoSettings,
+  type RepoSummary,
+} from "@artisan/core";
 
-import type { Queryable } from "./transaction.ts";
+import type { Queryable, Transaction } from "./transaction.ts";
 
 export interface RepoView {
   id: string;
@@ -66,6 +74,107 @@ export async function readRepo(database: Queryable, repoId: string): Promise<Rep
   const [repo] = rows;
   if (!repo) throw new Error(`There is no repo ${repoId}`);
   return repo;
+}
+
+export class UnknownRepoError extends Error {
+  override readonly name = "UnknownRepoError";
+}
+/** The settings changed after the person last saw them. */
+export class StaleRepoError extends Error {
+  override readonly name = "StaleRepoError";
+}
+export class RepoExistsError extends Error {
+  override readonly name = "RepoExistsError";
+}
+/** Settings reach sandboxes and are kept for good, so one that holds a secret is not saved at all. */
+export class SecretInSettingsError extends Error {
+  override readonly name = "SecretInSettingsError";
+}
+
+export async function readRepoDetails(database: Queryable, repoId: string): Promise<RepoDetails> {
+  const { rows } = await database.query<RepoDetails>(
+    `select id, owner, name, version, jsonb_build_object(
+         'defaultBranch', default_branch,
+         'checkCommand', check_command,
+         'preview', case when preview_command is not null
+           then jsonb_build_object('command', preview_command, 'port', preview_port) end,
+         'allowedHosts', allowed_hosts,
+         'lookups', jsonb_build_object('sites', lookup_sites, 'isWholeWeb', lookup_whole_web,
+           'perAttempt', lookups_per_attempt)) as settings
+     from repo where id = $1`,
+    [repoId],
+  );
+  const [repo] = rows;
+  if (!repo) throw new UnknownRepoError("There is no repo with this id");
+  return repo;
+}
+
+function refuseSecrets(settings: RepoSettings): void {
+  const fields = Object.values({
+    branch: settings.defaultBranch,
+    check: settings.checkCommand,
+    preview: settings.preview?.command ?? "",
+  });
+  const isChanged = JSON.stringify(removeSecretsFromJson(settings)) !== JSON.stringify(settings);
+  if (isChanged || fields.some(hasSecret)) {
+    throw new SecretInSettingsError(
+      "These settings seem to hold a secret, such as a key or a password, so they were not saved. Agents can read them.",
+    );
+  }
+}
+
+const COLUMNS = `default_branch, check_command, preview_command, preview_port, allowed_hosts,
+  lookup_sites, lookup_whole_web, lookups_per_attempt`;
+const valuesOf = ({
+  defaultBranch,
+  checkCommand,
+  preview,
+  allowedHosts,
+  lookups,
+}: RepoSettings) => [
+  ...[defaultBranch, checkCommand, preview?.command ?? null, preview?.port ?? null, allowedHosts],
+  ...[lookups.sites, lookups.isWholeWeb, lookups.perAttempt],
+];
+
+/** Adds a repo, and returns its id, which is its full name. */
+export async function addRepo(
+  transaction: Transaction,
+  { owner, name, settings }: NewRepo,
+): Promise<string> {
+  const id = repoIdOf({ owner, name });
+  if (hasSecret(id)) throw new SecretInSettingsError("The name seems to hold a secret.");
+  refuseSecrets(settings);
+  const { rowCount } = await transaction.query(
+    `insert into repo (id, owner, name, ${COLUMNS})
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict do nothing`,
+    [id, owner, name, ...valuesOf(settings)],
+  );
+  if (rowCount === 0) throw new RepoExistsError(`${id} was added already`);
+  return id;
+}
+
+/** People see it in a run, so it is the name that they know. */
+export const repoIdOf = ({ owner, name }: Pick<NewRepo, "owner" | "name">): string =>
+  `${owner}/${name}`;
+
+/** Changes all settings of a repo, if nobody has changed any since `version`. */
+export async function changeRepoSettings(
+  transaction: Transaction,
+  repoId: string,
+  version: number,
+  settings: RepoSettings,
+): Promise<void> {
+  refuseSecrets(settings);
+  const { rowCount } = await transaction.query(
+    `update repo set version = version + 1, (${COLUMNS}) = ($3, $4, $5, $6, $7, $8, $9, $10)
+     where id = $1 and version = $2`,
+    [repoId, version, ...valuesOf(settings)],
+  );
+  if (rowCount === 1) return;
+  const { version: latest } = await readRepoDetails(transaction, repoId);
+  throw new StaleRepoError(
+    `This change is for version ${String(version)} of the settings, but the latest is ${String(latest)}`,
+  );
 }
 
 /** Whether a run may still need this repo's code. A paused one does. */

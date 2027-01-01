@@ -5,15 +5,23 @@ import {
   type Brief,
   type BriefEdit,
   type Limits,
+  type MonthBudget,
+  type NewRepo,
   type PreviewElement,
+  type RepoDetails,
+  type RepoSettings,
   type RepoSummary,
   type RunInput,
+  type RunList,
   type UploadInput,
 } from "@artisan/core";
 import {
+  addRepo,
+  changeRepoSettings,
   inTransaction,
   joinTransaction,
   listRepos,
+  listRuns,
   lockMonth,
   lockRun,
   modelLedger,
@@ -25,6 +33,7 @@ import {
   readKeptUpload,
   readMessage,
   readMonthBudget,
+  readRepoDetails,
   readRun,
   readRunFeed,
   readUnfinishedWork,
@@ -32,11 +41,13 @@ import {
   recordRunEvent,
   refuseSecretIds,
   repoExists,
+  repoIdOf,
   saveBrief,
   saveUpload,
   StaleBriefError,
   setMonthLimit,
   runExists,
+  UnknownRepoError,
   type FeedItem,
   type FeedPosition,
   type RunView,
@@ -76,8 +87,9 @@ export class MonthLimitError extends Error {
   override readonly name = "MonthLimitError";
 }
 
-export class UnknownRepoError extends Error {
-  override readonly name = "UnknownRepoError";
+/** The proxy gives this host a key, and could not see what a sandbox sends it beside that. */
+export class HostWithKeyError extends Error {
+  override readonly name = "HostWithKeyError";
 }
 
 /**
@@ -92,6 +104,19 @@ export interface ControlPlane {
   upload(upload: { id: string; name: string; content: Uint8Array }): Promise<UploadInput>;
   /** The repos that a run can start in. */
   listRepos(): Promise<RepoSummary[]>;
+  /** A repo with all its settings. */
+  readRepo(repoId: string): Promise<RepoDetails>;
+  /** Returns the repo's id. */
+  addRepo(key: string, repo: NewRepo): Promise<string>;
+  /** Applies to what starts from now on, also in runs at work. `version` is the one that it changes. */
+  changeRepo(
+    key: string,
+    change: { repoId: string; version: number; settings: RepoSettings },
+  ): Promise<void>;
+  /** The newest runs, or those created before the run `before`. */
+  listRuns(page: { limit: number; before?: string }): Promise<RunList>;
+  /** What all runs together have used this month, and may use. */
+  readMonth(): Promise<MonthBudget>;
   /** The run's id is its idempotency key. Drafting its brief starts at once. */
   createRun(run: {
     runId: string;
@@ -393,6 +418,17 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
     await DBOS.cancelWorkflows(stale.map(({ workflowID }) => workflowID));
   }
 
+  /** A sandbox with such a host could not be created. */
+  function refuseHostsWithKeys({ allowedHosts }: RepoSettings) {
+    const host = options.agentNetwork.injectedCredentials.find((one) =>
+      allowedHosts.includes(one.host),
+    )?.host;
+    if (host === undefined) return;
+    throw new HostWithKeyError(
+      `Agents reach ${host} with a key that Artisan adds, so it cannot be listed as a host too.`,
+    );
+  }
+
   return {
     async upload({ id, name, content }) {
       const { mediaType } = await saveUpload(pool, await toUpload(id, name, content));
@@ -428,6 +464,22 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
       if (status === "drafting" && stretch === 0) await startWork(runId, 0);
     },
     listRepos: () => listRepos(pool),
+    readRepo: (repoId) => readRepoDetails(pool, repoId),
+    // These also hold what a person typed, and start no work.
+    addRepo: (key, repo) =>
+      inTransaction(pool, async (tx) => {
+        refuseHostsWithKeys(repo.settings);
+        return (await noteCommand(tx, `add-repo/${key}`)) ? addRepo(tx, repo) : repoIdOf(repo);
+      }),
+    changeRepo: (key, { repoId, version, settings }) =>
+      inTransaction(pool, async (tx) => {
+        refuseHostsWithKeys(settings);
+        if (await noteCommand(tx, `change-repo/${key}`)) {
+          await changeRepoSettings(tx, repoId, version, settings);
+        }
+      }),
+    listRuns: (page) => listRuns(pool, page),
+    readMonth: () => readMonthBudget(pool),
     readUpload: (runId, id) => readKeptUpload(pool, runId, id),
     readBrief: (runId) => readBrief(pool, runId),
     editBrief: (key, { runId, userId, ...edit }) =>

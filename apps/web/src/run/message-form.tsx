@@ -1,12 +1,13 @@
 "use client";
 
-import type { PreviewElement } from "@artisan/core";
+import { MAX_MESSAGE, type PreviewElement } from "@artisan/core";
 import { useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 
 import { buttonClass } from "../ui/button.ts";
 import styles from "./message-form.module.css";
 import { newKey } from "./new-key.ts";
 import type { Send } from "./run-screen.tsx";
+import { tooLong } from "./words.ts";
 
 export function MessageForm(props: {
   label: string;
@@ -26,12 +27,20 @@ export function MessageForm(props: {
   const id = useId();
   const field = useRef<HTMLTextAreaElement>(null);
   const [isSending, setIsSending] = useState(false);
+  /** Whether it was tried while it was too long. The words then count down until they fit. */
+  const [isRefused, setIsRefused] = useState(false);
+  const problem = tooLong("The message", text.trim(), MAX_MESSAGE);
   /** Kept until the message is accepted, so that trying again cannot send it twice. */
   const messageId = useRef<string | null>(null);
 
   const submit = async () => {
     const message = text.trim();
     if (message === "" || isSending || !canSend) return;
+    setIsRefused(problem !== null);
+    if (problem !== null) {
+      field.current?.focus();
+      return;
+    }
     setIsSending(true);
     messageId.current ??= newKey();
     const isSent = await send({
@@ -64,10 +73,10 @@ export function MessageForm(props: {
           ref={field}
           id={`${id}-text`}
           rows={1}
-          maxLength={20_000}
           placeholder={props.placeholder}
           value={text}
-          aria-describedby={canSend ? undefined : `${id}-note`}
+          aria-invalid={isRefused && problem !== null}
+          aria-describedby={`${id}-problem${canSend ? "" : ` ${id}-note`}`}
           onChange={(event) => {
             setText(event.target.value);
             // Different words are a different message.
@@ -84,6 +93,9 @@ export function MessageForm(props: {
         </button>
         {props.children}
       </div>
+      <p id={`${id}-problem`} role="alert" className={styles.problem}>
+        {isRefused && problem}
+      </p>
     </form>
   );
 }

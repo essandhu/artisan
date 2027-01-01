@@ -17,6 +17,7 @@ import { Popover } from "../ui/popover.tsx";
 import { Tabs } from "../ui/tabs.tsx";
 import { useKeptFocus } from "../ui/use-kept-focus.ts";
 import { SiteHeader } from "../ui/site-header.tsx";
+import { repoPath } from "../repos/repo-path.ts";
 import { CommandKeys, type Ask } from "./command-keys.ts";
 import { ApprovalPanel } from "./approval.tsx";
 import { Activity } from "./activity.tsx";
@@ -32,7 +33,7 @@ import { UsagePanel } from "./usage.tsx";
 import { useBrief } from "./use-brief.ts";
 import { usePreview } from "./use-preview.ts";
 import { buildRunView, hasBegun, isActive, messagingOf, workingAgent } from "./view.ts";
-import { detailOf, headlineOf, pauseAskOf } from "./words.ts";
+import { detailOf, headlineOf } from "./words.ts";
 
 /** Sends a command, and says whether it was accepted. */
 export type Send = (ask: Ask) => Promise<boolean>;
@@ -120,12 +121,18 @@ export function RunScreen(props: {
   const { status, requested, pullRequest } = view;
   const headline = headlineOf(view);
   const detail = detailOf(view);
-  const ask = pauseAskOf(view);
   const canStop = requested !== "stop" && status !== "stopped" && status !== "pull_request_open";
 
   return (
     <>
-      <SiteHeader about={view.repoId} {...(props.note !== undefined && { note: props.note })}>
+      <SiteHeader
+        about={view.repoId}
+        // A recorded run has a repo that is not here.
+        {...(source.takesApproval
+          ? { current: "/runs", isBelow: true, aboutHref: repoPath(view.repoId) }
+          : { current: "/recordings", isBelow: true })}
+        {...(props.note !== undefined && { note: props.note })}
+      >
         {props.actions}
         <Popover label="Usage" title="Usage for this run" look="quiet">
           {() => <UsagePanel view={view} send={send} />}
@@ -222,8 +229,13 @@ export function RunScreen(props: {
           />
         )}
         {/* A new pause gets a new form, with limits worked out for it. */}
-        {ask && (
-          <PauseAskPanel key={view.segments.at(-1)?.id} ask={ask} view={view} send={sendAll} />
+        {view.pause && (
+          <PauseAskPanel
+            key={view.segments.at(-1)?.id}
+            view={view}
+            send={sendAll}
+            source={source}
+          />
         )}
         {/* Hidden and not removed, so that a half-written message is still there afterwards. */}
         <div hidden={isFull}>

@@ -19,6 +19,10 @@
   line-height: 26px;
 }
 
+.words h2:focus {
+  outline: none;
+}
+
 .words p {
   margin-top: 4px;
   color: var(--muted);

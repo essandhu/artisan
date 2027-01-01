@@ -238,6 +238,10 @@ The control plane serves its commands and events over HTTP, on localhost only un
 | --- | --- |
 | `POST /uploads?name=` | Keeps an image or a file for a day, and returns the input to create a run with |
 | `GET /repos` | Lists the repos that a run can start in, with where their agents may look things up |
+| `POST /repos` | Adds a repo with its settings, and returns its id |
+| `GET /repos/{id}` | Gives a repo with all its settings and their version. Its id holds a slash, which is encoded |
+| `POST /repos/{id}` | Changes all settings of a repo, and names the version it replaces |
+| `GET /runs?limit=&before=` | Lists the newest runs, or those before a run, with what each is doing and has spent |
 | `POST /runs` | Creates a run, and starts drafting its brief |
 | `GET /runs/{id}/uploads/{upload}` | Gives back an image or a file that the run was given |
 | `GET /runs/{id}/brief` | Gives the newest version of the brief |
@@ -246,6 +250,7 @@ The control plane serves its commands and events over HTTP, on localhost only un
 | `POST /runs/{id}/messages` | Steers the run with a message, which can name an element of the preview |
 | `POST /runs/{id}/pause`, `/resume`, `/stop` | Asks the run to pause, resume or stop |
 | `POST /runs/{id}/limits` | Changes the run's limits |
+| `GET /month-limit` | Says what all runs together have spent this month, and may spend |
 | `POST /month-limit` | Changes the limit for all runs together |
 | `GET /runs/{id}/events` | Streams events, and what agents write, after the last id seen. Ends when the run is over |
 
@@ -330,11 +335,11 @@ The times and limits above are starting values to tune during stage 2.
 
 ### Budgets
 
-Every run has limits on money, time and number of sandboxes. The defaults are $1, 60 minutes and 8 sandboxes per run, and $20 per calendar month (UTC) across all runs, including tests of the harness itself. Reaching the monthly limit blocks new runs until someone raises it. The orchestrator reserves an attempt's budget before starting it, so parallel tasks cannot overspend together. Drafting the brief is an attempt too, so its cost is reserved and counted the same way. But it is a single request, so it reserves only the most that one can cost, which is about $0.02 on Haiku and $0.35 on Sonnet ([decision 28](decisions/0028-brief-drafting.md)). It warns at 80% and starts nothing new once the remaining budget is reserved. Any attempt that reaches its own limit saves and stops.
+Every run has limits on money, time and number of sandboxes. The defaults are $1, 60 minutes and 8 sandboxes per run, and $20 per calendar month (UTC) across all runs, including tests of the harness itself. Reaching the monthly limit blocks new runs until someone raises it, above the list of runs or where a run is paused at it. The orchestrator reserves an attempt's budget before starting it, so parallel tasks cannot overspend together. Drafting the brief is an attempt too, so its cost is reserved and counted the same way. But it is a single request, so it reserves only the most that one can cost, which is about $0.02 on Haiku and $0.35 on Sonnet ([decision 28](decisions/0028-brief-drafting.md)). It warns at 80% and starts nothing new once the remaining budget is reserved. Any attempt that reaches its own limit saves and stops.
 
 In stage 1 a run has one task, so an attempt at it reserves all that is left of the run's limit, or of the month's if that is less. What it does not spend is released when it ends. Minutes count agents and checks at work, not drafting the brief, setup, time when the server was down, or time spent waiting for a person. A sandbox ends 30 minutes after the time that its agent was given, whatever that went on. So an agent also stops, and its work is saved, ten minutes before its sandbox ends. The egress proxy refuses a request whose highest possible cost does not fit in what the attempt has left, and the agent is then stopped. So an attempt never passes its limit, and ends with a little of it unused ([decision 22](decisions/0022-attempt-limits.md)). Budgets count what the proxy measured, even if an agent reports nothing. A request that never ended counts as the most it could have cost.
 
-Looking something up counts against the attempt too. It holds $0.15 while it is under way, and is refused if that does not fit, without stopping the agent. That amount is a guess and not a proven maximum, so a lookup is the one thing that could take an attempt past its limit. In theory that could be by about $5.50. Only one runs at a time for each run. Nothing more is looked up after one that went over, or whose cost is not known. The web app warns of this where a run is approved and under Usage ([decision 27](decisions/0027-web-reader.md)).
+Looking something up counts against the attempt too. It holds $0.15 while it is under way, and is refused if that does not fit, without stopping the agent. That amount is a guess and not a proven maximum, so a lookup is the one thing that could take an attempt past its limit. In theory that could be by about $5.50. Only one runs at a time for each run. Nothing more is looked up after one that went over, or whose cost is not known. The web app warns of this where a run is approved, under Usage and in the repo's settings ([decision 27](decisions/0027-web-reader.md)).
 
 ### Models and cost
 
@@ -465,7 +470,13 @@ The first page takes what should be built: words, images, files and issues of th
 
 The brief is the first tab of the live view until the work begins. Each item shows where it is from: words that were found in a source, an image or a PDF that could not be checked, a suggestion by Claude, or the person. What the run was given stands beside it in the activity list. Changing an item saves a new version at once. The panel that asks for approval also asks for the budget and the time, and holds back while a change is open.
 
-Every page has the same links at the top, so none is a dead end.
+Every page has the same links at the top, so none is a dead end. What someone typed or added is still there when they come back from another page.
+
+### Repos and the list of runs
+
+A repo is added with its name on GitHub and its settings: the command that checks the work, how to start its app, the hosts that commands may reach, its main branch, and what agents may look up. All settings are on one page and are saved together. If someone else saved first, their changes show beside the person's own, and nothing is lost ([decision 31](decisions/0031-repo-settings.md)).
+
+The list of runs shows the newest first, and marks those that wait for a person. Above it is what the month has cost, with its limit.
 
 ### Live run
 

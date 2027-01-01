@@ -18,6 +18,6 @@
 - A page for the brief that leads to the run after approval: two layouts to learn, and two addresses for one run.
 - One form for the whole brief with one Save button: a lost page would lose every change, and two people would collide on all of it.
 - Opening PDFs in the browser: its reader does not work in an answer that forbids scripts.
-- Settings for web search in each run: they belong to the repo ([decision 27](0027-web-reader.md)), so the start page only shows them. Task 12d adds the screen that changes them.
+- Settings for web search in each run: they belong to the repo ([decision 27](0027-web-reader.md)), so the start page only shows them. The screen that changes them came with [decision 31](0031-repo-settings.md).
 
 **Revisit when:** two people often edit one brief at the same time, or plans from stage 4 have to be approved together with it.

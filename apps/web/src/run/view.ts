@@ -2,6 +2,7 @@ import {
   applyRunEvent,
   LOOKUP_COST,
   MAX_LOOKUP_MS,
+  titleOf,
   type ActionKind,
   type ActiveStatus,
   type AgentRole,
@@ -169,19 +170,6 @@ function hasPassed(view: RunView): boolean {
       commit === newest.commit,
   );
   return check?.result === "passed";
-}
-
-const MAX_TITLE = 120;
-
-/** The first line that was typed, or the issue. Once there is a brief, it has a title of its own. */
-function titleOf(inputs: RunInput[]): string {
-  for (const input of inputs) {
-    if (input.kind !== "text") continue;
-    const line = input.text.trim().split("\n")[0]?.trim() ?? "";
-    if (line !== "") return line.length > MAX_TITLE ? `${line.slice(0, MAX_TITLE - 1)}…` : line;
-  }
-  const issue = inputs.find((input) => input.kind === "github-issue");
-  return issue ? `Issue #${String(issue.number)} in ${issue.repo}` : "New run";
 }
 
 /** What two changes to one file amount to. */

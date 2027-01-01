@@ -18,6 +18,7 @@ it("applies each migration once, even when two servers start together", async ()
     "0008_repo_hosts.sql",
     "0009_lookups.sql",
     "0010_uploads.sql",
+    "0011_repo_settings.sql",
   ]);
   expect(await migrate(database.pool)).toEqual([]);
 

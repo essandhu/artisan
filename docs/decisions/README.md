@@ -34,5 +34,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [28](0028-brief-drafting.md) | Draft a brief with one request that sees only its sources, and let the harness say where each item is from |
 | [29](0029-images-files-and-issues.md) | Keep what a run was given, take its kind from its content, and mark what nobody could check |
 | [30](0030-brief-screens.md) | Show the brief on the run's own page, and change one item at a time |
+| [31](0031-repo-settings.md) | Save all settings of a repo at once, merge what two people changed, and keep what is typed in memory |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.

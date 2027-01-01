@@ -8,44 +8,34 @@ import {
   type Limits,
   type RepoSummary,
   type RunInput,
-  type UploadInput,
 } from "@artisan/core";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 
 import { parseCount } from "../run/limits-form.tsx";
 import { newKey } from "../run/new-key.ts";
 import columns from "../run/run-screen.module.css";
-import {
-  formatMoney,
-  LOOKUP_WARNING,
-  needsOf,
-  parseMoney,
-  problemWith,
-  tooLong,
-} from "../run/words.ts";
+import { LOOKUP_WARNING, needsOf, parseMoney, problemWith, tooLong } from "../run/words.ts";
 import { buttonClass } from "../ui/button.ts";
 import { useKeptFocus } from "../ui/use-kept-focus.ts";
-import { createRun, StartRefusedError, uploadFile } from "./start-api.ts";
+import {
+  changeDraft,
+  clearDraft,
+  readDraft,
+  startRun,
+  upload,
+  useStartDraft,
+  type Added,
+  type AddedFile,
+} from "./start-draft.ts";
+import { repoPath } from "../repos/repo-path.ts";
 import { formatSize, lookupsOf, readIssue } from "./start-words.ts";
 import styles from "./start-form.module.css";
-
-interface AddedFile {
-  kind: "file";
-  /** Also its idempotency key. */
-  id: string;
-  file: File;
-  state:
-    | { is: "uploading" }
-    | { is: "ready"; input: UploadInput }
-    | { is: "failed"; why: string; canRetry: boolean };
-}
-type Added = AddedFile | { kind: "issue"; id: string; repo: RepoSummary; number: number };
 
 const fullName = ({ owner, name }: RepoSummary) => `${owner}/${name}`;
 
 const MAX_INPUTS = 50;
-const NOT_SENT = "That didn’t go through. Please try again.";
 /** A run that has not started has used nothing. */
 const UNUSED = {
   ...{ spentMicroUsd: 0, estimateMicroUsd: 0, workedMs: 0, sandboxes: 0 },
@@ -60,16 +50,19 @@ export function StartForm(props: {
   const { api, repos } = props;
   const router = useRouter();
   const id = useId();
-  const [text, setText] = useState("");
-  const [added, setAdded] = useState<Added[]>([]);
-  const [repoId, setRepoId] = useState(props.firstRepo.id);
-  const [money, setMoney] = useState(formatMoney(DEFAULT_LIMITS.microUsd));
-  const [minutes, setMinutes] = useState(String(DEFAULT_LIMITS.minutes));
-  const [issue, setIssue] = useState<{ typed: string; problem: string | null } | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [isSending, setIsSending] = useState(false);
-  /** Kept with what it was sent for, so that trying the same again cannot start two runs. */
-  const sent = useRef<{ runId: string; body: string } | null>(null);
+  const { text, added, repoId, money, minutes, issue, problem, isSending, startedRunId } =
+    useStartDraft();
+  const setAdded = (change: (now: Added[]) => Added[]) => {
+    changeDraft({ added: change(readDraft().added) });
+  };
+  const setIssue = (next: typeof issue) => {
+    changeDraft({ issue: next });
+  };
+  useEffect(() => {
+    if (startedRunId === null) return;
+    router.push(`/runs/${startedRunId}`);
+    return clearDraft;
+  }, [startedRunId, router]);
   const words = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const issueButton = useRef<HTMLButtonElement>(null);
@@ -83,21 +76,6 @@ export function StartForm(props: {
   /** The same number is another issue in another repo. */
   const isElsewhere = (one: Added) => one.kind === "issue" && one.repo.id !== repo.id;
 
-  const setState = (fileId: string, state: AddedFile["state"]) => {
-    setAdded((now) =>
-      now.map((one) => (one.kind === "file" && one.id === fileId ? { ...one, state } : one)),
-    );
-  };
-  const upload = async (fileId: string, file: File) => {
-    setState(fileId, { is: "uploading" });
-    try {
-      setState(fileId, { is: "ready", input: await uploadFile(api, fileId, file) });
-    } catch (error) {
-      const isRefused = error instanceof StartRefusedError;
-      const why = isRefused ? error.message : "It could not be uploaded.";
-      setState(fileId, { is: "failed", why, canRetry: !isRefused });
-    }
-  };
   const addFiles = (chosen: File[]) => {
     for (const file of chosen) {
       const fileId = newKey();
@@ -106,7 +84,7 @@ export function StartForm(props: {
         ? { is: "failed", why: "An image or a file can have up to 5 MB.", canRetry: false }
         : { is: "uploading" };
       setAdded((now) => [...now, { kind: "file", id: fileId, file, state }]);
-      if (!isTooLarge) void upload(fileId, file);
+      if (!isTooLarge) void upload(api, fileId, file);
     }
   };
 
@@ -160,7 +138,7 @@ export function StartForm(props: {
       sandboxes: DEFAULT_LIMITS.sandboxes,
     };
     const why = whyNot(limits);
-    setProblem(why);
+    changeDraft({ problem: why });
     if (why !== null) {
       const isEmpty = text.trim() === "" && added.length === 0 && !issue?.typed;
       if (isEmpty || why === lengthProblem) words.current?.focus();
@@ -176,18 +154,7 @@ export function StartForm(props: {
             : [],
       ),
     ];
-    const run = { repoId: repo.id, inputs, limits: limits as Limits };
-    const body = JSON.stringify(run);
-    if (sent.current?.body !== body) sent.current = { runId: newKey(), body };
-    setIsSending(true);
-    try {
-      const { runId } = await createRun(api, sent.current.runId, run);
-      // It stays as it is until the run's page is there.
-      router.push(`/runs/${runId}`);
-    } catch (error) {
-      setIsSending(false);
-      setProblem(error instanceof StartRefusedError ? error.message : NOT_SENT);
-    }
+    await startRun(api, { repoId: repo.id, inputs, limits: limits as Limits });
   };
 
   return (
@@ -207,7 +174,7 @@ export function StartForm(props: {
           rows={4}
           value={text}
           onChange={(event) => {
-            setText(event.target.value);
+            changeDraft({ text: event.target.value });
           }}
         />
       </div>
@@ -243,7 +210,7 @@ export function StartForm(props: {
                         type="button"
                         className={buttonClass("outline")}
                         aria-label={`Try again: ${name}`}
-                        onClick={() => void upload(one.id, one.file)}
+                        onClick={() => void upload(api, one.id, one.file)}
                       >
                         Try again
                       </button>
@@ -347,10 +314,12 @@ export function StartForm(props: {
               id={`${id}-repo`}
               value={repo.id}
               onChange={(event) => {
-                setRepoId(event.target.value);
-                // What was wrong with an issue, or missing, may be right for this repo.
-                setIssue((now) => now && { ...now, problem: null });
-                setProblem(null);
+                changeDraft({
+                  repoId: event.target.value,
+                  // What was wrong with an issue, or missing, may be right for this repo.
+                  issue: issue && { ...issue, problem: null },
+                  problem: null,
+                });
               }}
             >
               {repos.map(({ id, owner, name }) => (
@@ -367,7 +336,7 @@ export function StartForm(props: {
               inputMode="decimal"
               autoComplete="off"
               onChange={(event) => {
-                setMoney(event.target.value);
+                changeDraft({ money: event.target.value });
               }}
             />
           </Setting>
@@ -378,7 +347,7 @@ export function StartForm(props: {
               inputMode="numeric"
               autoComplete="off"
               onChange={(event) => {
-                setMinutes(event.target.value);
+                changeDraft({ minutes: event.target.value });
               }}
             />
           </Setting>
@@ -387,6 +356,9 @@ export function StartForm(props: {
               <p className={styles.name}>Web search</p>
               <p className={styles.about}>{lookupsOf(repo)}</p>
             </div>
+            <Link className={buttonClass("outline")} href={repoPath(repo.id)}>
+              Change for this repo
+            </Link>
           </div>
           <p className={styles.note}>
             Writing the brief is paid from the budget. You can change the budget and the time again
@@ -395,6 +367,11 @@ export function StartForm(props: {
           <p role="alert" className={styles.problem}>
             {problem}
           </p>
+          {problem?.includes("Raise the monthly limit") === true && (
+            <p className={styles.note}>
+              <Link href="/runs">Raise it on the page with all runs</Link>
+            </p>
+          )}
           <button type="submit" className={buttonClass("accent")}>
             {isSending ? "Starting" : "Write the brief"}
           </button>

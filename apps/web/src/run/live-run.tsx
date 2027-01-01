@@ -43,7 +43,7 @@ export function LiveRun({ runId, api }: { runId: string; api: ApiAddresses }) {
   const { title, detail } = WAITING[phase];
   return (
     <>
-      <SiteHeader />
+      <SiteHeader current="/runs" isBelow />
       <main className={styles.main}>
         <div className={styles.hero}>
           <div role="status">

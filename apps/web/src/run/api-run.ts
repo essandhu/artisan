@@ -1,5 +1,14 @@
-import type { AgentTextChunk, ApiAddresses, Commands, PreviewState, RunEvent } from "@artisan/core";
+import type {
+  AgentTextChunk,
+  ApiAddresses,
+  Commands,
+  MonthBudget,
+  PreviewState,
+  RunCommandName,
+  RunEvent,
+} from "@artisan/core";
 
+import { readMonth } from "../runs/runs-api.ts";
 import {
   CommandRefusedError,
   type BriefVersion,
@@ -32,6 +41,7 @@ type Position = [seq: number, part: number];
 export class ApiRun implements RunSource {
   readonly takesApproval = true;
 
+  readonly #api: ApiAddresses;
   readonly #commands: string;
   readonly #stream: string;
   readonly #listeners = new Set<() => void>();
@@ -50,6 +60,7 @@ export class ApiRun implements RunSource {
 
   constructor(runId: string, api: ApiAddresses) {
     const path = `/runs/${encodeURIComponent(runId)}`;
+    this.#api = api;
     this.#commands = `${api.url}${path}`;
     this.#stream = `${api.eventsUrl}${path}/events`;
   }
@@ -78,8 +89,11 @@ export class ApiRun implements RunSource {
   }
 
   async send(command: RunCommand): Promise<void> {
-    const { name, body } = toRequest(command);
-    const response = await fetch(`${this.#commands}/${name}`, {
+    const isOfMonth = command.type === "change_month_limit";
+    const { name, body } = isOfMonth
+      ? { name: "month-limit", body: { microUsd: command.microUsd } }
+      : toRequest(command);
+    const response = await fetch(`${isOfMonth ? this.#api.url : this.#commands}/${name}`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -104,6 +118,10 @@ export class ApiRun implements RunSource {
     const { error } = (await response.json()) as { error: { code: string; message: string } };
     if (error.code === "old_brief") throw new CommandRefusedError(OLD_BRIEF);
     throw new Error(error.message);
+  }
+
+  readMonth(): Promise<MonthBudget> {
+    return readMonth(this.#api);
   }
 
   uploadUrl(id: string): string {
@@ -256,11 +274,9 @@ const pause = (ms: number, signal: AbortSignal) =>
     signal.addEventListener("abort", done);
   });
 
-type Request = {
-  [K in keyof Commands]: { name: K; body: Commands[K] };
-}[Exclude<keyof Commands, "create" | "monthLimit">];
+type Request = { [K in RunCommandName]: { name: K; body: Commands[K] } }[RunCommandName];
 
-function toRequest(command: RunCommand): Request {
+function toRequest(command: Exclude<RunCommand, { type: "change_month_limit" }>): Request {
   switch (command.type) {
     case "approve": {
       const { briefVersion, limits } = command;
@@ -289,6 +305,7 @@ const NOT_NOW: Record<RunCommand["type"], string> = {
   stop: "This run is already stopping.",
   resume: "The run isn’t paused.",
   change_limits: "The limits can’t be changed right now.",
+  change_month_limit: "The monthly limit can’t be changed right now.",
 };
 
 const OLD_BRIEF = "This brief is from an older version of Artisan. Start a new run.";

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { briefEditSchema } from "./brief.ts";
 import { activeStatusSchema } from "./events.ts";
 import { runInputSchema } from "./input.ts";
+import { newRepoSchema, repoSettingsSchema } from "./repo.ts";
 import type { LookupScope } from "./lookup.ts";
 import { previewElementSchema } from "./preview-element.ts";
 import { id, limitsSchema, microUsd, positive, text, type Limits } from "./values.ts";
@@ -32,6 +33,9 @@ export const apiAddresses = (port: number) => ({
   eventsUrl: `http://localhost:${String(port)}`,
 });
 export type ApiAddresses = ReturnType<typeof apiAddresses>;
+
+/** How long a message to an agent can be, in characters. */
+export const MAX_MESSAGE = 20_000;
 
 /** What there is to see of a run's app right now. */
 export type PreviewState =
@@ -63,7 +67,7 @@ export const commandSchemas = {
   /** Saves a new version of the brief. */
   brief: briefEditSchema,
   messages: z.strictObject({
-    text: text(20_000),
+    text: text(MAX_MESSAGE),
     /** What it is about, when it was written on the preview. */
     element: z.exactOptional(previewElementSchema),
   }),
@@ -72,5 +76,13 @@ export const commandSchemas = {
   resume: z.strictObject({ to: z.exactOptional(activeStatusSchema) }),
   limits: z.strictObject({ limits: limitsSchema }),
   monthLimit: z.strictObject({ microUsd: microUsd.positive() }),
+  addRepo: newRepoSchema,
+  /** Names the version that the person changed, so that nobody's newer change is undone. */
+  repoSettings: z.strictObject({ version: positive, settings: repoSettingsSchema }),
 };
 export type Commands = { [K in keyof typeof commandSchemas]: z.infer<(typeof commandSchemas)[K]> };
+/** The commands that act on one run. */
+export type RunCommandName = Exclude<
+  keyof Commands,
+  "create" | "monthLimit" | "addRepo" | "repoSettings"
+>;

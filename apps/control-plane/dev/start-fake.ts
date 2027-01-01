@@ -42,7 +42,9 @@ await pool.query(
      (id, owner, name, default_branch, check_command, preview_command, preview_port)
    values ($1, 'acme', $1, 'main', 'pnpm test', 'pnpm dev', 3000)
    -- An older version of this program made it without a preview.
-   on conflict (id) do update set preview_command = 'pnpm dev', preview_port = 3000`,
+   on conflict (id) do update set preview_command = 'pnpm dev', preview_port = 3000
+     -- What someone saved on its settings page stays.
+     where repo.version = 1`,
   [REPO],
 );
 

@@ -1,0 +1,46 @@
+/* A list of things that each have a page of their own. */
+.list {
+  border-top: 1px solid var(--line);
+}
+
+/* The heading has a line already. */
+h2 + .list {
+  border-top: 0;
+}
+
+.list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 32px;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.list li > :first-child {
+  flex: 1 1 400px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.list a {
+  color: var(--ink);
+  font-size: 19px;
+  font-weight: 600;
+  text-decoration-color: var(--edge);
+  text-underline-offset: 4px;
+}
+
+.list a:hover {
+  text-decoration-color: var(--accent);
+}
+
+.list p {
+  color: var(--muted);
+}
+
+.list [data-waits="true"] {
+  color: var(--ask);
+  font-weight: 600;
+}

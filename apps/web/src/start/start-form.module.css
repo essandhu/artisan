@@ -73,6 +73,10 @@
   width: 92px;
 }
 
+.row input[data-wide] {
+  width: 130px;
+}
+
 .row select {
   max-width: 100%;
 }

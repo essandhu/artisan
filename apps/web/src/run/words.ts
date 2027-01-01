@@ -3,8 +3,10 @@ import {
   LOOKUP_COST,
   type ActionKind,
   type Limits,
+  type MonthBudget,
   type PauseReason,
   type PreviewElement,
+  type RunSummary,
 } from "@artisan/core";
 
 import {
@@ -22,18 +24,19 @@ const MINUTE_MS = 60_000;
 export const formatMoney = (microUsd: number): string => `$${(microUsd / 1_000_000).toFixed(2)}`;
 
 /** Shown wherever a person sees or sets what a run may spend. See decision 27 for the amounts. */
-export const LOOKUP_WARNING =
-  "If this repo allows web lookups, one lookup can go past the spending limit, charged to your API key. " +
+export const LOOKUP_COSTS =
+  "One lookup can go past the spending limit, charged to your API key. " +
   `A lookup is estimated to cost about ${formatMoney(LOOKUP_COST.usual)}, and a very long page could in theory make it about ${formatMoney(LOOKUP_COST.worst)}. ` +
   `If its real cost is not known, such as after a timeout, it counts as ${formatMoney(LOOKUP_COST.held)}, which is an estimate. ` +
   "In both cases, nothing more is looked up in the run, unless one went past the limit and you raise it.";
+export const LOOKUP_WARNING = `If this repo allows web lookups, one${LOOKUP_COSTS.slice("One".length)}`;
 
 /** Says that what counts for a lookup is not what it really cost. */
 export const ESTIMATE_REASON = `What it really cost is not known, because no count of what it used was saved. It could be more, in theory about ${formatMoney(LOOKUP_COST.worst)}.`;
 
 /** Reads an amount such as "$1.50" or "2". Null when it is not one. */
 export function parseMoney(typed: string): number | null {
-  const match = /^\s*\$?\s*(\d{1,6}(?:\.\d{1,2})?)\s*$/.exec(typed);
+  const match = /^\s*\$?\s*(\d{1,7}(?:\.\d{1,2})?)\s*$/.exec(typed);
   return match ? Math.round(Number(match[1]) * 1_000_000) : null;
 }
 
@@ -76,6 +79,29 @@ const PAUSED_AS: Record<PauseReason, string> = {
   pull_request_blocked: "Can’t open the pull request yet",
   internal_error: "The agent stopped early",
 };
+
+/** What a run in the list is doing, or why it waits. */
+export function stateOf({ status, requested, pause, pullRequest }: RunSummary): string {
+  if (requested) return requested === "stop" ? "Stopping" : "Pausing";
+  switch (status) {
+    case "drafting":
+      return "Writing the brief";
+    case "awaiting_approval":
+      return "Waiting for approval";
+    case "running":
+      return "Building";
+    case "checking":
+      return "Checking the work";
+    case "paused":
+      return PAUSED_AS[pause ?? "requested"];
+    case "stopped":
+      return "Stopped";
+    case "pull_request_open":
+      return pullRequest
+        ? `Pull request #${String(pullRequest.number)} is open`
+        : "The pull request is open";
+  }
+}
 
 /** One answer for each limit, such as whether the run is short of it. */
 export interface PerLimit {
@@ -251,6 +277,8 @@ export interface PauseAsk {
   /** Limits that would let the run go on. Null when the ones it has are enough. */
   limits: Limits | null;
   shortfall: PerLimit;
+  /** What the monthly limit has to become. Null when it has room, or is not what is short. */
+  month: { suggested: number; least: number } | null;
   /** What the budget must have left. */
   neededMicroUsd: number;
   action: string;
@@ -259,8 +287,13 @@ export interface PauseAsk {
 /** Doubles a limit, or more if that is still not enough. */
 const raise = (limit: number, needed: number) => limit * Math.max(2, Math.ceil(needed / limit));
 
-/** What a paused run needs from a person. */
-export function pauseAskOf(view: RunView): PauseAsk | null {
+const toCent = (microUsd: number) => Math.ceil(microUsd / 10_000) * 10_000;
+
+/**
+ * What a paused run needs from a person. `month` is how the monthly limit is now, if that is known
+ * and is why the run is paused.
+ */
+export function pauseAskOf(view: RunView, month: MonthBudget | null = null): PauseAsk | null {
   if (!view.pause) return null;
   const { reason } = view.pause;
   const { limits, spentMicroUsd, workedMs, sandboxes } = view.usage;
@@ -269,11 +302,16 @@ export function pauseAskOf(view: RunView): PauseAsk | null {
   const shortfall = shortfallOf(view.usage, needsOf(workAhead(view)), needed);
   const { money, time, sandboxes: sandbox } = shortfall;
   const isShort = money || time || sandbox;
+  const monthNeeds = month ? month.spentMicroUsd + month.heldMicroUsd + needed : 0;
+  const hasRoom = month !== null && monthNeeds <= month.limitMicroUsd;
 
   const title = (() => {
     if (reason === "question") return "Answer below, then continue";
-    if (reason === "month_limit" && money) return "Raise both limits to continue";
-    if (reason === "month_limit") return "Raise the monthly limit to continue";
+    if (reason === "month_limit" && money && !hasRoom) return "Raise both limits to continue";
+    if (reason === "month_limit" && !money) {
+      if (hasRoom) return "The monthly limit has room again";
+      return "Raise the monthly limit to continue";
+    }
     if (money) return "Keep going with a bigger budget?";
     if (time) return "Keep going for longer?";
     if (reason === "pull_request_blocked") return "Clear the way, then continue";
@@ -286,10 +324,14 @@ export function pauseAskOf(view: RunView): PauseAsk | null {
   })();
   const needsSandbox = "Continuing needs one more sandbox than this run allows.";
   const isNew = sandbox && reason !== "run_limit";
+  const why =
+    reason === "month_limit" && hasRoom
+      ? "It was raised, or other runs needed less than was held back for them."
+      : view.pause.explanation;
 
   return {
     title,
-    explanation: isNew ? `${view.pause.explanation} ${needsSandbox}` : view.pause.explanation,
+    explanation: isNew ? `${why} ${needsSandbox}` : why,
     limits: isShort
       ? {
           microUsd: money ? raise(limits.microUsd, spentMicroUsd + needed) : limits.microUsd,
@@ -301,6 +343,10 @@ export function pauseAskOf(view: RunView): PauseAsk | null {
         }
       : null,
     shortfall,
+    month:
+      reason === "month_limit" && month && !hasRoom
+        ? { suggested: toCent(raise(month.limitMicroUsd, monthNeeds)), least: toCent(monthNeeds) }
+        : null,
     neededMicroUsd: needed,
     action: sandbox && !money && !time ? "Allow it and continue" : "Continue",
   };
@@ -340,6 +386,12 @@ export function problemWith(
   }
   if (short.sandboxes) return `Enter at least ${String(usage.sandboxes + 1)} sandboxes.`;
   return null;
+}
+
+/** Why a new monthly limit would not let the run go on, or null when it would. */
+export function problemWithMonth(microUsd: number | null, least: number): string | null {
+  if (microUsd === null) return "Enter the monthly limit as an amount, such as $50.";
+  return microUsd < least ? `Enter a monthly limit of at least ${formatMoney(least)}.` : null;
 }
 
 /** An element as a person would point at it, such as `button “Download CSV”`. */
