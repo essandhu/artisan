@@ -34,6 +34,7 @@ export interface Trial {
   /** What the agent is asked for. */
   issue: { title: string; text: string };
   limitMicroUsd: number;
+  minutes?: number;
 }
 
 export interface TrialOptions {
@@ -137,12 +138,12 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
         await follow(pool, runId, say, () => Promise.resolve());
       }
       const results: TrialResult[] = [];
-      for (const { name, issue, limitMicroUsd } of trials) {
+      for (const { name, issue, limitMicroUsd, minutes = 30 } of trials) {
         if (signal?.aborted) break;
         current = name;
         const runId = randomUUID();
         say(`\n${name}: ${issue.title} (at most ${dollars(limitMicroUsd)})`);
-        const limits = { microUsd: limitMicroUsd, minutes: 30, sandboxes: 8 };
+        const limits = { microUsd: limitMicroUsd, minutes, sandboxes: 8 };
         const inputs = [{ kind: "text" as const, text: `${issue.title}\n\n${issue.text}` }];
         await plane.createRun({ runId, userId, repoId: REPO_ID, inputs, limits });
         // Task 12 adds the workflow that drafts a brief. Until then the issue is the brief.

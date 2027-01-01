@@ -8,6 +8,7 @@ const ABOUT: Record<keyof typeof recordings, string> = {
   succeeds: "Everything works, and it ends in a pull request.",
   fails: "A check fails, and then the agent stops early.",
   overBudget: "The run reaches its budget before the work is finished.",
+  realFix: "A real agent, Claude Haiku 5.5, fixes a bug in a small app for less than a cent.",
 };
 
 export default function HomePage() {

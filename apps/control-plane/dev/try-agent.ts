@@ -16,10 +16,13 @@ const REPO = { owner: "essandhu", name: "artisan-sample-app", defaultBranch: "ma
 const FOLDER = "trial-results";
 /** What was agreed for all trials together, however long they take. */
 const TOTAL = 1_000_000;
-/** The planted bug, and then a larger task with a limit that is too low for it. */
+/**
+ * The planted bug, and then a larger task with too little time. That one took two minutes and cost
+ * $0.02, and no run may have a lower limit than $0.05 or a minute.
+ */
 const TRIALS = [
   { name: "fix", issue: 1, limitMicroUsd: 400_000 },
-  { name: "limit", issue: 4, limitMicroUsd: 50_000 },
+  { name: "limit", issue: 4, limitMicroUsd: 50_000, minutes: 1 },
 ];
 
 const { values } = parseArgs({ options: { only: { type: "string" } } });

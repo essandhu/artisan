@@ -5,7 +5,7 @@ import {
   type RunEvent,
   type RunState,
 } from "@artisan/core";
-import { FakeAgentRunner, recordings, type Recording } from "@artisan/runner";
+import { FakeAgentRunner, findPrivate, recordings, type Recording } from "@artisan/runner";
 import { describe, expect, it } from "vitest";
 
 const finalState = (recording: Recording) =>
@@ -125,4 +125,11 @@ it("has a run that goes over budget and starts nothing new", () => {
   expect(afterWarning).not.toContain("attempt.started");
   expect(afterWarning).not.toContain("check.started");
   expect(only(recording.run, "attempt.finished").at(-1)?.payload.outcome).toBe("limit_reached");
+});
+
+it("has a real run that fixes a bug and passes its check", () => {
+  const recording = recordings.realFix;
+  expect(finalState(recording)).toEqual({ status: "pull_request_open" });
+  expect(only(recording.run, "check.finished").map((e) => e.payload.result)).toEqual(["passed"]);
+  expect(findPrivate(recording, [])).toEqual([]);
 });

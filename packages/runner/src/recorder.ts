@@ -15,7 +15,8 @@ import { recordingSchema, type RecordedAttempt, type Recording } from "./recordi
 
 type Timed = RecordedAttempt["timeline"][number];
 interface Heard {
-  attemptId: string;
+  /** The run and the attempt. Each run counts its attempts from one. */
+  key: string;
   role: AgentRole;
   events: Timed[];
 }
@@ -36,9 +37,8 @@ export class RecordingRunner implements AgentRunner {
 
   async start(work: AgentWork, sandbox: SandboxRef): Promise<AgentRef> {
     const ref = await this.#runner.start(work, sandbox);
-    const attemptId = work.idempotencyKey.slice(work.idempotencyKey.lastIndexOf("/") + 1);
     if (!this.#heard.has(ref.id)) {
-      this.#heard.set(ref.id, { attemptId, role: work.role, events: [] });
+      this.#heard.set(ref.id, { key: work.idempotencyKey, role: work.role, events: [] });
     }
     return ref;
   }
@@ -68,8 +68,8 @@ export class RecordingRunner implements AgentRunner {
   recordingOf(title: string, run: RunEvent[]): Recording | null {
     const attempts = run
       .filter((event) => event.type === "attempt.started")
-      .flatMap(({ attemptId, at }) => {
-        const heard = [...this.#heard.values()].find((one) => one.attemptId === attemptId);
+      .flatMap(({ runId, attemptId, at }) => {
+        const heard = [...this.#heard.values()].find(({ key }) => key === `${runId}/${attemptId}`);
         if (heard?.events.at(-1)?.event.type !== "finished") return [];
         const own = run.filter((event) => event.attemptId === attemptId);
         const timeline = toTimeline(heard, own, Date.parse(at));

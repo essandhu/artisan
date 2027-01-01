@@ -22,7 +22,10 @@ it("records each agent once, with the spending that the harness measured", async
   const runner = new RecordingRunner(new FakeAgentRunner(attempts, { speed: "full" }));
   const heard = new Map<string, AgentEvent[]>();
   for (const { attemptId, role } of attempts) {
-    const ref = await runner.start({ ...workOf(`run/${attemptId}`), role }, sandbox);
+    const ref = await runner.start(
+      { ...workOf(`${run[0]?.runId ?? ""}/${attemptId}`), role },
+      sandbox,
+    );
     const events: AgentEvent[] = [];
     for await (const event of runner.events(ref, 0)) events.push(event);
     // Read again after a lost connection.
@@ -53,6 +56,33 @@ it("records each agent once, with the spending that the harness measured", async
     for (const event of events) if (event.type === "usage") expect(event.totalMicroUsd).toBe(7);
     expect(timeline.every(({ atMs }) => atMs < 30_000)).toBe(true);
   }
+});
+
+it("keeps apart the agents of two runs, whose attempts have the same ids", async () => {
+  const first = attempts.find(({ role }) => role === "implementer");
+  if (!first) throw new Error("There is no attempt");
+  const finished = { type: "finished", seq: 2, outcome: "completed" } as const;
+  const saying = (text: string) => ({
+    ...first,
+    timeline: [
+      { atMs: 0, event: { type: "text" as const, seq: 1, text } },
+      { atMs: 1, event: finished },
+    ],
+  });
+  const both = [saying("one"), saying("two")];
+  const runner = new RecordingRunner(new FakeAgentRunner(both, { speed: "full" }));
+  for (const runId of ["run-1", "run-2"]) {
+    const ref = await runner.start(workOf(`${runId}/${first.attemptId}`), sandbox);
+    for await (const event of runner.events(ref, 0)) expect(event).toBeDefined();
+  }
+  const said = ["run-1", "run-2"].map((runId) => {
+    const log = run.map((event) => ({ ...event, runId })) as typeof run;
+    return runner
+      .recordingOf("Trial", log)
+      ?.attempts.flatMap(({ timeline }) => timeline)
+      .flatMap(({ event }) => (event.type === "text" ? [event.text] : []));
+  });
+  expect(said).toEqual([["one"], ["two"]]);
 });
 
 it("finds private content, also where the pieces of a text meet", () => {
