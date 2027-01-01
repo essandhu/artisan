@@ -139,3 +139,12 @@ export const tabTo = async (page: Page, name: string) => {
   throw new Error(`Tab never reached ${name}`);
 };
 export const focusedText = (page: Page) => page.evaluate(() => document.activeElement?.textContent);
+
+/** The page that the agent is changing, once it shows. */
+export const appIn = async (page: Page) => {
+  const frame = page.frameLocator("iframe[title='App preview']");
+  await frame.getByRole("heading", { name: "Orders" }).waitFor();
+  const found = page.frames().find((other) => other !== page.mainFrame());
+  if (!found) throw new Error("There is no frame");
+  return { frame, app: found };
+};

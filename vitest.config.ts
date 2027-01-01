@@ -19,10 +19,12 @@ const allDockerTests = [...dockerTests, ...dockerAgentTests, ...dockerProviderTe
 
 /** These open the web app in a browser, so it is built once for all of them. */
 const browserTests = [
-  "apps/web/test/live-run.test.ts",
-  "apps/web/test/repos-and-runs.test.ts",
-  "apps/web/test/start-run.test.ts",
-];
+  "app-comments",
+  "live-run",
+  "recorded-run",
+  "repos-and-runs",
+  "start-run",
+].map((name) => `apps/web/test/${name}.test.ts`);
 
 // GitHub runs each of these projects on a machine of its own. Add a new one to check.yml too.
 export default defineConfig({
