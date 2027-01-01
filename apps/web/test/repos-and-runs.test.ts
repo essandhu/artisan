@@ -412,6 +412,22 @@ describe("repos and runs", { timeout: 60_000 }, () => {
     expect(await page.getByText("That didn’t go through.").count()).toBe(0);
   });
 
+  it("keeps the focus of someone who was faster than the page's scripts", async ({ page }) => {
+    let load: () => void = () => undefined;
+    const isHeld = new Promise<void>((resolve) => {
+      load = resolve;
+    });
+    await page.route("**/*.js", async (route) => {
+      await isHeld;
+      await route.fallback();
+    });
+    await page.goto(`${address}/recordings/succeeds?speed=10`, { waitUntil: "commit" });
+    await button(page, "Pause").focus();
+    load();
+    // The button goes away when the brief is ready.
+    await page.locator("h1:focus").waitFor();
+  });
+
   it("leaves someone where they are when their run starts meanwhile", async ({ page }) => {
     const id = await addRepo();
     await page.goto(address);
