@@ -38,6 +38,7 @@ export const pauseReasonSchema = z.enum([
   "no_progress",
   "sandbox_lost",
   "service_unavailable",
+  "pull_request_blocked",
   "internal_error",
 ]);
 export type PauseReason = z.infer<typeof pauseReasonSchema>;

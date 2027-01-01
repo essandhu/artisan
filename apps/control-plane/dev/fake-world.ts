@@ -10,6 +10,7 @@ import type {
   AgentRunner,
   AgentWork,
   CodeTransfer,
+  Integrator,
   PreviewUrl,
   SandboxProvider,
   SandboxRef,
@@ -176,9 +177,20 @@ export function fakeWorld(attempt: RecordedAttempt, speed: number) {
     save: (_, { idempotencyKey }) =>
       Promise.resolve(createHash("sha1").update(idempotencyKey).digest("hex")),
   };
+  let pullRequests = 0;
+  // Nothing leaves this machine, so the link leads nowhere real.
+  const integrator: Integrator = {
+    push: () => delay(1000 / speed),
+    async openPullRequest() {
+      await delay(1000 / speed);
+      const number = ++pullRequests;
+      return { number, url: `https://example.com/pull/${String(number)}` };
+    },
+  };
   return {
     runner: new RepeatingRunner({ ...attempt, timeline }, sandboxes),
     code,
+    integrator,
     sandboxes,
   };
 }

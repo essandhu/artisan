@@ -24,6 +24,7 @@ beforeAll(async () => {
     runner: world,
     sandboxes: world.sandboxes,
     code: world.code,
+    integrator: world.integrator,
     timing: TIMING,
   });
 });
@@ -58,7 +59,7 @@ it("pauses a run that is over budget without starting anything new", async () =>
   expect(await runs.find("over", "attempt.started")).toHaveLength(1);
   await runs.limit("over", DEFAULT_LIMITS);
   await runs.resume("over");
-  await runs.untilPassed("over");
+  await runs.untilOpen("over");
   const [, second] = await runs.find("over", "attempt.started");
   expect(second?.payload.reservedMicroUsd).toBe(DOLLAR - 179_600);
 });
@@ -95,7 +96,7 @@ it("warns at 80% of what was measured, even if the agent reports nothing", async
   world.script("unwarned", { attempts: [agent([300, finished()])], speed: "normal" });
   await runs.begin("unwarned", { ...DEFAULT_LIMITS, microUsd: 70_000 });
   await useModel("unwarned", 9000);
-  await runs.untilPassed("unwarned");
+  await runs.untilOpen("unwarned");
   const warnings = await runs.find("unwarned", "budget.warned");
   expect(warnings.map(({ payload }) => payload)).toEqual([
     { scope: "run", spentMicroUsd: 60_000, limitMicroUsd: 70_000 },
@@ -143,7 +144,7 @@ it("stops an agent whose request did not fit in the limit, though it reports not
   expect(await runs.find("refused", "sandbox.created")).toHaveLength(1);
   await runs.limit("refused", DEFAULT_LIMITS);
   await runs.resume("refused");
-  await runs.untilPassed("refused");
+  await runs.untilOpen("refused");
 });
 
 it("says so when both the run and the month are too low for a refused request", async () => {
@@ -187,7 +188,7 @@ it("records what was measured, and not what the agent says it spent", async () =
   });
   await runs.begin("modest");
   await useModel("modest");
-  await runs.untilPassed("modest");
+  await runs.untilOpen("modest");
   const spent = await runs.find("modest", "spend.recorded");
   expect(spent.map(({ payload }) => payload.totalMicroUsd)).toEqual([60_000]);
 });
@@ -282,7 +283,7 @@ it("pauses when the run is out of sandboxes, and the check waits for more", asyn
   });
   await runs.limit("sandboxes", DEFAULT_LIMITS);
   await runs.resume("sandboxes");
-  await runs.untilPassed("sandboxes");
+  await runs.untilOpen("sandboxes");
   expect(await runs.find("sandboxes", "attempt.started")).toHaveLength(1);
 });
 
@@ -327,7 +328,7 @@ it("runs a check again after more time is allowed, if it ran out of time", async
   expect(ended?.payload).toMatchObject({ result: "could_not_run", log: { id: "check-1-log" } });
 
   await runs.resume("slow-check");
-  await runs.untilPassed("slow-check");
+  await runs.untilOpen("slow-check");
   expect(await runs.find("slow-check", "attempt.started")).toHaveLength(1);
 });
 
@@ -347,7 +348,7 @@ it("refuses a new run while the month is used up, and pauses the ones there are"
   }
   await runs.draft("blocked");
   await runs.resume("existing");
-  await runs.untilPassed("existing");
+  await runs.untilOpen("existing");
 });
 
 it("never reserves more than the month has left, even for runs that start together", async () => {
@@ -385,7 +386,7 @@ it("warns once at 80% of the month, and again after the limit is raised", async 
   const warningsAfter = async (runId: string, microUsd: number) => {
     world.script(runId, { attempts: [agent(usage(microUsd - 1), usage(microUsd), finished())] });
     await runs.begin(runId);
-    await runs.untilPassed(runId);
+    await runs.untilOpen(runId);
     const warnings = await runs.find(runId, "budget.warned");
     return warnings.filter((event) => event.payload.scope === "month").length;
   };

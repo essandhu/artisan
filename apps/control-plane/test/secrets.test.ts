@@ -29,6 +29,7 @@ beforeAll(async () => {
     runner: world,
     sandboxes: world.sandboxes,
     code: world.code,
+    integrator: world.integrator,
     timing: TIMING,
   });
   api = await startApi({ plane, userId: "erick", port: 0 });
@@ -202,7 +203,7 @@ it("runs nothing for a repo whose check command holds a secret, until that is fi
   world.script("command", { attempts: [] });
   await setCommand("command", "pnpm check command");
   await runs.resume("command");
-  await runs.untilPassed("command");
+  await runs.untilOpen("command");
 });
 
 it("keeps no part of a secret that a long check printed where its output is cut", async () => {

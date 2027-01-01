@@ -47,6 +47,7 @@ beforeAll(async () => {
     runner: world,
     sandboxes,
     code,
+    integrator: world.integrator,
     timing: { ...TIMING, callMs: 60_000 },
   });
   api = await startApi({ plane, userId: "erick", port: 0 });

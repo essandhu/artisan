@@ -1,5 +1,7 @@
 export { startApi, type Api, type ApiOptions } from "./api.ts";
 export { GitCode, type CodeLimits, type GitCodeOptions } from "./code/git-code.ts";
+export { GitHubApp, type GitHubAppOptions } from "./code/github-app.ts";
+export { GitHubIntegrator, type GitHubIntegratorOptions } from "./code/github-integrator.ts";
 export {
   DEFAULT_LIMITS,
   MonthLimitError,

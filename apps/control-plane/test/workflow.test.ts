@@ -1,3 +1,4 @@
+import { IntegratorError } from "@artisan/core";
 import { DEFAULT_LIMITS, startControlPlane, type ControlPlane } from "@artisan/control-plane";
 import {
   inTransaction,
@@ -27,6 +28,7 @@ beforeAll(async () => {
     runner: world,
     sandboxes: world.sandboxes,
     code: world.code,
+    integrator: world.integrator,
     timing: TIMING,
   });
 });
@@ -38,11 +40,19 @@ const works = () => agent(usage(1000), finished());
 /** Never ends by itself. */
 const hangs = () => new Promise<number>(() => undefined);
 
+/** Has the first push refused, for a reason that only a person can do something about. */
+const blockedOnce = () => {
+  let pushes = 0;
+  return () => {
+    if (pushes++ === 0) throw new IntegratorError("refused", "Delete the branch, then resume.");
+  };
+};
+
 describe("a run", () => {
-  it("goes from approval to a passed check", async () => {
+  it("goes from approval to a pull request", async () => {
     world.script("succeeds", { attempts: succeeding });
     await runs.begin("succeeds");
-    await runs.untilPassed("succeeds");
+    await runs.untilOpen("succeeds");
 
     const types = await runs.types("succeeds");
     expect(types.filter((type) => !type.startsWith("agent.") && type !== "spend.recorded")).toEqual(
@@ -60,9 +70,13 @@ describe("a run", () => {
         "sandbox.created",
         "check.finished",
         "sandbox.ended",
+        "branch.pushed",
+        "run.pull_request_opened",
       ],
     );
-    expect(await runs.status("succeeds")).toBe("checking");
+    const [{ payload: checked } = { payload: null }] = await runs.find("succeeds", "check.started");
+    const [opened] = await runs.find("succeeds", "run.pull_request_opened");
+    expect(opened?.payload).toMatchObject({ commit: checked?.commit, branch: "artisan/succeeds" });
 
     // What the agent did is in the log as the recording has it, apart from its times.
     const actions = (events: { type: string; payload: object }[]) =>
@@ -100,7 +114,7 @@ describe("a run", () => {
       breaksAfter: 2,
     });
     await runs.begin("words-cut");
-    await runs.untilPassed("words-cut");
+    await runs.untilOpen("words-cut");
     const feed = await readRunFeed(database.pool, "words-cut", { seq: 0, part: 0 });
     expect(feed.flatMap((item) => ("text" in item ? [item.text.text] : []))).toEqual([
       "First line\n",
@@ -135,7 +149,7 @@ describe("a run", () => {
     const create = vi.spyOn(world.sandboxes, "create");
     world.script("networks", { attempts: [works()] });
     await runs.begin("networks");
-    await runs.untilPassed("networks");
+    await runs.untilOpen("networks");
     const specs = create.mock.calls.map(([spec]) => spec);
     create.mockRestore();
     const networks = specs
@@ -157,7 +171,7 @@ describe("a run", () => {
       },
     });
     await runs.begin("fails-once");
-    await runs.untilPassed("fails-once");
+    await runs.untilOpen("fails-once");
 
     const [first, second] = world.workOf("fails-once");
     expect(first?.instructions).toContain("Add CSV export");
@@ -185,22 +199,25 @@ describe("a run", () => {
       check: () => (++checks === 1 ? 1 : 0),
     });
     await runs.begin("flaky");
-    await runs.untilPassed("flaky");
+    await runs.untilOpen("flaky");
     const checked = (await runs.find("flaky", "check.started")).map((e) => e.payload.commit);
     expect(checked).toHaveLength(2);
     expect(new Set(checked).size).toBe(1);
   });
 
   it("is finished again after an agent only answered a message about passed work", async () => {
-    world.script("answers", { attempts: [works(), works()], changes: [true, false] });
+    const whilePushing = blockedOnce();
+    world.script("answers", {
+      attempts: [works(), works()],
+      changes: [true, false],
+      whilePushing,
+    });
     await runs.begin("answers");
-    await runs.untilPassed("answers");
-    await runs.pause("answers");
     await runs.untilStatus("answers", "paused");
     await runs.steer("answers", "message-1");
     await runs.resume("answers");
-    await runs.untilEvent("answers", "run.checks_started", 2);
-    expect(await runs.status("answers")).toBe("checking");
+    await runs.untilOpen("answers");
+    expect(await runs.find("answers", "run.checks_started")).toHaveLength(2);
     expect(await runs.find("answers", "check.started")).toHaveLength(1);
     expect(await runs.find("answers", "run.paused")).toHaveLength(1);
   });
@@ -216,7 +233,7 @@ describe("a run", () => {
     };
     try {
       await runs.begin("dropped");
-      await runs.untilPassed("dropped");
+      await runs.untilOpen("dropped");
     } finally {
       sandboxes.output = output;
     }
@@ -253,7 +270,7 @@ describe("a run", () => {
     };
     try {
       await runs.begin("drops-often");
-      await runs.untilPassed("drops-often");
+      await runs.untilOpen("drops-often");
     } finally {
       sandboxes.output = output;
     }
@@ -274,7 +291,7 @@ describe("a run", () => {
     };
     try {
       await runs.begin("slow-load");
-      await runs.untilPassed("slow-load");
+      await runs.untilOpen("slow-load");
     } finally {
       code.load = load;
     }
@@ -298,7 +315,7 @@ describe("a run", () => {
     await runs.begin("cut-off-fix");
     await runs.whyPaused("cut-off-fix");
     await runs.resume("cut-off-fix");
-    await runs.untilPassed("cut-off-fix");
+    await runs.untilOpen("cut-off-fix");
     const third = world.workOf("cut-off-fix")[2]?.instructions;
     expect(third).toContain("Expected 2 rows");
     expect(third).toContain("The code has changed since then");
@@ -361,7 +378,7 @@ describe("a run", () => {
     expect(checks).toBe(3);
 
     await runs.resume("keeps-failing");
-    await runs.untilPassed("keeps-failing");
+    await runs.untilOpen("keeps-failing");
     expect(checks).toBe(4);
   });
 
@@ -370,7 +387,7 @@ describe("a run", () => {
     await runs.draft("repeated");
     await Promise.all([runs.approve("repeated"), runs.approve("repeated")]);
     await runs.approve("repeated");
-    await runs.untilPassed("repeated");
+    await runs.untilOpen("repeated");
     const again = { runId: "repeated", userId: "erick", repoId: "repeated", inputs: [] };
     await plane.createRun(again);
     const types = await runs.types("repeated");
@@ -414,7 +431,7 @@ describe("a pause", () => {
     await expect(world.sandboxes.snapshot(world.sandboxOf("pauses"))).rejects.toThrow("gone");
 
     await runs.resume("pauses");
-    await runs.untilPassed("pauses");
+    await runs.untilOpen("pauses");
     expect(world.workOf("pauses")[1]?.resumeFrom).toEqual(transcript);
   });
 
@@ -433,7 +450,7 @@ describe("a pause", () => {
       world.ignoresStop = false;
     }
     await runs.resume("late-pause");
-    await runs.untilPassed("late-pause");
+    await runs.untilOpen("late-pause");
     expect(await runs.find("late-pause", "attempt.started")).toHaveLength(1);
   });
 
@@ -454,7 +471,7 @@ describe("a pause", () => {
     await runs.untilEvent("sent-back", "run.paused", 2);
     await runs.limit("sent-back", DEFAULT_LIMITS);
     await runs.resume("sent-back");
-    await runs.untilPassed("sent-back");
+    await runs.untilOpen("sent-back");
     expect(world.workOf("sent-back")).toHaveLength(2);
     expect(checks).toBe(2);
   });
@@ -470,7 +487,7 @@ describe("a pause", () => {
     await runs.pause("pauses-check");
     expect(await runs.whyPaused("pauses-check")).toMatchObject({ resumeTo: "checking" });
     await runs.resume("pauses-check");
-    await runs.untilPassed("pauses-check");
+    await runs.untilOpen("pauses-check");
     const results = await runs.find("pauses-check", "check.finished");
     expect(results.map((event) => event.payload.result)).toEqual(["could_not_run", "passed"]);
   });
@@ -554,16 +571,16 @@ describe("a stop", () => {
     await stopsWith("stop-check");
   });
 
-  it("works while paused, and after the checks have passed", async () => {
+  it("works while paused, and after the checks have passed but before the pull request", async () => {
     world.script("stop-paused", { attempts: [endless()], speed: "normal" });
     await runs.begin("stop-paused");
     await runs.pause("stop-paused");
     await runs.untilStatus("stop-paused", "paused");
     await stopsWith("stop-paused");
 
-    world.script("stop-passed", { attempts: [works()] });
+    world.script("stop-passed", { attempts: [works()], whilePushing: blockedOnce() });
     await runs.begin("stop-passed");
-    await runs.untilPassed("stop-passed");
+    await runs.untilStatus("stop-passed", "paused");
     await stopsWith("stop-passed");
   });
 
@@ -593,7 +610,7 @@ describe("messages", () => {
     await runs.untilEvent("steers", "spend.recorded");
     await runs.steer("steers", "message-1");
     await runs.steer("steers", "message-1");
-    await runs.untilPassed("steers");
+    await runs.untilOpen("steers");
     expect(await runs.find("steers", "steer.sent")).toHaveLength(1);
     expect(await runs.find("steers", "steer.delivered")).toMatchObject([
       { attemptId: "attempt-1", payload: { messageId: "message-1" } },
@@ -608,7 +625,7 @@ describe("messages", () => {
     await runs.untilStatus("paused-message", "paused");
     await runs.steer("paused-message", "message-1");
     await runs.resume("paused-message");
-    await runs.untilPassed("paused-message");
+    await runs.untilOpen("paused-message");
     expect(world.workOf("paused-message")[1]?.instructions).toContain("Text of message-1");
     expect(await runs.find("paused-message", "steer.delivered")).toMatchObject([
       { attemptId: "attempt-2", payload: { messageId: "message-1" } },
@@ -627,7 +644,7 @@ describe("messages", () => {
     await runs.untilStatus("message-in-check", "paused");
     await runs.steer("message-in-check", "message-1");
     await runs.resume("message-in-check");
-    await runs.untilPassed("message-in-check");
+    await runs.untilOpen("message-in-check");
     expect(world.workOf("message-in-check")[1]?.instructions).toContain("Text of message-1");
   });
 
@@ -640,7 +657,7 @@ describe("messages", () => {
     await runs.begin("unconfirmed");
     await runs.untilEvent("unconfirmed", "spend.recorded");
     await runs.steer("unconfirmed", "message-1");
-    await runs.untilPassed("unconfirmed");
+    await runs.untilOpen("unconfirmed");
     expect(world.workOf("unconfirmed")).toHaveLength(2);
     expect(world.workOf("unconfirmed")[1]?.instructions).toContain("Text of message-1");
     const types = await runs.types("unconfirmed");
@@ -666,7 +683,7 @@ describe("messages", () => {
     await runs.resume("forgotten");
     await runs.untilEvent("forgotten", "run.paused", 2);
     await runs.resume("forgotten");
-    await runs.untilPassed("forgotten");
+    await runs.untilOpen("forgotten");
     expect(world.workOf("forgotten")[2]?.instructions).toContain("Text of message-1");
     expect(await runs.find("forgotten", "steer.delivered")).toHaveLength(1);
   });
@@ -682,7 +699,7 @@ describe("messages", () => {
       },
     });
     await runs.begin("in-setup");
-    await runs.untilPassed("in-setup");
+    await runs.untilOpen("in-setup");
     expect(world.workOf("in-setup")).toHaveLength(1);
     expect(world.workOf("in-setup")[0]?.instructions).not.toContain("Text of message-1");
     expect(await runs.find("in-setup", "steer.delivered")).toHaveLength(1);
@@ -711,7 +728,7 @@ describe("messages", () => {
       await runs.resume("told-once");
       await runs.untilEvent("told-once", "run.paused", 2);
       await runs.resume("told-once");
-      await runs.untilPassed("told-once");
+      await runs.untilOpen("told-once");
     } finally {
       world.start = start;
     }
@@ -730,7 +747,7 @@ describe("messages", () => {
     await runs.begin("resent");
     await runs.untilEvent("resent", "spend.recorded");
     await runs.steer("resent", "message-1");
-    await runs.untilPassed("resent");
+    await runs.untilOpen("resent");
     expect(world.workOf("resent")).toHaveLength(1);
     expect(await runs.find("resent", "steer.delivered")).toHaveLength(1);
   });
@@ -744,7 +761,7 @@ describe("messages", () => {
       ],
     });
     await runs.begin("false-receipt");
-    await runs.untilPassed("false-receipt");
+    await runs.untilOpen("false-receipt");
     expect(await runs.find("false-receipt", "steer.delivered")).toEqual([]);
   });
 });
@@ -863,7 +880,7 @@ describe("a run pauses and says why", () => {
     sandboxes.destroy = (ref) => (calls++ === 0 ? new Promise(() => undefined) : destroy(ref));
     try {
       await runs.begin("hangs-destroy");
-      await runs.untilPassed("hangs-destroy");
+      await runs.untilOpen("hangs-destroy");
     } finally {
       sandboxes.destroy = destroy;
     }
@@ -919,7 +936,7 @@ describe("a run pauses and says why", () => {
     await runs.begin("edits-lost");
     await runs.whyPaused("edits-lost");
     await runs.resume("edits-lost");
-    await runs.untilPassed("edits-lost");
+    await runs.untilOpen("edits-lost");
     expect(world.workOf("edits-lost").map((work) => work.resumeFrom)).toEqual([
       undefined,
       undefined,
@@ -941,11 +958,133 @@ describe("a run pauses and says why", () => {
     await runs.resume("resume-fails");
     await runs.untilEvent("resume-fails", "run.paused", 2);
     await runs.resume("resume-fails");
-    await runs.untilPassed("resume-fails");
+    await runs.untilOpen("resume-fails");
     expect(world.workOf("resume-fails").map((work) => work.resumeFrom)).toEqual([
       undefined,
       transcript,
       undefined,
     ]);
+  });
+});
+
+describe("the pull request", () => {
+  /** A command would start a workflow, which DBOS does not allow within a step of another. */
+  const ask = (runId: string, request: "pause" | "stop") =>
+    inTransaction(database.pool, (tx) =>
+      recordRunEvent(tx, {
+        ...{ type: `run.${request}_requested`, version: 1, runId, payload: {} },
+        actor: { kind: "user", id: "erick" },
+      }),
+    );
+
+  it("says which check passed, and never comes from work that failed it", async () => {
+    let checks = 0;
+    const pushedAt: number[] = [];
+    world.script("checked", {
+      attempts: [works(), works()],
+      check: () => (checks++ === 0 ? 1 : 0),
+      whilePushing: () => pushedAt.push(checks),
+    });
+    await runs.begin("checked");
+    await runs.untilOpen("checked");
+    expect(pushedAt).toEqual([2]);
+
+    const saved = (await runs.find("checked", "attempt.finished")).map(
+      ({ payload }) => payload.commit,
+    );
+    expect(world.pushes.filter(({ repoId }) => repoId === "checked")).toEqual([
+      {
+        ...{ idempotencyKey: `checked/${String(saved[1])}`, repoId: "checked" },
+        ...{ branch: "artisan/checked", commit: saved[1], firstCommit: saved[0] },
+      },
+    ]);
+    const body = world.pullRequests.get("artisan/checked")?.body;
+    expect(body).toContain("    pnpm check checked");
+    expect(body).toContain(saved[1]);
+  });
+
+  it("is not opened while checks keep failing", async () => {
+    world.script("never-passes", { attempts: [works(), works(), works()], check: () => 1 });
+    await runs.begin("never-passes");
+    expect(await runs.whyPaused("never-passes")).toMatchObject({ reason: "check_keeps_failing" });
+    expect(world.pushes.some(({ repoId }) => repoId === "never-passes")).toBe(false);
+    expect(world.pullRequests.has("artisan/never-passes")).toBe(false);
+  });
+
+  it("waits until a person has cleared the way, and then needs no new check", async () => {
+    world.script("blocked", { attempts: [works()], whilePushing: blockedOnce() });
+    await runs.begin("blocked");
+    expect(await runs.whyPaused("blocked")).toMatchObject({
+      ...{ reason: "pull_request_blocked", resumeTo: "checking" },
+      explanation: "Delete the branch, then resume.",
+    });
+    await runs.resume("blocked");
+    await runs.untilOpen("blocked");
+    expect(await runs.find("blocked", "check.started")).toHaveLength(1);
+  });
+
+  it("is found again when the answers were lost, also after a pause", async () => {
+    let opened = 0;
+    world.script("unheard", {
+      attempts: [works()],
+      afterOpening: () => {
+        if (++opened <= 6) throw new Error("The connection was lost");
+      },
+    });
+    await runs.begin("unheard");
+    expect(await runs.whyPaused("unheard")).toMatchObject({ reason: "internal_error" });
+    expect(opened).toBe(5);
+    await runs.resume("unheard");
+    await runs.untilOpen("unheard");
+    expect(await runs.find("unheard", "branch.pushed")).toHaveLength(1);
+    expect(await runs.find("unheard", "run.pull_request_opened")).toHaveLength(1);
+  });
+
+  it("waits while GitHub is unavailable, then pauses and says so", async () => {
+    world.script("github-down", {
+      attempts: [works()],
+      whilePushing: () => {
+        throw new IntegratorError("unavailable", "GitHub did not answer");
+      },
+    });
+    await runs.begin("github-down");
+    const why = await runs.whyPaused("github-down");
+    expect(why).toMatchObject({ reason: "service_unavailable", resumeTo: "checking" });
+  });
+
+  it("is still opened after a request that came once the push had begun", async () => {
+    for (const request of ["pause", "stop"] as const) {
+      const runId = `late-${request}-push`;
+      const whilePushing = () => ask(runId, request);
+      world.script(runId, { attempts: [works()], whilePushing });
+      await runs.begin(runId);
+      await runs.untilOpen(runId);
+      expect((await runs.find(runId, `run.${request}_requested`)).length).toBe(1);
+    }
+  });
+
+  it("gives way to a request that came before the push", async () => {
+    const asks = { pause: "paused", stop: "stopped" } as const;
+    for (const request of ["pause", "stop"] as const) {
+      const runId = `early-${request}-push`;
+      // Asked for while the check's sandbox is being ended, when the check has already passed.
+      const { sandboxes } = world;
+      const destroy = sandboxes.destroy.bind(sandboxes);
+      let isChecked = false;
+      const spy = vi.spyOn(sandboxes, "destroy").mockImplementation(async (sandbox) => {
+        if (isChecked) await ask(runId, request);
+        isChecked = false;
+        await destroy(sandbox);
+      });
+      const check = () => {
+        isChecked = true;
+        return 0;
+      };
+      world.script(runId, { attempts: [works()], check });
+      await runs.begin(runId);
+      await runs.untilStatus(runId, asks[request]);
+      spy.mockRestore();
+      expect(world.pushes.some(({ repoId }) => repoId === runId)).toBe(false);
+    }
   });
 });

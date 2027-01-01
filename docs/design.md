@@ -176,6 +176,8 @@ Every source produces the same brief material, marked with where it came from. O
 
 `CodeTransfer` puts a repo into a sandbox at a given commit, and saves an agent's work outside the sandbox as a new one. The real version is `GitCode` in the control plane, and most tests use a fake ([decision 23](decisions/0023-code-transfer.md)).
 
+`Integrator` pushes work that passed its check to the run's own branch, and opens the pull request. Both look for the result of an earlier try first. The real version is `GitHubIntegrator` in the control plane ([decision 24](decisions/0024-integrator.md)).
+
 The harness downloads a repo into a copy of its own, without checked-out files, and sends the sandbox what it needs. After an attempt it takes the names and content of the changed files, whether the agent committed them or not, and makes one commit from them. The agent's own commits stay in its sandbox. A copy is deleted once no unfinished run needs it.
 
 ## Data model and event log
@@ -288,11 +290,12 @@ stateDiagram-v2
 - **Waiting for approval:** in stage 1 a person approves the brief and its limits, and the harness creates one task. From stage 4 the same state also covers the plan.
 - **Before approval:** only a brief-writer can start while the run is drafting, so no code is written until a person approves.
 - **Pausing and stopping:** a person can stop a run in any state until its pull request opens, and pause it while it is drafting, running or checking. The run counts as paused or stopped only once its agent has stopped, so nothing is running or spending. Until then it shows the request, and no new attempt or check starts.
-- **Late requests:** a stop replaces a pause. A pause is dropped if the draft finishes first. Once the harness has begun pushing the branch, it finishes opening the pull request.
+- **Late requests:** a stop replaces a pause. A pause is dropped if the draft finishes first. Once the harness has begun pushing the branch, it finishes opening the pull request ([decision 24](decisions/0024-integrator.md)).
 - **Resuming:** a run returns to the state it paused in. A run paused while checking can also go back to running, so the agent can fix a failure or act on a message. If a message is waiting, it goes back to running unless the person says otherwise, because a check would show the message to nobody.
 - **Failed checks:** the run goes back to running with the failure attached. When a check has failed three times since a person last stepped in, the run pauses instead.
 - **Agents that will not stop:** after 30 seconds the harness takes up to 10 more to read what the agent left, or longer if the connection to it fails, then destroys the sandbox. If it cannot confirm that the sandbox is gone, it keeps trying, and the run goes on showing the request.
 - **Late messages:** a message that arrives after the agent has finished goes to a new agent before the checks, as part of its instructions.
+- **Work that cannot be pushed:** the run pauses and says what a person has to do, for example when someone else changed its branch or when the work edits a GitHub Actions file. Resuming goes on with the push, without a new check.
 - **Agents that change nothing:** work saved earlier is checked again, because a check can fail for a reason that needs no change. With no work at all, the run pauses.
 
 Stopped and Pull request open are final in stage 1. Later, review comments on the pull request can start a follow-up task in the same run.
@@ -492,7 +495,7 @@ The harness treats everything inside a sandbox as untrusted, including the repo'
 | Files from a sandbox attack the harness | They are only read as data and put in a commit, never written out as files or run. Paths and links that leave the repo, and too much at once, are refused ([decision 23](decisions/0023-code-transfer.md)) | A security bug in git itself, so keep git up to date |
 | A preview page attacks the web app | Each preview has a site of its own, a sandboxed frame, a link that ends with its sandbox, and a policy that lets the page connect only to its own app ([decision 18](decisions/0018-app-preview.md)) | Anyone on this machine who holds a live link can open it until then, and WebRTC is not covered by the policy |
 
-- **GitHub access:** a GitHub App installed only on chosen repos. Sandboxes get no access, because the harness brings them the code. Downloads use a token that can only read; the integrator gets write access.
+- **GitHub access:** a GitHub App installed only on chosen repos. Sandboxes get no access, because the harness brings them the code. Downloads use a token that can only read. The integrator gets write access to code and pull requests, and not to GitHub Actions files ([decision 24](decisions/0024-integrator.md)).
 - **Sign-in:** GitHub login with an allowlist of accounts.
 - **Claude API:** short-lived tokens where possible, from a CLI sign-in on a person's own computer and from Workload Identity Federation once hosted ([decision 20](decisions/0020-claude-api-sign-in.md)). The harness uses the CLI sign-in, or an API key if one is set.
 - **Test secrets:** a repo's tests may need values inside the sandbox. Only low-value test credentials belong there.

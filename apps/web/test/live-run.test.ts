@@ -723,8 +723,7 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     expect(await words(page, "Create src/orders/toCsv.ts").count()).toBe(0);
     wire.connect(port);
 
-    // Nothing opens a pull request yet, so this is where a fake run ends.
-    await headline(page, "Opening the pull request");
+    await headline(page, /^Pull request #\d+ is open$/);
     await page.getByText("Not connected right now").waitFor({ state: "detached" });
     await page.getByRole("button", { name: /^Implementer/ }).waitFor();
     const recording = recordings.succeeds.attempts[1]?.timeline ?? [];

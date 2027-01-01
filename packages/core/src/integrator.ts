@@ -1,0 +1,42 @@
+/**
+ * Takes a run's checked work to the repo it is for. Nothing else in the harness can push code.
+ *
+ * Both calls look at what is already there, so a retry finds the branch or the pull request of an
+ * earlier try, also one whose answer was lost.
+ */
+export interface Integrator {
+  /** Puts a commit on the run's own branch. Never overwrites a change that someone else made. */
+  push(work: PushedWork): Promise<void>;
+  /** Opens a pull request for a branch that was pushed, ready for review. */
+  openPullRequest(work: PushedWork & { title: string; body: string }): Promise<PullRequest>;
+}
+
+export interface PushedWork {
+  idempotencyKey: string;
+  repoId: string;
+  branch: string;
+  commit: string;
+  /** The first commit that the run made. What came before it is the repo's own. */
+  firstCommit: string;
+}
+
+export interface PullRequest {
+  number: number;
+  url: string;
+}
+
+export type IntegratorErrorCode = "refused" | "unavailable";
+
+/**
+ * `refused` means that trying again does not help until a person has done something, and the message
+ * tells them what. `unavailable` means that the service may work on a retry.
+ */
+export class IntegratorError extends Error {
+  override readonly name = "IntegratorError";
+  readonly code: IntegratorErrorCode;
+
+  constructor(code: IntegratorErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.code = code;
+  }
+}

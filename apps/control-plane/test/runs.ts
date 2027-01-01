@@ -97,13 +97,8 @@ export const useRuns = (pool: Pool, plane: () => ControlPlane) => {
         (event): event is Extract<RunEvent, { type: T }> => event.type === type,
       );
     },
-    /** The run is done with its work: its checks passed and its workflow has nothing left to do. */
-    untilPassed: (runId: string) =>
-      until(`${runId} has passed`, async () =>
-        (await events(runId)).some(
-          (event) => event.type === "check.finished" && event.payload.result === "passed",
-        ),
-      ),
+    /** The run is done: its checks passed and its pull request is open. */
+    untilOpen: (runId: string) => untilStatus(runId, "pull_request_open"),
     /** Checks that nothing was left open, then returns why the run paused. */
     async whyPaused(runId: string) {
       await untilStatus(runId, "paused");

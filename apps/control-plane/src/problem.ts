@@ -1,11 +1,14 @@
-import { removeSecrets, SandboxError, type PauseReason } from "@artisan/core";
+import { IntegratorError, removeSecrets, SandboxError, type PauseReason } from "@artisan/core";
 
 /**
  * Something outside the control plane that did not work, as plain data. DBOS stores what a step
  * returns, and an error would lose its class there.
  */
 export interface Problem {
-  reason: Extract<PauseReason, "sandbox_lost" | "service_unavailable" | "internal_error">;
+  reason: Extract<
+    PauseReason,
+    "sandbox_lost" | "service_unavailable" | "pull_request_blocked" | "internal_error"
+  >;
   message: string;
 }
 
@@ -34,8 +37,12 @@ export function toProblem(error: unknown): Problem {
   if (error instanceof SandboxError && error.code === "lost") {
     return { reason: "sandbox_lost", message };
   }
+  if (error instanceof IntegratorError && error.code === "refused") {
+    return { reason: "pull_request_blocked", message };
+  }
   if (
     error instanceof NoAnswerError ||
+    error instanceof IntegratorError ||
     (error instanceof SandboxError && error.code === "unavailable")
   ) {
     return { reason: "service_unavailable", message };

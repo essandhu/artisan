@@ -9,7 +9,14 @@ import { World } from "./world.ts";
 const { pool } = useDatabase();
 const world = new World();
 const outside = new Outside(
-  { ...SETUP, runner: world, sandboxes: world.sandboxes, code: world.code, timing: TIMING },
+  {
+    ...SETUP,
+    runner: world,
+    sandboxes: world.sandboxes,
+    code: world.code,
+    integrator: world.integrator,
+    timing: TIMING,
+  },
   pool,
 );
 beforeAll(async () => {

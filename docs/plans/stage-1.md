@@ -160,14 +160,11 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
   - Done when: work saved from one Docker sandbox loads unchanged into another, a retry gives the same commit, and a test for each safeguard in the decision passes.
   - Nothing outside the tests makes a `GitCode` yet. The program that task 11c adds for real runs is the first to need one.
 
-- [ ] **13b. Open pull requests.** Once the checks have passed, push a branch and open a pull request, ready for review, through a GitHub App. The approach was agreed with 13a. Continue the run workflow where it ends today.
+- [x] **13b. Open pull requests.** Once the checks have passed, push a branch and open a pull request, ready for review, through a GitHub App ([decision 24](../decisions/0024-integrator.md)). The approach was agreed with 13a. The run workflow now goes on to the end.
   - Needs: 13a
   - Done when: failing checks block the pull request, a retry finds the existing one instead of opening another, and a push to main is refused.
-  - Push only to the run's own `artisan/` branch, never forced, and refuse the default branch before contacting GitHub. If someone else has changed the branch, pause the run.
-  - A person can pause or stop until the push begins. A run whose newest work has passed its check now has something left to do, so change `mustClose` in `records.ts`, which leaves such a run alone.
-  - Give `GitCode` a token that can only read, and the push another that can write. Before a download, also check the size that GitHub reports.
-  - The app gets no right to change GitHub Actions files. A run that edits one pauses and says why.
-  - At the end, the user creates the app, adds a rule on the sample app's `main`, and runs one command that opens a small real pull request, tries again, and confirms the rule. It uses no model.
+  - At the end, the user creates the app, adds a rule on the sample app's `main`, and runs `pnpm try:github`, which opens a small real pull request, tries again, and confirms the rule. It uses no model, and has not been run yet.
+  - Nothing outside the tests and that command makes a `GitHubApp` or a `GitHubIntegrator` yet. The program that task 11c adds for real runs needs both.
 
 - [x] **14. App preview.** Show the sandbox's running app inside the live view, in a sandboxed frame on a separate origin.
   - Needs: 7a, 8

@@ -49,6 +49,7 @@ const PAUSED_AS: Record<PauseReason, string> = {
   no_progress: "The agent changed nothing",
   sandbox_lost: "The sandbox was lost",
   service_unavailable: "A service is unavailable",
+  pull_request_blocked: "Can’t open the pull request yet",
   internal_error: "The agent stopped early",
 };
 

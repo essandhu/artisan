@@ -27,5 +27,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [21](0021-web-lookup.md) | Keep the web away from the agent, and let a separate reader look things up |
 | [22](0022-attempt-limits.md) | Refuse a request to the model unless the most it could cost fits in the attempt's limit |
 | [23](0023-code-transfer.md) | Keep a bare copy of each repo in the harness, and make commits from plain files |
+| [24](0024-integrator.md) | Push checked work to a branch of its own through a GitHub App, and never by force |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.

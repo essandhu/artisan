@@ -7,15 +7,18 @@ import {
   closeUnfinishedWork,
   finishBuild,
   finishCheck,
+  finishPush,
   isRequested,
   readWorkToClose,
   recordFoundSandbox,
   recordLeft,
   recordMessagesGiven,
   recordProgress,
+  recordPush,
   recordSandbox,
   startBuild,
   startCheck,
+  startPush,
   type AttemptEnd,
   type CheckEnd,
   type EndedSandbox,
@@ -25,7 +28,7 @@ import {
 } from "./records.ts";
 import type { Transact } from "./transact.ts";
 
-type Next = "build" | "check" | "nothing";
+type Next = "build" | "check" | "push" | "nothing";
 type CheckEnded = Exclude<CheckProgress, { kind: "running" }>;
 
 /** Any longer and a person would wonder whether the run is stuck. */
@@ -41,8 +44,9 @@ export interface WorkflowOptions {
 }
 
 /**
- * The work of one stretch: from an approval or resumption until the checks pass, or the run pauses
- * or stops. It builds, checks, and goes back to building when a check fails.
+ * The work of one stretch: from an approval or resumption until its pull request is open, or the run
+ * pauses or stops. It builds, checks, goes back to building when a check fails, and pushes the work
+ * once one passes.
  *
  * DBOS replays this after a restart, feeding it the saved result of each finished step. So it
  * must take the same steps given the same results: anything that reads a clock, the database or
@@ -65,7 +69,9 @@ export class RunWorkflow {
     try {
       let next: Next = "build";
       while (next !== "nothing") {
-        next = next === "build" ? await this.#build(runId) : await this.#check(runId);
+        if (next === "build") next = await this.#build(runId);
+        else if (next === "check") next = await this.#check(runId);
+        else next = await this.#push(runId);
       }
     } catch (error) {
       // Rethrows here if the workflow itself was cancelled, because the next step then fails too.
@@ -356,14 +362,34 @@ export class RunWorkflow {
     }
   }
 
+  /** Takes work that passed its check to GitHub. Once this begins, it is not cut short. */
+  async #push(runId: string): Promise<Next> {
+    const work = await this.#transact("start-push", (tx) => startPush(tx, runId));
+    if (!work) return "nothing";
+    const finish = async (end: Parameters<typeof finishPush>[3]): Promise<Next> => {
+      await this.#transact("finish-push", (tx) => finishPush(tx, runId, work, end));
+      return "nothing";
+    };
+    const pauseFrom = ({ reason, message }: Problem) => ({ pause: pauseFor(reason, message) });
+
+    const pushed = await this.#retry("push-branch", () => this.#outside.pushBranch(runId, work));
+    if (!pushed.ok) return finish(pauseFrom(pushed.problem));
+    await this.#transact("record-push", (tx) => recordPush(tx, runId, work));
+    const opened = await this.#retry("open-pull-request", () =>
+      this.#outside.openPullRequest(runId, work),
+    );
+    return finish(opened.ok ? { pullRequest: opened.value } : pauseFrom(opened.problem));
+  }
+
   async #check(runId: string): Promise<Next> {
     const check = await this.#transact("start-check", (tx) => startCheck(tx, runId));
-    if (!check) return "nothing";
+    // Work that passed before the run paused only has to be pushed. If it paused now, nothing is.
+    if (!check) return "push";
     const finish = async (end: CheckEnd, sandbox?: EndedSandbox) => {
-      const { carryOn } = await this.#transact("finish-check", (tx) =>
+      const { next } = await this.#transact("finish-check", (tx) =>
         finishCheck(tx, runId, check, end, sandbox),
       );
-      return carryOn ? "build" : "nothing";
+      return next;
     };
 
     // Always a new sandbox, so that nothing the agent did to its own can affect the result.
@@ -495,7 +521,10 @@ export class RunWorkflow {
   ): Promise<Result<T>> {
     for (let failures = 1; ; failures++) {
       const result = await this.#step(name, work, limitMs);
-      if (result.ok || result.problem.reason === "sandbox_lost" || failures >= tries) return result;
+      if (result.ok || failures >= tries) return result;
+      // Neither gets better by itself.
+      const { reason } = result.problem;
+      if (reason === "sandbox_lost" || reason === "pull_request_blocked") return result;
       await DBOS.sleepms(this.#wait(failures));
     }
   }
@@ -536,6 +565,8 @@ function toAttemptEnd(
 }
 
 const pauseFor = (reason: Problem["reason"], message: string) => {
+  // It says what a person has to do first.
+  if (reason === "pull_request_blocked") return { reason, explanation: plainText(message, 5000) };
   const what = {
     sandbox_lost: "The sandbox was lost.",
     service_unavailable: "A service the run needs is unavailable.",

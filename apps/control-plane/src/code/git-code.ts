@@ -2,16 +2,12 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 
-import {
-  holdSecrets,
-  type CodeTransfer,
-  type SandboxProvider,
-  type SandboxRef,
-} from "@artisan/core";
+import type { CodeTransfer, SandboxProvider, SandboxRef } from "@artisan/core";
 import { hasUnfinishedRun, readRepo, type Queryable, type RepoView } from "@artisan/db";
 
 import { plainText } from "../problem.ts";
 import { linksIn, readChanges, readTree, type ChangeLimits } from "./changes.ts";
+import { authorizationOf, nameOf } from "./github-app.ts";
 import {
   hash,
   RepoCopies,
@@ -27,6 +23,8 @@ export interface GitCodeOptions {
   folder: string;
   /** Returns a token that can read this repo and do nothing else. A public repo needs none. */
   token?: (repo: RepoView) => Promise<string>;
+  /** Returns how many bytes GitHub says a repo takes up, to refuse one before it is downloaded. */
+  size?: (repo: RepoView) => Promise<number>;
   /** Where to download a repo. Tests change this. */
   url?: (repo: RepoView) => string;
   limits?: Partial<CodeLimits>;
@@ -55,12 +53,7 @@ const readScript = () =>
     readFileSync(new URL("./in-sandbox.ts", import.meta.url), "utf8"),
   ));
 
-function gitHubUrl({ owner, name }: RepoView): string {
-  if (![owner, name].every((part) => /^[\w.-]+$/.test(part) && !/^\.+$/.test(part))) {
-    throw new Error("The repo's name is not one that GitHub allows");
-  }
-  return `https://github.com/${owner}/${name}.git`;
-}
+export const gitHubUrl = (repo: RepoView) => `https://github.com/${nameOf(repo)}.git`;
 
 /**
  * Takes code from GitHub to a sandbox, and an agent's work back to the harness. A sandbox never
@@ -87,6 +80,11 @@ export class GitCode implements CodeTransfer {
   /** Deletes each copy of a repo that no run needs any more. Also happens by itself now and then. */
   tidy(): Promise<void> {
     return this.#copies.tidy();
+  }
+
+  /** Lends the integrator the copy that holds a run's work, and keeps it meanwhile. */
+  useCopy<T>(repoId: string, work: (copy: RepoCopy) => Promise<T>): Promise<T> {
+    return this.#copies.use(repoId, work);
   }
 
   close(): void {
@@ -171,20 +169,31 @@ export class GitCode implements CodeTransfer {
 
   async #findCommit(copy: RepoCopy, repo: RepoView, commit?: string): Promise<string> {
     if (commit !== undefined && (await copy.has(commit))) return commit;
+    await this.#checkSize(copy, repo);
     const newest = await copy.download(await this.#remoteOf(repo), this.#limits.download);
     if (commit === undefined) return newest;
     if (await copy.has(commit)) return commit;
     throw new Error("The harness no longer has the code that this run needs");
   }
 
+  /** Only for a first download, because later ones bring just what is new. */
+  async #checkSize(copy: RepoCopy, repo: RepoView): Promise<void> {
+    const { size } = this.#options;
+    const { bytes: most } = this.#limits.download;
+    if (!size || (await copy.run(["for-each-ref", "--count=1"])).length > 0) return;
+    const bytes = await size(repo);
+    if (bytes <= most) return;
+    const inMegabytes = (count: number) => String(Math.ceil(count / 1_000_000));
+    throw new Error(
+      `GitHub says the repo takes up ${inMegabytes(bytes)} MB, and at most ${inMegabytes(most)} MB can be downloaded`,
+    );
+  }
+
   async #remoteOf(repo: RepoView): Promise<Remote> {
     const { url = gitHubUrl, token } = this.#options;
     const remote = { url: url(repo), branch: repo.defaultBranch };
     if (!token) return remote;
-    const secret = await token(repo);
-    const encoded = Buffer.from(`x-access-token:${secret}`).toString("base64");
-    holdSecrets([secret, encoded]);
-    return { ...remote, authorization: `Basic ${encoded}` };
+    return { ...remote, authorization: authorizationOf(await token(repo)) };
   }
 
   /** Runs `in-sandbox.ts` to its end, and returns what it printed. */

@@ -17,6 +17,7 @@ Needs Node 22.18 or later, pnpm and Docker.
 | `pnpm dev` | Start the web app on http://localhost:3000, where recorded runs play |
 | `pnpm dev:fake` | Start the control plane with a fake agent, which spends nothing, and print the address of a run to approve. Needs `pnpm db:up`, and `pnpm dev` in another terminal |
 | `pnpm try:model` | Send a few short requests to Claude Haiku 5.5 through the egress proxy, and compare what it measured with what the API counted. Spends less than a cent, so ask first. Needs a sign-in with `ant auth login --profile artisan`, or `ANTHROPIC_API_KEY` |
+| `pnpm try:github <owner>/<repo>` | Open a small real pull request with the GitHub App, try again, and look at the rule on main. Uses no model. Ask first, because others can see it. Needs `ARTISAN_GITHUB_APP_ID`, and `ARTISAN_GITHUB_KEY_FILE` with the path of the app's `.pem` file |
 | `pnpm check` | Every check: formatting, lint, types and tests. CI runs the same command |
 | `pnpm test` | All tests. Add a path to run one file: `pnpm test packages/db/test/postgres.test.ts` |
 | `pnpm lint` | ESLint |

@@ -345,7 +345,6 @@ export async function startControlPlane(options: ControlPlaneOptions): Promise<C
       const worker = await DBOS.getWorkflowStatus(workerId(active));
       if (worker ? isCurrent(worker) && isUnfinished(worker.status) : willStart.has(active.id))
         continue;
-      if (worker?.status === "SUCCESS" && !active.requested) continue;
       const why =
         worker && !isCurrent(worker)
           ? "The server restarted with different code, so this work could not continue."

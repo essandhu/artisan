@@ -7,6 +7,8 @@ import {
   type AgentRunner,
   type AgentWork,
   type CodeTransfer,
+  type Integrator,
+  type PushedWork,
   type SandboxRef,
   type SteerMessage,
   type StopReason,
@@ -78,6 +80,10 @@ interface Script {
   hangs?: ("steer" | "stop")[];
   /** Whether messages to its agents vanish, as if the agent never confirmed them. */
   losesMessages?: boolean;
+  /** Runs before each push of its work. What it throws makes that push fail. */
+  whilePushing?: () => unknown;
+  /** Runs once its pull request is open, before the answer. What it throws loses the answer. */
+  afterOpening?: () => unknown;
   /** Reported by each agent in place of its recording, exactly as written here. */
   reports?: AgentEvent[];
 }
@@ -126,6 +132,23 @@ export class World implements AgentRunner {
       }
       if (this.#scripts.get(runId)?.changes?.[index] === false) return null;
       return createHash("sha1").update(idempotencyKey).digest("hex");
+    },
+  };
+
+  /** Every push that arrived, and the pull requests that are open, by branch. */
+  readonly pushes: PushedWork[] = [];
+  readonly pullRequests = new Map<string, { number: number; title: string; body: string }>();
+
+  readonly integrator: Integrator = {
+    push: async (work) => {
+      await this.#scripts.get(work.repoId)?.whilePushing?.();
+      this.pushes.push(work);
+    },
+    openPullRequest: async ({ repoId, branch, title, body }) => {
+      const number = this.pullRequests.get(branch)?.number ?? this.pullRequests.size + 1;
+      this.pullRequests.set(branch, { number, title, body });
+      await this.#scripts.get(repoId)?.afterOpening?.();
+      return { number, url: `https://github.com/acme/${repoId}/pull/${String(number)}` };
     },
   };
 
