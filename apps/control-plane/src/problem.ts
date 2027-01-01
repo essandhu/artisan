@@ -1,15 +1,28 @@
-import { removeSecrets, SandboxError, type PauseReason } from "@artisan/core";
+import { IntegratorError, removeSecrets, SandboxError, type PauseReason } from "@artisan/core";
 
 /**
  * Something outside the control plane that did not work, as plain data. DBOS stores what a step
  * returns, and an error would lose its class there.
  */
 export interface Problem {
-  reason: Extract<PauseReason, "sandbox_lost" | "service_unavailable" | "internal_error">;
+  reason: Extract<
+    PauseReason,
+    | "sandbox_lost"
+    | "service_unavailable"
+    | "pull_request_blocked"
+    | "no_progress"
+    | "internal_error"
+  >;
   message: string;
 }
 
 export type Result<T> = { ok: true; value: T } | { ok: false; problem: Problem };
+
+/** Whether a person has to do something first, so that another try does not help. */
+export const needsPerson = (
+  reason: Problem["reason"],
+): reason is "pull_request_blocked" | "no_progress" =>
+  reason === "pull_request_blocked" || reason === "no_progress";
 
 /** A call that took too long. It may still have its effect later. */
 class NoAnswerError extends Error {}
@@ -34,8 +47,13 @@ export function toProblem(error: unknown): Problem {
   if (error instanceof SandboxError && error.code === "lost") {
     return { reason: "sandbox_lost", message };
   }
+  if (error instanceof IntegratorError && error.code !== "unavailable") {
+    const reason = error.code === "no_changes" ? "no_progress" : "pull_request_blocked";
+    return { reason, message };
+  }
   if (
     error instanceof NoAnswerError ||
+    error instanceof IntegratorError ||
     (error instanceof SandboxError && error.code === "unavailable")
   ) {
     return { reason: "service_unavailable", message };

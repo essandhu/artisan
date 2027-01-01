@@ -2,16 +2,13 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 
-import {
-  holdSecrets,
-  type CodeTransfer,
-  type SandboxProvider,
-  type SandboxRef,
-} from "@artisan/core";
+import type { CodeTransfer, SandboxProvider, SandboxRef } from "@artisan/core";
 import { hasUnfinishedRun, readRepo, type Queryable, type RepoView } from "@artisan/db";
 
 import { plainText } from "../problem.ts";
 import { linksIn, readChanges, readTree, type ChangeLimits } from "./changes.ts";
+import { authorizationOf, nameOf } from "./github-app.ts";
+import { reachingGitHub } from "./reaching-github.ts";
 import {
   hash,
   RepoCopies,
@@ -27,6 +24,10 @@ export interface GitCodeOptions {
   folder: string;
   /** Returns a token that can read this repo and do nothing else. A public repo needs none. */
   token?: (repo: RepoView) => Promise<string>;
+  /** Called when a download fails, so that the next one does not get the same token. */
+  forgetToken?: (repo: RepoView) => void;
+  /** Returns how many bytes GitHub says a repo takes up, to refuse one before it is downloaded. */
+  size?: (repo: RepoView) => Promise<number>;
   /** Where to download a repo. Tests change this. */
   url?: (repo: RepoView) => string;
   limits?: Partial<CodeLimits>;
@@ -47,6 +48,13 @@ const DEFAULT_LIMITS: CodeLimits = {
 /** The names of the changed files come before their content. */
 const MAX_HEADER_BYTES = 5_000_000;
 const TIDY_MS = 10 * 60_000;
+/** The workflows and actions that GitHub Actions runs, which the harness may not push. */
+export const ACTIONS_FILES = [
+  ".github/workflows",
+  ".github/actions",
+  // A repo can keep an action of its own in any folder.
+  ...[":(glob)**/action.yml", ":(glob)**/action.yaml"],
+];
 const AUTHOR = "Artisan <artisan@artisan.invalid>";
 
 let script: string | undefined;
@@ -55,12 +63,7 @@ const readScript = () =>
     readFileSync(new URL("./in-sandbox.ts", import.meta.url), "utf8"),
   ));
 
-function gitHubUrl({ owner, name }: RepoView): string {
-  if (![owner, name].every((part) => /^[\w.-]+$/.test(part) && !/^\.+$/.test(part))) {
-    throw new Error("The repo's name is not one that GitHub allows");
-  }
-  return `https://github.com/${owner}/${name}.git`;
-}
+export const gitHubUrl = (repo: RepoView) => `https://github.com/${nameOf(repo)}.git`;
 
 /**
  * Takes code from GitHub to a sandbox, and an agent's work back to the harness. A sandbox never
@@ -87,6 +90,11 @@ export class GitCode implements CodeTransfer {
   /** Deletes each copy of a repo that no run needs any more. Also happens by itself now and then. */
   tidy(): Promise<void> {
     return this.#copies.tidy();
+  }
+
+  /** Lends the integrator the copy that holds a run's work, and keeps it meanwhile. */
+  useCopy<T>(repoId: string, work: (copy: RepoCopy) => Promise<T>): Promise<T> {
+    return this.#copies.use(repoId, work);
   }
 
   close(): void {
@@ -165,26 +173,62 @@ export class GitCode implements CodeTransfer {
     const changes = readChanges(printed, { files, links: new Map(leadsTo) }, limits);
     if (changes.length === 0) return base;
     const message = `Changes for ${branch}`;
-    const commit = await copy.commit(base, changes, { message, author: AUTHOR });
-    return (await copy.treeOf(commit)) === (await copy.treeOf(base)) ? base : commit;
+    const about = { message, author: AUTHOR };
+    const made = await copy.commit(base, changes, about);
+    const tree = await copy.treeOf(made);
+    if (tree === (await copy.treeOf(base))) return base;
+    const parent = await this.#beforeUndone(copy, made, base);
+    const commit = parent === base ? made : await copy.commitTree(parent, tree, about);
+    await copy.nameOnce(madeHere(commit), commit);
+    return commit;
+  }
+
+  /**
+   * Returns the commit that new work has to follow. It is `base`, unless the work undoes what earlier
+   * work of the run did to GitHub Actions files. Then it is the commit from before that, because
+   * GitHub may refuse a branch with such a change anywhere in its history.
+   */
+  async #beforeUndone(copy: RepoCopy, made: string, base: string): Promise<string> {
+    let commit = base;
+    while (await copy.isChanged(commit, made, ACTIONS_FILES)) {
+      // What came before the harness's own commits is the repo's, so the change is not an undo.
+      if ((await copy.find(madeHere(commit))) === undefined) return base;
+      commit = await copy.parentOf(commit);
+    }
+    return commit;
   }
 
   async #findCommit(copy: RepoCopy, repo: RepoView, commit?: string): Promise<string> {
     if (commit !== undefined && (await copy.has(commit))) return commit;
-    const newest = await copy.download(await this.#remoteOf(repo), this.#limits.download);
+    await this.#checkSize(copy, repo);
+    const remote = await this.#remoteOf(repo);
+    const newest = await reachingGitHub(
+      () => copy.download(remote, this.#limits.download),
+      () => this.#options.forgetToken?.(repo),
+    );
     if (commit === undefined) return newest;
     if (await copy.has(commit)) return commit;
     throw new Error("The harness no longer has the code that this run needs");
+  }
+
+  /** Only for a first download, because later ones bring just what is new. */
+  async #checkSize(copy: RepoCopy, repo: RepoView): Promise<void> {
+    const { size } = this.#options;
+    const { bytes: most } = this.#limits.download;
+    if (!size || (await copy.run(["for-each-ref", "--count=1"])).length > 0) return;
+    const bytes = await size(repo);
+    if (bytes <= most) return;
+    const inMegabytes = (count: number) => String(Math.ceil(count / 1_000_000));
+    throw new Error(
+      `GitHub says the repo takes up ${inMegabytes(bytes)} MB, and at most ${inMegabytes(most)} MB can be downloaded`,
+    );
   }
 
   async #remoteOf(repo: RepoView): Promise<Remote> {
     const { url = gitHubUrl, token } = this.#options;
     const remote = { url: url(repo), branch: repo.defaultBranch };
     if (!token) return remote;
-    const secret = await token(repo);
-    const encoded = Buffer.from(`x-access-token:${secret}`).toString("base64");
-    holdSecrets([secret, encoded]);
-    return { ...remote, authorization: `Basic ${encoded}` };
+    return { ...remote, authorization: authorizationOf(await token(repo)) };
   }
 
   /** Runs `in-sandbox.ts` to its end, and returns what it printed. */
@@ -232,4 +276,6 @@ export class GitCode implements CodeTransfer {
 }
 
 const idOf = ({ provider, id }: SandboxRef) => hash(`${provider}\0${id}`);
+/** Marks a commit as one of the harness's own. */
+const madeHere = (commit: string) => `refs/artisan/made/${commit}`;
 const loadedInto = (sandbox: SandboxRef) => `refs/artisan/loaded/${idOf(sandbox)}`;

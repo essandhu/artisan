@@ -1,10 +1,13 @@
 import type { ChildProcess } from "node:child_process";
 
 import {
+  IntegratorError,
   SandboxError,
   type AgentEvent,
   type AgentRunner,
   type CodeTransfer,
+  type Integrator,
+  type IntegratorErrorCode,
   type OutputChunk,
   type SandboxErrorCode,
   type SandboxProvider,
@@ -23,7 +26,7 @@ interface Call {
 interface Reply {
   id: number;
   value?: unknown;
-  error?: { message: string; code?: SandboxErrorCode };
+  error?: { message: string; code?: SandboxErrorCode; refusal?: IntegratorErrorCode };
 }
 
 /** Answers a server's calls. `beforeReply` runs once a call has had its effect. */
@@ -33,7 +36,7 @@ export function serveWorld(
   beforeReply: (name: string) => void = () => undefined,
 ): void {
   const streams = new Map<number, AsyncIterator<unknown>>();
-  const { sandboxes, code } = world;
+  const { sandboxes, code, integrator } = world;
   const open = (id: number, stream: AsyncIterable<unknown>) => {
     streams.set(id, stream[Symbol.asyncIterator]());
     return Promise.resolve(id);
@@ -54,6 +57,10 @@ export function serveWorld(
         return code.load(a, b);
       case "save":
         return code.save(a, b);
+      case "push":
+        return integrator.push(a);
+      case "open":
+        return integrator.openPullRequest(a);
       case "start":
         return world.start(a, b);
       case "find":
@@ -81,6 +88,7 @@ export function serveWorld(
           error: {
             message: String(error),
             ...(error instanceof SandboxError && { code: error.code }),
+            ...(error instanceof IntegratorError && { refusal: error.code }),
           },
         }),
       )
@@ -97,6 +105,7 @@ export function connectWorld(): {
   runner: AgentRunner;
   sandboxes: SandboxProvider;
   code: CodeTransfer;
+  integrator: Integrator;
 } {
   const waiting = new Map<number, (reply: Reply) => void>();
   let calls = 0;
@@ -110,6 +119,7 @@ export function connectWorld(): {
       waiting.set(id, ({ value, error }) => {
         if (!error) resolve(value as T);
         else if (error.code) reject(new SandboxError(error.code, error.message));
+        else if (error.refusal) reject(new IntegratorError(error.refusal, error.message));
         else reject(new Error(error.message));
       });
       process.send?.({ id, name, args });
@@ -146,6 +156,10 @@ export function connectWorld(): {
     code: {
       load: (sandbox, code) => call("load", sandbox, code),
       save: (sandbox, work) => call("save", sandbox, work),
+    },
+    integrator: {
+      push: (work) => call("push", work),
+      openPullRequest: (work) => call("open", work),
     },
   };
 }

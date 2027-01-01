@@ -20,7 +20,7 @@
 - A hidden page does not learn that its run needs a person. Notifications would need one shared stream for all runs.
 - There is no list of runs yet, so a run is opened by its address.
 - The page cannot show the brief that it approves. The API has no way to read one until task 12.
-- A fake run ends once its checks have passed, and then says that it is opening the pull request. Task 13 adds that step.
+- A fake run ends with a made-up pull request, whose link leads nowhere real.
 - A fake agent lives in memory. After the program restarts, its run pauses and can go on with a new agent.
 
 **Rejected:**

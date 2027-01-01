@@ -37,6 +37,7 @@ beforeAll(async () => {
     runner: world,
     sandboxes: world.sandboxes,
     code: world.code,
+    integrator: world.integrator,
     timing: TIMING,
   });
   api = await startApi({ plane, userId: "erick", port: 0, origins: [WEB], pollMs: 10 });

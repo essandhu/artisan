@@ -101,7 +101,9 @@ const story = async (runId: string) =>
     attemptId,
     payload: JSON.parse(
       JSON.stringify(payload, (key, value: unknown) =>
-        ["sandboxId", "durationMs", "workedMs", "commit"].includes(key) ? "any" : value,
+        ["sandboxId", "durationMs", "workedMs", "commit", "number", "url"].includes(key)
+          ? "any"
+          : value,
       ).replaceAll(runId, "the-run"),
     ) as unknown,
   }));
@@ -117,12 +119,23 @@ it("continues from the last finished step, wherever the server was killed", asyn
     await draft(runId);
   }
   start(world, { approve: "unbroken" });
-  await runs.untilPassed("unbroken");
-  await runs.untilEvent("unbroken", "sandbox.ended", 4);
+  await runs.untilOpen("unbroken");
   await kill();
 
   // Each time, the call has had its effect, but the server dies before it hears so.
-  const deaths = ["create", "load", "start", "next", "next", "save", "destroy", "exec", "output"];
+  const deaths = [
+    "create",
+    "load",
+    "start",
+    "next",
+    "next",
+    "save",
+    "destroy",
+    "exec",
+    "output",
+    "push",
+    "open",
+  ];
   const left = [...deaths];
   start(world, {
     approve: "broken",
@@ -134,11 +147,8 @@ it("continues from the last finished step, wherever the server was killed", asyn
       dying?.kill("SIGKILL");
     },
   });
-  const hasEnded = async () => {
-    const types = await runs.types("broken");
-    return types.filter((type) => type === "sandbox.ended").length >= 4;
-  };
-  // Nine restarts take a while on a busy machine.
+  const hasEnded = async () => (await runs.status("broken")) === "pull_request_open";
+  // This many restarts take a while on a busy machine.
   await runs.until("the broken run has ended", hasEnded, 90_000);
 
   expect(left).toEqual([]);
@@ -149,6 +159,7 @@ it("continues from the last finished step, wherever the server was killed", asyn
   );
   expect(await words("broken")).toEqual(written);
   expect(world.workOf("broken")).toHaveLength(2);
+  expect(world.pullRequests.size).toBe(2);
 }, 120_000);
 
 it("pauses a run that began with other code, after ending its work", async () => {
@@ -166,8 +177,7 @@ it("pauses a run that began with other code, after ending its work", async () =>
   await draft("updated");
   await draft("finished");
   start(world, { approve: "finished" });
-  await runs.untilPassed("finished");
-  await runs.untilEvent("finished", "sandbox.ended", 2);
+  await runs.untilOpen("finished");
   await kill();
   start(world, { approve: "updated" });
   await runs.untilEvent("updated", "spend.recorded");
@@ -195,8 +205,8 @@ it("pauses a run that began with other code, after ending its work", async () =>
     commit: expect.any(String) as string,
     transcript,
   });
-  // A run whose work was done has nothing to recover, whether or not its workflow had noticed.
-  expect(await runs.status("finished")).toBe("checking");
+  // A run whose work was done has nothing to recover.
+  expect(await runs.status("finished")).toBe("pull_request_open");
 
   // Going back to the old code must not wake the workflow that was given up.
   await kill();
@@ -241,6 +251,34 @@ it.each([
   60_000,
 );
 
+it("pauses work that passed its check but was not pushed, and says so", async () => {
+  const world = new World();
+  world.script("unpushed", { attempts: [agent(finished())] });
+  world.script("older", { attempts: [agent(finished())] });
+  await draft("unpushed");
+  await draft("older");
+  start(world, { approve: "older" });
+  await runs.untilOpen("older");
+  await kill();
+  // As an older harness left it, whose work ended with the check.
+  await database.pool.query("update run set status = 'checking' where id = 'older'");
+
+  const dying = start(world, {
+    approve: "unpushed",
+    beforeReply: (call) => {
+      if (call === "push") dying.kill("SIGKILL");
+    },
+  });
+  await once(dying, "exit");
+  start(world, { version: "v2" });
+  for (const runId of ["unpushed", "older"]) {
+    expect(await runs.whyPaused(runId)).toMatchObject({
+      ...{ reason: "internal_error", resumeTo: "checking" },
+      explanation: expect.stringContaining("Resume") as string,
+    });
+  }
+}, 60_000);
+
 it("applies a command that a restart with other code cut off, when it is sent again", async () => {
   const world = new World();
   world.script("cut-off", { attempts: [agent(finished())] });
@@ -266,7 +304,7 @@ it("applies a command that a restart with other code cut off, when it is sent ag
   expect(await runs.status("cut-off")).toBe("awaiting_approval");
 
   start(world, { version: "v2", approve: "cut-off" });
-  await runs.untilPassed("cut-off");
+  await runs.untilOpen("cut-off");
   expect(await runs.find("cut-off", "run.approved")).toHaveLength(1);
 }, 60_000);
 
@@ -415,7 +453,7 @@ it.each([
     await new Promise((resolve) => setTimeout(resolve, 1000));
 
     start(world, { version });
-    if (version === "v1") await runs.untilPassed(runId);
+    if (version === "v1") await runs.untilOpen(runId);
     else await runs.whyPaused(runId);
     expect((await readRunBudget(database.pool, runId)).workedMs).toBeLessThan(60_000);
   },

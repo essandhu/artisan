@@ -4,6 +4,7 @@ import {
   type AttemptFailure,
   type NewRunEvent,
   type PauseReason,
+  type PullRequest,
   type SandboxRef,
   type TranscriptRef,
 } from "@artisan/core";
@@ -12,6 +13,7 @@ import {
   lockMonth,
   lockRun,
   moneyLeft,
+  isBranchPushed,
   readActionStart,
   readAttemptSpending,
   readCheckCommand,
@@ -20,6 +22,7 @@ import {
   readRunBudget,
   readUnfinishedWork,
   readMessagesBefore,
+  readWorkToPush,
   readWaitingMessages,
   readWork,
   recordAgentText,
@@ -572,14 +575,14 @@ export type CheckEnd =
   /** With no problem, a person asked the run to pause or stop. */
   | { result: "could_not_run"; durationMs: number; pause?: Pause; hasLog?: true };
 
-/** Records a check's result with whatever follows from it, and whether to carry on. */
+/** Records a check's result with whatever follows from it, and says what is next. */
 export async function finishCheck(
   tx: Transaction,
   runId: string,
   { checkId }: StartedCheck,
   end: CheckEnd,
   sandbox?: EndedSandbox,
-): Promise<{ carryOn: boolean }> {
+): Promise<{ next: "build" | "push" | "nothing" }> {
   const record = recorder(tx, runId);
   await record({
     type: "check.finished",
@@ -601,16 +604,16 @@ export async function finishCheck(
   const run = await lockRun(tx, runId);
   if (run.requested) {
     await settleRequest(tx, run);
-    return { carryOn: false };
+    return { next: "nothing" };
   }
-  if (end.result === "passed") return { carryOn: false };
+  if (end.result === "passed") return { next: "push" };
   if (end.result === "could_not_run") {
     await pause(
       tx,
       run,
       end.pause ?? { reason: "internal_error", explanation: "The check was ended early." },
     );
-    return { carryOn: false };
+    return { next: "nothing" };
   }
   const failures = await countFailedChecks(tx, run);
   if (failures >= MAX_FAILED_CHECKS) {
@@ -623,24 +626,77 @@ export async function finishCheck(
       },
       "running",
     );
-    return { carryOn: false };
+    return { next: "nothing" };
   }
   await record({ type: "run.sent_back", payload: { checkId } });
-  return { carryOn: true };
+  return { next: "build" };
+}
+
+/** Work that has passed its check. */
+export interface StartedPush {
+  branch: string;
+  commit: string;
+  firstCommit: string;
+  title: string;
+  /** The check that it passed. */
+  command: string;
+}
+
+/**
+ * Begins to push the newest work if its check has passed. A pause or a stop that a person asked for
+ * before this comes first. One that they ask for later no longer holds up the pull request.
+ */
+export async function startPush(tx: Transaction, runId: string): Promise<StartedPush | null> {
+  const run = await lockRun(tx, runId);
+  if (run.status !== "checking") return null;
+  if (run.requested) {
+    await settleRequest(tx, run);
+    return null;
+  }
+  const work = await readWorkToPush(tx, runId);
+  if (!work) throw new Error("The newest work has not passed its check");
+  return work;
+}
+
+export async function recordPush(
+  tx: Transaction,
+  runId: string,
+  { branch, commit }: StartedPush,
+): Promise<void> {
+  await lockRun(tx, runId);
+  // A run that paused before its pull request was open pushes the same work again.
+  if (await isBranchPushed(tx, runId, commit)) return;
+  await recorder(tx, runId)({ type: "branch.pushed", payload: { branch, commit } });
+}
+
+/** Records the pull request, or why there is none yet. */
+export async function finishPush(
+  tx: Transaction,
+  runId: string,
+  { branch, commit }: StartedPush,
+  end: { pullRequest: PullRequest } | { pause: Pause },
+): Promise<void> {
+  const run = await lockRun(tx, runId);
+  if ("pullRequest" in end) {
+    const { number, url } = end.pullRequest;
+    await recorder(
+      tx,
+      runId,
+    )({ type: "run.pull_request_opened", payload: { number, url, branch, commit } });
+  } else if (run.requested) await settleRequest(tx, run);
+  else await pause(tx, run, end.pause);
 }
 
 export const logId = (checkId: string): string => `${checkId}-log`;
 
 /**
  * Whether work must be closed. A person may have started a new stretch since, which must be left
- * alone, and so must a run whose newest work has passed its check: it has nothing left to do.
+ * alone.
  */
-async function mustClose(tx: Transaction, run: RunView, stretch: number, isUnexpected: boolean) {
+function mustClose(run: RunView, stretch: number, isUnexpected: boolean): boolean {
   if (run.stretch !== stretch) return false;
   if (run.requested) return true;
-  if (!isUnexpected || (run.status !== "running" && run.status !== "checking")) return false;
-  const { commit } = await readWork(tx, run.id);
-  return run.status === "running" || commit?.check?.result !== "passed";
+  return isUnexpected && (run.status === "running" || run.status === "checking");
 }
 
 /** What a sandbox is for. Each attempt or check has exactly one, so this gives it its key. */
@@ -659,7 +715,7 @@ export async function readWorkToClose(
   isUnexpected: boolean,
 ): Promise<UnfinishedWork | null> {
   const run = await lockRun(tx, runId);
-  if (!(await mustClose(tx, run, stretch, isUnexpected))) return null;
+  if (!mustClose(run, stretch, isUnexpected)) return null;
   return readUnfinishedWork(tx, runId);
 }
 
@@ -737,7 +793,7 @@ export async function closeUnfinishedWork(
   unexpected?: string,
 ): Promise<void> {
   const run = await lockRun(tx, runId);
-  if (!(await mustClose(tx, run, stretch, unexpected !== undefined))) return;
+  if (!mustClose(run, stretch, unexpected !== undefined)) return;
 
   const record = recorder(tx, runId);
   const { attempts, checks, sandboxes } = await readUnfinishedWork(tx, runId);

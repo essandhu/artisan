@@ -174,6 +174,53 @@ export async function readWork(database: Queryable, runId: string): Promise<Work
   };
 }
 
+/** The newest work with all it takes to push it, if it has passed its check. */
+export async function readWorkToPush(
+  database: Queryable,
+  runId: string,
+): Promise<{
+  branch: string;
+  commit: string;
+  /** The first commit that the run made. */
+  firstCommit: string;
+  title: string;
+  /** The check that it passed. */
+  command: string;
+} | null> {
+  const { commit } = await readWork(database, runId);
+  if (commit?.check?.result !== "passed") return null;
+  const { rows } = await database.query<{
+    branch: string;
+    title: string;
+    firstCommit: string;
+    command: string;
+  }>(
+    `select task.branch, task.title, check_result.command,
+       (select commit from attempt where run_id = $1 and commit is not null
+        order by started_at limit 1) as "firstCommit"
+     from task join check_result on check_result.run_id = task.run_id and check_result.id = $2
+     where task.run_id = $1 order by task.created_at limit 1`,
+    [runId, commit.check.id],
+  );
+  const [found] = rows;
+  if (!found) throw new Error(`Run ${runId} has no task`);
+  return { ...found, commit: commit.hash };
+}
+
+/** Whether the log says that this commit reached GitHub. */
+export async function isBranchPushed(
+  database: Queryable,
+  runId: string,
+  commit: string,
+): Promise<boolean> {
+  const { rows } = await database.query(
+    `select 1 from event where run_id = $1 and type = 'branch.pushed'
+       and payload->>'commit' = $2 limit 1`,
+    [runId, commit],
+  );
+  return rows.length > 0;
+}
+
 export async function readWaitingMessages(database: Queryable, runId: string): Promise<string[]> {
   const { rows } = await database.query<{ id: string }>(
     `select sent.payload->>'messageId' as id from event sent

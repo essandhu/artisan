@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import {
   agentEventSchema,
+  removeSecrets,
   removeSecretsFromJson,
   SandboxError,
   type AgentEvent,
@@ -11,7 +12,10 @@ import {
   type CodeTransfer,
   type CredentialRef,
   type ExecRef,
+  type Integrator,
   type OutputChunk,
+  type PullRequest,
+  type PushedWork,
   type SandboxProvider,
   type SandboxRef,
   type SandboxSpec,
@@ -36,12 +40,19 @@ import {
 import { AgentWords, type WordChunk } from "./agent-words.ts";
 import { withLimit } from "./problem.ts";
 import { Reader } from "./reader.ts";
-import { logId, type SandboxUse, type StartedAttempt, type StartedCheck } from "./records.ts";
+import {
+  logId,
+  type SandboxUse,
+  type StartedAttempt,
+  type StartedCheck,
+  type StartedPush,
+} from "./records.ts";
 
 export interface OutsideOptions {
   runner: AgentRunner;
   sandboxes: SandboxProvider;
   code: CodeTransfer;
+  integrator: Integrator;
   model: string;
   /** What each new sandbox is made from. */
   sandbox: Pick<SandboxSpec, "source" | "resources">;
@@ -139,6 +150,9 @@ const sandboxMinutes = (minutes: number) => Math.ceil(minutes) + SPARE_MINUTES;
 /** When an agent has to stop so that its work can be saved before its sandbox ends. */
 export const mustStopAt = ({ startedAt, minutes }: StartedAttempt): number =>
   startedAt + (sandboxMinutes(minutes) - SAVE_MINUTES) * 60_000;
+
+/** GitHub refuses a longer one. */
+const MAX_TITLE = 256;
 
 const agentKey = (runId: string, attemptId: string) => `${runId}/${attemptId}`;
 
@@ -489,6 +503,34 @@ export class Outside {
     stream.reader.close();
     this.#hear(key, stream);
     this.#agents.delete(key);
+  }
+
+  async pushBranch(runId: string, work: StartedPush): Promise<void> {
+    await this.#options.integrator.push(await this.#pushed(runId, work));
+  }
+
+  async openPullRequest(runId: string, work: StartedPush): Promise<PullRequest> {
+    const { title, command, commit } = work;
+    const { number, url } = await this.#options.integrator.openPullRequest({
+      ...(await this.#pushed(runId, work)),
+      title: removeSecrets(title).slice(0, MAX_TITLE),
+      body: removeSecrets(
+        [
+          `Made by Artisan in run \`${runId}\`.`,
+          `Artisan ran the repo's check on commit ${commit} in a clean sandbox, and it passed:`,
+          // Set in from the edge, so that nothing in it is read as Markdown.
+          command.replace(/^/gm, "    "),
+        ].join("\n\n"),
+      ),
+    });
+    return { number, url };
+  }
+
+  async #pushed(runId: string, { branch, commit, firstCommit }: StartedPush): Promise<PushedWork> {
+    const { repoId } = await readRun(this.#database, runId);
+    // One for each commit, because a run may push again after more work.
+    const idempotencyKey = `${runId}/${commit}`;
+    return { idempotencyKey, repoId, branch, commit, firstCommit };
   }
 
   startCheck(runId: string, sandbox: SandboxRef, check: StartedCheck): Promise<ExecRef> {

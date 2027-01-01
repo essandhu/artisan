@@ -75,6 +75,38 @@ function start(node: FakeProgram = saying([]), options: Partial<GitCodeOptions> 
 const copyOf = (repoId = "repo-1") => join(folder, hash(repoId), "repo.git");
 const show = async (...args: string[]) => (await git(copyOf(), args)).toString();
 
+it("leaves an undone change to a GitHub Actions file out of the history", async () => {
+  const path = ".github/workflows/ci.yml";
+  let files = [{ path: "a.txt", content: "1\n" }];
+  let deleted: string[] = [];
+  const { sandbox, load, save } = start((process) => saying(files, deleted)(process));
+  /** Each attempt goes on from the last one, in a sandbox of its own. */
+  const attempt = async (from?: string) => {
+    const ref = await sandbox();
+    await load(ref, from);
+    return (await save(ref)) ?? "";
+  };
+  const first = await attempt();
+  files = [
+    { path, content: "on: push\n" },
+    { path: "b.txt", content: "2\n" },
+  ];
+  const edited = await attempt(first);
+  expect(await show("rev-parse", `${edited}^`)).toBe(`${first}\n`);
+  files = [{ path: "c.txt", content: "3\n" }];
+  const more = await attempt(edited);
+  expect(await show("rev-parse", `${more}^`)).toBe(`${edited}\n`);
+
+  [files, deleted] = [[], [path]];
+  const undone = await attempt(more);
+  // Everything else that the attempts did is still there.
+  expect(await show("rev-parse", `${undone}^`)).toBe(`${first}\n`);
+  expect(await show("ls-tree", "-r", "--name-only", undone)).toBe(
+    "README.md\na.txt\nb.txt\nc.txt\nsrc/app.ts\n",
+  );
+  expect(await show("log", "--format=%H", "--full-history", undone, "--", path)).toBe("");
+});
+
 it("makes a commit of its own from what the sandbox says", async () => {
   const { sandbox, load, save } = start(
     saying([{ path: 'a "b".txt', content: "x\n" }], ["README.md"]),

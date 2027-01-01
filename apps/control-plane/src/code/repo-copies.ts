@@ -7,6 +7,11 @@ import { git, type GitOptions } from "./git.ts";
 
 export const hash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
 
+interface CommitAbout {
+  message: string;
+  author: string;
+}
+
 /** Where to download a repo from. */
 export interface Remote {
   url: string;
@@ -146,17 +151,8 @@ export class RepoCopy {
   }
 
   /** Makes a commit out of changes to another, without any of its files touching the disk. */
-  async commit(
-    base: string,
-    changes: Change[],
-    { message, author }: { message: string; author: string },
-  ): Promise<string> {
-    const name = `refs/artisan/new/${randomUUID()}`;
-    const text = Buffer.from(message);
-    const parts: (string | Buffer)[] = [
-      `commit ${name}\ncommitter ${author} ${String(Math.floor(Date.now() / 1000))} +0000\n`,
-      ...[`data ${String(text.length)}\n`, text, `\nfrom ${base}\n`],
-    ];
+  async commit(base: string, changes: Change[], about: CommitAbout): Promise<string> {
+    const parts: (string | Buffer)[] = [];
     for (const change of changes) {
       if (change.mode === null) {
         parts.push(`D ${quote(change.path)}\n`);
@@ -166,7 +162,26 @@ export class RepoCopy {
         parts.push(content, "\n");
       }
     }
-    parts.push("done\n");
+    return this.#import(base, parts, about);
+  }
+
+  /** Makes a commit with the files of another one, and with this parent. */
+  commitTree(parent: string, tree: string, about: CommitAbout): Promise<string> {
+    return this.#import(parent, [`M 040000 ${tree} ""\n`], about);
+  }
+
+  async #import(
+    parent: string,
+    changes: (string | Buffer)[],
+    { message, author }: CommitAbout,
+  ): Promise<string> {
+    const name = `refs/artisan/new/${randomUUID()}`;
+    const text = Buffer.from(message);
+    const parts = [
+      `commit ${name}\ncommitter ${author} ${String(Math.floor(Date.now() / 1000))} +0000\n`,
+      ...[`data ${String(text.length)}\n`, text, `\nfrom ${parent}\n`],
+      ...[...changes, "done\n"],
+    ];
     const input = Buffer.concat(parts.map((part) => Buffer.from(part)));
     await this.run(["fast-import", "--quiet", "--done", "--date-format=raw"], { input });
     return this.#take(name);
@@ -178,6 +193,16 @@ export class RepoCopy {
     if (commit === undefined) throw new Error("Git made no commit");
     await this.run(["update-ref", "-d", name, commit]);
     return commit;
+  }
+
+  async parentOf(commit: string): Promise<string> {
+    return (await this.run(["rev-parse", "--verify", `${commit}^`])).toString().trim();
+  }
+
+  /** Whether two commits differ in any of these files or folders. */
+  async isChanged(commit: string, other: string, paths: string[]): Promise<boolean> {
+    const args = ["diff-tree", "-r", "--name-only", "--no-renames", commit, other, "--", ...paths];
+    return (await this.run(args)).length > 0;
   }
 
   async treeOf(commit: string): Promise<string> {
