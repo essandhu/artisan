@@ -1,5 +1,7 @@
 import {
   isLimitRefusal,
+  removeSecrets,
+  SecretStream,
   type ActionKind,
   type AgentEvent,
   type AttemptFailure,
@@ -18,6 +20,8 @@ const MAX_ID = 200;
 const MAX_SUMMARY = 500;
 const MAX_QUESTION = 5000;
 const MAX_MESSAGE = 2000;
+/** Where `in-sandbox.ts` cuts each value of an action's input. */
+const MAX_INPUT = 1000;
 
 const amount = z.number().nonnegative().catch(0);
 const words = z.string().catch("");
@@ -94,10 +98,13 @@ const clean = (text: string, maxLength = Infinity) => {
     ? plain
     : plain.slice(0, maxLength).replace(/[\ud800-\udbff]$/, "");
 };
+/** Secrets go before the text is cut, because half of one no longer looks like one. */
+const cleanAndCut = (text: string, maxLength: number) =>
+  clean(removeSecrets(clean(text)), maxLength);
 const fail = (code: AttemptFailure["code"], text: string): Finished => ({
   type: "finished",
   outcome: "failed",
-  failure: { code, message: clean(text.trim(), MAX_MESSAGE) || "The agent did not say why." },
+  failure: { code, message: cleanAndCut(text.trim(), MAX_MESSAGE) || "The agent did not say why." },
 });
 
 /**
@@ -252,7 +259,7 @@ export class AgentReport {
     if (last?.is_error) return this.#explain(last, why, resume === "tried");
     if (!last || error !== undefined) return fail("other", why);
     if (this.#questions.length === 0) return { type: "finished", outcome: "completed" };
-    const question = clean(this.#questions.join("\n\n"), MAX_QUESTION);
+    const question = cleanAndCut(this.#questions.join("\n\n"), MAX_QUESTION);
     return { type: "finished", outcome: "needs_input", question };
   }
 
@@ -282,10 +289,20 @@ const KINDS: Record<string, ActionKind> = {
   ...{ Read: "read", Edit: "edit", Write: "edit", Bash: "command", Grep: "search", Glob: "search" },
 };
 
+/** Without secrets, and without the word that the sandbox may have cut in half. */
+function whole(value: string): string {
+  const stream = new SecretStream();
+  return stream.add(value) + stream.end({ isCutOff: value.length >= MAX_INPUT });
+}
+
 function describe(name: string, input: Record<string, unknown>) {
   const given = (key: string) => {
     const value = input[key];
-    return typeof value === "string" ? value.replace(/^\/workspace\//, "").trim() : "";
+    return typeof value === "string"
+      ? whole(clean(value))
+          .replace(/^\/workspace\//, "")
+          .trim()
+      : "";
   };
   const wordsFor: Record<string, [string, string]> = {
     Read: ["Read ", given("file_path")],
@@ -297,6 +314,6 @@ function describe(name: string, input: Record<string, unknown>) {
   };
   const [does, what] = (Object.hasOwn(wordsFor, name) && wordsFor[name]) || ["", ""];
   const kind = (Object.hasOwn(KINDS, name) && KINDS[name]) || "other";
-  const summary = clean(what === "" ? name : does + what, MAX_SUMMARY) || "Use a tool";
+  const summary = cleanAndCut(what === "" ? name : does + what, MAX_SUMMARY) || "Use a tool";
   return { kind, summary };
 }

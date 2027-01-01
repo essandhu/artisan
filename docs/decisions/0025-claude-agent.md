@@ -15,7 +15,7 @@
 - An agent whose transcript cannot be used fails as `resume_failed` before it costs anything, unless it is the API that refuses it.
 - After an agent's work is saved, the harness compares the commit with what was loaded, and records a `file.changed` event for each file. It lists at most 1,000, and the commit holds them all.
 - Each repo lists hosts that its agents may reach, in `repo.allowed_hosts`. Sandboxes for checks do not get them.
-- `pnpm try:agent` does real runs on the sample app. They count towards a limit of $1 in all, in a database of their own. A run that was cut off is stopped the next time, and not continued. It opens no pull request, and writes the changes and a recording to a folder that git ignores. It looks for secrets, email addresses and the user's name in each recording, and a person reads it before it is shared.
+- `pnpm try:agent` does real runs on the sample app. They count towards a limit of $1 in all, in a database of their own. Deleting the local data with `docker compose down --volumes` also forgets what they have cost, so the Claude workspace needs a spending limit too. A run that was cut off is stopped the next time, and not continued. It opens no pull request, and writes the changes and a recording to a folder that git ignores. It looks for secrets, email addresses and the user's name in each recording, and a person reads it before it is shared.
 
 **Why:** A command and its output are what every sandbox provider offers, and providers already let a restarted harness find a command and read it from the start. So a runner needs nothing new from them, and the agent's program needs no port and no connection to the harness.
 

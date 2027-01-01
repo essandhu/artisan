@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from "node:module";
 
 import {
   SandboxError,
+  SecretStream,
   type AgentEvent,
   type AgentRef,
   type AgentRunner,
@@ -148,14 +149,18 @@ export class ClaudeAgentRunner implements AgentRunner {
     const decoder = new TextDecoder();
     let line = "";
     let errors = "";
+    // Cleaned before it is cut, because half of a secret no longer looks like one.
+    const errorStream = new SecretStream();
+    const errorDecoder = new TextDecoder();
+    const addErrors = (text: string) => (errors = (errors + text).slice(-MAX_ERRORS));
     for await (const chunk of this.#sandboxes.output(exec, 0)) {
       if (chunk.kind === "exit") {
         yield* report.read(line);
-        yield* report.exited(chunk.reason, errors);
+        yield* report.exited(chunk.reason, addErrors(errorStream.end()));
         return;
       }
       if (chunk.stream === "stderr") {
-        errors = (errors + Buffer.from(chunk.data).toString("utf8")).slice(-MAX_ERRORS);
+        addErrors(errorStream.add(errorDecoder.decode(chunk.data, { stream: true })));
         continue;
       }
       const lines = (line + decoder.decode(chunk.data, { stream: true })).split("\n");

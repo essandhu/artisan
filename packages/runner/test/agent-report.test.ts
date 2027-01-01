@@ -232,3 +232,26 @@ it("makes valid events of whatever a sandbox prints", () => {
 it("gives nothing after the end", () => {
   expect(read(result(), end(), delta("more"), end())).toHaveLength(1);
 });
+
+it("leaves no part of a secret where a text is cut short", () => {
+  const key = `ghp_${"aB3dE5".repeat(6)}`;
+  // Ends in the middle of the key. The program in the sandbox cuts an action's input at 1,000.
+  const upTo = (length: number) => `${"x ".repeat(length)}${key} and more`.slice(length + 30);
+  const long = "b".repeat(900);
+  const texts = [
+    read(uses("a", "Bash", { command: upTo(500) })),
+    // What is removed before it brings the place where the sandbox cut it into view.
+    read(
+      uses("a", "Bash", {
+        command: `PASSWORD=${long}1 echo ${"y ".repeat(35)}${key}`.slice(0, 1000),
+      }),
+    ),
+    read(uses("q", "mcp__artisan__ask_person", { question: upTo(5000) }), result(), end()),
+    read(end({ error: upTo(2000) })),
+    new AgentReport().exited("exited", upTo(2000 - "The agent's program ended early. ".length)),
+  ];
+  for (const events of texts) {
+    expect(events).not.toEqual([]);
+    expect(JSON.stringify(events)).not.toMatch(/ghp_|aB3/);
+  }
+});

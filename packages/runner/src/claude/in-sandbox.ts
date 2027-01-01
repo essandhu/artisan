@@ -68,7 +68,7 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 const END_MS = 8000;
 /** How long a message may wait for a turn of its own after the last one ended. */
 const NEXT_TURN_MS = 30_000;
-/** Enough of each value of an action's input to say what it does. */
+/** Enough of each value of an action's input to say what it does. `agent-report.ts` has it too. */
 const MAX_INPUT = 1000;
 
 const [folder = "", packages = ""] = process.argv.slice(1);
