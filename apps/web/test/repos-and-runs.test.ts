@@ -302,6 +302,38 @@ describe("repos and runs", { timeout: 60_000 }, () => {
     });
   });
 
+  it("keeps what was saved when an older read arrives late", async ({ page }) => {
+    const id = await addRepo();
+    await openRepo(page, id);
+    const asked = Promise.withResolvers<undefined>();
+    const released = Promise.withResolvers<undefined>();
+    await page.route(
+      "**:*/repos/*",
+      async (route) => {
+        const response = await route.fetch();
+        asked.resolve(undefined);
+        await released.promise;
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
+    // The page reads again when someone comes back to its tab.
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await asked.promise;
+    const check = field(page, "Command that checks the work");
+    await check.fill("make");
+    await button(page, "Save settings").click();
+    await status(page, "Saved.");
+    const arrived = page.waitForEvent("requestfinished");
+    released.resolve(undefined);
+    await arrived;
+    await field(page, "Main branch").fill("next");
+    await button(page, "Save settings").click();
+    await expect.poll(async () => (await plane.readRepo(id)).version).toBe(3);
+    await status(page, "Saved.");
+    expect(await check.inputValue()).toBe("make");
+  });
+
   it("lets nobody type into settings that are being saved", async ({ page }) => {
     const id = await addRepo();
     await openRepo(page, id);
@@ -564,6 +596,44 @@ describe("repos and runs", { timeout: 60_000 }, () => {
     await headline(page, "Building");
     expect((await plane.readMonth()).limitMicroUsd).toBe(80_000_000);
     await runs.stop(runId);
+  });
+
+  test("raises the monthly limit again when someone lowered it before the run went on", async () => {
+    const page = await openPage();
+    const runId = randomUUID();
+    await runs.draft(runId);
+    world.script(runId, { attempts: [endless()], speed: "normal" });
+    await limitMonth(10_000);
+    await runs.approve(runId);
+    await runs.untilStatus(runId, "paused");
+    await page.goto(`${address}/runs/${runId}`);
+    const limit = field(page, "New monthly limit");
+    await limit.fill("$80");
+    await page.route("**:*/runs/*/resume", (route) => route.abort(), { times: 1 });
+    await button(page, "Continue").click();
+    await alert(page, "That didn’t go through.");
+    expect((await plane.readMonth()).limitMicroUsd).toBe(80_000_000);
+
+    await limitMonth(10_000);
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await limit.fill("$80");
+    await button(page, "Continue").click();
+    await headline(page, "Building");
+    expect((await plane.readMonth()).limitMicroUsd).toBe(80_000_000);
+    await runs.stop(runId);
+  });
+
+  it("shows when the keyboard is on the repo of a run", async ({ page }) => {
+    const runId = randomUUID();
+    await runs.draft(runId);
+    await page.goto(`${address}/runs/${runId}`);
+    const link = page.getByRole("banner").getByRole("link", { name: runId });
+    await link.waitFor();
+    const before = await link.screenshot();
+    await page.getByRole("link", { name: "Artisan", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    expect(await link.evaluate((el) => el === document.activeElement)).toBe(true);
+    expect((await link.screenshot()).equals(before)).toBe(false);
   });
 
   it("needs no new limit once the month has room again", async ({ page }) => {

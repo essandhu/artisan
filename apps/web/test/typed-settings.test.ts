@@ -37,6 +37,18 @@ describe("the settings that were typed", () => {
     expect(settings && typedFrom(settings)).toMatchObject({ web: "nothing", sites: "react.dev" });
   });
 
+  it("loses no site when lookups go off while one cannot be read", () => {
+    const change = { ...TYPED, sites: "nextjs.org\nvite.dev/guide" };
+    for (const web of ["nothing", "whole"] as const) {
+      const { settings } = readTyped({ ...change, web }, SETTINGS);
+      expect(settings?.lookups.sites).toEqual(["react.dev"]);
+    }
+    // A new repo has none to go back to.
+    expect(readTyped({ ...change, web: "nothing" }).settings?.lookups.sites).toEqual([
+      "nextjs.org",
+    ]);
+  });
+
   it("has no preview without a command", () => {
     expect(typed({ previewCommand: " " }).settings?.preview).toBeNull();
   });

@@ -98,7 +98,11 @@ export function RunScreen(props: {
   };
 
   // From the newest events, because the ones on screen can be from before a wait.
-  const sendOrFail = (ask: Ask) => source.send(keys.addTo(ask, source.getFeed().events));
+  const sendOrFail = async (ask: Ask) => {
+    const command = keys.addTo(ask, source.getFeed().events);
+    await source.send(command);
+    keys.accepted(command);
+  };
   const send: Send = async (ask) => {
     try {
       await sendOrFail(ask);

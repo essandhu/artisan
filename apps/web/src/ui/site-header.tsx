@@ -35,7 +35,7 @@ export function SiteHeader(props: {
               props.about
             ) : (
               <Link href={props.aboutHref} className={styles.about}>
-                {props.about}
+                <span>{props.about}</span>
                 <span className="visually-hidden">settings</span>
               </Link>
             )}

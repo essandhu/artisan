@@ -35,4 +35,13 @@ export class CommandKeys {
     this.#last.set(ask.type, { id, key });
     return { ...ask, key };
   }
+
+  /**
+   * Says that a command took effect. A run hears nothing of the monthly limit, which others can
+   * change too, so sending the same one later has to count as new.
+   */
+  accepted(command: RunCommand): void {
+    if (command.type !== "change_month_limit") return;
+    if (this.#last.get(command.type)?.key === command.key) this.#last.delete(command.type);
+  }
 }

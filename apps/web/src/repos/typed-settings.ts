@@ -50,9 +50,13 @@ const countOf = (typed: string, most: number): number | null => {
   return count !== null && count <= most ? count : null;
 };
 
-/** Takes an address too, as long as it names no page: a whole site is what gets allowed. */
+/**
+ * Takes an address too, as long as it names no page: a whole site is what gets allowed. Gives every
+ * host that it could read, also when there is a problem.
+ */
 function readHosts(typed: string, what: string): { hosts: string[]; problem: string | null } {
   const hosts = new Set<string>();
+  let problem: string | null = null;
   for (const word of typed.split(/[\s,]+/)) {
     const host = word
       .toLowerCase()
@@ -61,21 +65,24 @@ function readHosts(typed: string, what: string): { hosts: string[]; problem: str
     if (host === "") continue;
     if (!isHostName(host)) {
       const shown = word.length > 60 ? `${word.slice(0, 59)}…` : word;
-      const problem = `“${shown}” can’t be used. Enter only the name of ${what}, without a path or a port.`;
-      return { hosts: [], problem };
+      problem ??= `“${shown}” can’t be used. Enter only the name of ${what}, without a path or a port.`;
+      continue;
     }
     hosts.add(host);
   }
-  const problem =
-    hosts.size > MAX_HOSTS
-      ? `There are ${String(hosts.size)}. There can be up to ${String(MAX_HOSTS)}.`
-      : null;
+  if (hosts.size > MAX_HOSTS) {
+    problem ??= `There are ${String(hosts.size)}. There can be up to ${String(MAX_HOSTS)}.`;
+  }
   return { hosts: [...hosts], problem };
 }
 
-/** Gives the settings, or says what is wrong in which field. */
+/**
+ * Gives the settings, or says what is wrong in which field. What is wrong with the sites goes unsaid
+ * while they are of no use, so then the saved ones stay, or else those that could be read.
+ */
 export function readTyped(
   typed: TypedSettings,
+  saved?: RepoSettings,
 ): { settings: RepoSettings; problems: null } | { settings: null; problems: Notes } {
   const problems: Notes = {};
   const defaultBranch = typed.defaultBranch.trim();
@@ -120,7 +127,10 @@ export function readTyped(
       preview: command === "" || port === null ? null : { command, port },
       allowedHosts: allowed.hosts,
       lookups: {
-        sites: sites.problem === null ? sites.hosts : [],
+        sites:
+          sites.problem === null
+            ? sites.hosts
+            : (saved?.lookups.sites ?? sites.hosts.slice(0, MAX_HOSTS)),
         isWholeWeb: typed.web === "whole",
         perAttempt: perAttempt ?? 0,
       },

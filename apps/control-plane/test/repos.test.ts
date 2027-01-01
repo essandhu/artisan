@@ -153,6 +153,48 @@ it("keeps the main branch while work that started from it is unfinished", async 
   expect((await change(3, { defaultBranch: "release/2" })).status).toBe(204);
 });
 
+it("lets the main branch change for a run that has no work yet", async () => {
+  const id = await added();
+  const change = (version: number, defaultBranch: string) =>
+    post(pathOf(id), { version, settings: { ...SETTINGS, defaultBranch } });
+  const create = (runId: string, text: string) =>
+    plane.createRun({ runId, userId: "erick", repoId: id, inputs: [{ kind: "text", text }] });
+
+  const drafting = randomUUID();
+  const held = Promise.withResolvers<undefined>();
+  world.scriptDraft("Wait with this", {
+    prepare: async () => {
+      await held.promise;
+      return undefined;
+    },
+  });
+  await create(drafting, "Wait with this");
+  await runs.pause(drafting);
+  held.resolve(undefined);
+  await runs.untilStatus(drafting, "paused");
+  expect((await change(1, "master")).status).toBe(204);
+
+  // The branch does not exist, so the run cannot begin until someone corrects it.
+  world.script(id, {
+    attempts: [],
+    whileLoading: () => Promise.reject(new Error("There is no branch master")),
+  });
+  const runId = randomUUID();
+  const asks = agent({ type: "finished", outcome: "needs_input", question: "Which list?" });
+  world.script(runId, { attempts: [asks, endless()] });
+  await create(runId, "Add search");
+  await runs.untilStatus(runId, "awaiting_approval");
+  await runs.approve(runId);
+  await runs.untilStatus(runId, "paused");
+  expect((await change(2, "trunk")).status).toBe(204);
+
+  world.script(id, { attempts: [] });
+  await runs.resume(runId);
+  expect(await runs.whyPaused(runId)).toMatchObject({ reason: "question" });
+  // By now it has work of its own.
+  expect(await refusal(await change(3, "main"))).toMatchObject({ code: "branch_in_use" });
+});
+
 it.each<[string, Partial<RepoSettings>]>([
   ["the check", { checkCommand: "API_TOKEN=abcd1234efgh5678 pnpm check" }],
   ["the preview", { preview: { command: "DB_PASSWORD=hunter2hunter2 pnpm dev", port: 3000 } }],
@@ -170,6 +212,14 @@ it.each<[string, Partial<RepoSettings>]>([
     expect(message).not.toMatch(/abcd1234|hunter2|a1B2/);
   }
   expect(await get<RepoDetails>(pathOf(id))).toMatchObject({ version: 1, settings: SETTINGS });
+  expect((await fetch(`${api.url}${pathOf(`acme/${name}`)}`)).status).toBe(404);
+});
+
+it("refuses a repo name that holds a secret, and saves nothing", async () => {
+  const name = `ghp_${"a1B2".repeat(9)}`;
+  const { status, code, message } = await refusal(await add({ name }));
+  expect([status, code]).toEqual([400, "secret_in_settings"]);
+  expect(message).not.toContain(name);
   expect((await fetch(`${api.url}${pathOf(`acme/${name}`)}`)).status).toBe(404);
 });
 
@@ -194,6 +244,11 @@ it("refuses a name that GitHub has not, and a host that gets a key", async () =>
   expect(await refusal(await add({ settings }))).toMatchObject({
     ...{ status: 400, code: "host_with_key" },
   });
+  const id = await added();
+  expect(await refusal(await post(pathOf(id), { version: 1, settings }))).toMatchObject({
+    ...{ status: 400, code: "host_with_key" },
+  });
+  expect(await get<RepoDetails>(pathOf(id))).toMatchObject({ version: 1, settings: SETTINGS });
 });
 
 it("lists runs, the newest first, with what each is about and what it waits for", async () => {
@@ -230,6 +285,16 @@ it("lists runs, the newest first, with what each is about and what it waits for"
   expect((await fetch(`${api.url}/runs?limit=0`)).status).toBe(400);
   expect((await fetch(`${api.url}/runs?before=x`)).status).toBe(400);
   await runs.stop(second);
+
+  world.script(first, { attempts: [agent(finished())] });
+  await runs.approve(first);
+  await runs.untilOpen(first);
+  const number = world.pullRequests.size;
+  const after = (await get<RunList>(`/runs?limit=1&before=${second}`)).runs[0];
+  expect(after).toMatchObject({
+    ...{ id: first, status: "pull_request_open" },
+    pullRequest: { number, url: `https://github.com/acme/${id}/pull/${String(number)}` },
+  });
 });
 
 it("says how much of the month's limit is used", async () => {

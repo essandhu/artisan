@@ -75,7 +75,8 @@ export function openSettings(newest: RepoDetails): void {
     storeOf(newest.id).set({ ...NEW, saved: newest, typed: typedFrom(newest.settings) });
     return;
   }
-  if (now.saved.version === newest.version) return;
+  // A read that began before a save can arrive after it.
+  if (newest.version <= now.saved.version) return;
   const { typed, notes } = mergeTyped(
     typedFrom(now.saved.settings),
     now.typed,
@@ -113,7 +114,7 @@ const sentFor = ({ sent }: OpenSettings, body: string) =>
 export async function saveSettings(api: ApiAddresses, id: string): Promise<boolean> {
   const now = storeOf(id).get();
   if (!now?.saved || now.isSaving) return true;
-  const { settings, problems } = readTyped(now.typed);
+  const { settings, problems } = readTyped(now.typed, now.saved.settings);
   if (!settings) {
     change(id, { ...NOTHING_SAID, notes: now.notes, problems });
     return false;

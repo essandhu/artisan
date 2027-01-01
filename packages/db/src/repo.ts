@@ -162,6 +162,24 @@ export async function addRepo(
 export const repoIdOf = ({ owner, name }: Pick<NewRepo, "owner" | "name">): string =>
   `${owner}/${name}`;
 
+/**
+ * A run that is at work may be taking the code at this moment. A paused one has none any more, and
+ * takes it anew unless it saved work. Before it is approved, a run has no code yet.
+ */
+async function hasBranchInUse(
+  transaction: Transaction,
+  unfinished: { id: string; status: RunStatus }[],
+): Promise<boolean> {
+  if (unfinished.some(({ status }) => status === "running" || status === "checking")) return true;
+  const paused = unfinished.filter(({ status }) => status === "paused").map(({ id }) => id);
+  // A query of its own, because what it reads can change while the one before waits for the locks.
+  const { rows } = await transaction.query(
+    "select 1 from attempt where run_id = any($1) and commit is not null limit 1",
+    [paused],
+  );
+  return rows.length > 0;
+}
+
 /** Changes all settings of a repo, if nobody has changed any since `version`. */
 export async function changeRepoSettings(
   transaction: Transaction,
@@ -171,8 +189,8 @@ export async function changeRepoSettings(
 ): Promise<void> {
   refuseSecrets(settings);
   // Locked, so that none of them can be approved before this is saved.
-  const { rows: unfinished } = await transaction.query<{ status: RunStatus }>(
-    `select status from run where repo_id = $1 and status not in ('stopped', 'pull_request_open')
+  const { rows: unfinished } = await transaction.query<{ id: string; status: RunStatus }>(
+    `select id, status from run where repo_id = $1 and status not in ('stopped', 'pull_request_open')
      order by id for update`,
     [repoId],
   );
@@ -180,8 +198,7 @@ export async function changeRepoSettings(
   if (
     now.version === version &&
     now.settings.defaultBranch !== settings.defaultBranch &&
-    // Before it is approved, a run has no code yet.
-    unfinished.some(({ status }) => status !== "drafting" && status !== "awaiting_approval")
+    (await hasBranchInUse(transaction, unfinished))
   ) {
     throw new BranchInUseError(
       `The main branch stays ${now.settings.defaultBranch} while a run in this repo is unfinished, because its work started from there. Let it finish or stop it, then change the branch. Nothing was saved.`,

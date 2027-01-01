@@ -38,12 +38,15 @@
 }
 
 .where .about {
+  padding: 0 4px;
   color: var(--muted);
   font-size: 15px;
   font-weight: 400;
   text-decoration: underline;
   text-decoration-color: var(--edge);
   text-underline-offset: 4px;
+  /* What is around it cuts off a long name, and would cut off an outline outside of it too. */
+  outline-offset: -2px;
 }
 
 .where .about:hover {

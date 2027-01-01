@@ -3,7 +3,7 @@
 **Choice:**
 - A repo's id is its full name, such as `acme/website`, because people see it in a run. GitHub does not tell capital letters from small ones, so two repos cannot differ only in those.
 - All settings of a repo are saved together, and count up a version. A change names the version that it began from, and is refused if there is a newer one. The form then takes over what someone else changed, keeps this person's words, and says what the setting says by now where both changed the same one. Saving again puts it all on the newest version.
-- New settings apply to what starts from then on, also in a run that is at work. A run does not keep a copy of them. Only the main branch cannot change while a run is unfinished that was approved, because its work started from there, and its pull request would hold other changes too.
+- New settings apply to what starts from then on, also in a run that is at work. A run does not keep a copy of them. Only the main branch cannot change while a run is building or checking, or is paused with work that it saved, because that work started from there, and its pull request would hold other changes too. A paused run without saved work takes the code anew when it goes on, so a wrong branch can be corrected for it.
 - Settings that seem to hold a secret are refused as a whole, and so is the name of a repo. A host that the egress proxy adds a key for cannot be listed as a host that agents may reach.
 - The listed hosts are for agents and the preview. A check cannot reach them, because it runs code that an agent wrote. The field says so.
 - Turning web search off keeps the list of sites, for when it is turned on again.
