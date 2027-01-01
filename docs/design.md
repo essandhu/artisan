@@ -156,7 +156,7 @@ The agent's own events come from inside the sandbox, so the control plane checks
 
 The Claude Agent SDK is the first real runner. It runs inside the sandbox as one command, whose output the harness turns into events. Its transcript is kept with the run, and only a later agent of the same run can go on from it ([decision 25](decisions/0025-claude-agent.md)). A fake runner replays recorded runs at normal or full speed, so tests use no tokens. A recording holds the run's event log and each agent's own events. A custom agent loop could later sit behind the same interface and be compared with it.
 
-If the repo's settings list sites to look at, the agent also has a tool to ask a question about the world outside the repo. The question goes to the egress proxy. The harness checks it, and a `WebReader` that gets only the question and the sites answers it with its sources ([decision 26](decisions/0026-web-reader.md)). The question and the answer are events of the run, so the live run shows them.
+If the repo's settings list sites to look at, and allow at least one question for each attempt, the agent also has a tool to ask a question about the world outside the repo. The question goes to the egress proxy. The harness checks it, and a `WebReader` that gets only the question and the sites answers it with its sources ([decision 26](decisions/0026-web-reader.md)). The question and the answer are events of the run, so the live run shows them.
 
 ### Input source
 
@@ -327,7 +327,7 @@ Every run has limits on money, time and number of sandboxes. The defaults are $1
 
 In stage 1 a run has one task, so an attempt reserves all that is left of the run's limit, or of the month's if that is less. What it does not spend is released when it ends. Minutes count agents and checks at work, not setup, time when the server was down, or time spent waiting for a person. A sandbox ends 30 minutes after the time that its agent was given, whatever that went on. So an agent also stops, and its work is saved, ten minutes before its sandbox ends. The egress proxy refuses a request whose highest possible cost does not fit in what the attempt has left, and the agent is then stopped. So an attempt never passes its limit, and ends with a little of it unused ([decision 22](decisions/0022-attempt-limits.md)). Budgets count what the proxy measured, even if an agent reports nothing. A request that never ended counts as the most it could have cost.
 
-Looking something up counts against the attempt too. It holds $0.15 while it is under way, and is refused if that does not fit, without stopping the agent. That amount is a guess and not a proven maximum, so a lookup is the one thing that could take an attempt past its limit. In theory that could be by about $5.50. Only one runs at a time for each attempt, and nothing more is sent once the limit is passed ([decision 26](decisions/0026-web-reader.md)).
+Looking something up counts against the attempt too. It holds $0.15 while it is under way, and is refused if that does not fit, without stopping the agent. That amount is a guess and not a proven maximum, so a lookup is the one thing that could take an attempt past its limit. In theory that could be by about $5.50. Only one runs at a time for each attempt, and nothing more is sent once the limit is passed. The web app warns of this where a run is approved and under Usage ([decision 26](decisions/0026-web-reader.md)).
 
 ### Models and cost
 

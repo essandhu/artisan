@@ -38,8 +38,10 @@ const record = (type: keyof typeof examples, payload = {}) =>
       payload: { ...examples[type].payload, ...payload },
     } as NewRunEvent),
   );
-const allow = ({ sites, isWholeWeb }: LookupScope) =>
-  pool.query("update repo set lookup_sites = $1, lookup_whole_web = $2", [sites, isWholeWeb]);
+const allow = ({ sites, isWholeWeb }: LookupScope, most = 10) =>
+  pool.query("update repo set lookup_sites = $1, lookup_whole_web = $2, lookups_per_attempt = $3", [
+    ...[sites, isWholeWeb, most],
+  ]);
 
 /** Each test has a run of its own, with an agent of another model that may spend $1. */
 beforeEach(async () => {
@@ -142,6 +144,23 @@ it("answers ten questions of an attempt at most, also when they come at once", a
   const tooMany = asked.filter((one) => one.outcome === "refused" && /the most/.test(one.reason));
   expect(tooMany).toHaveLength(2);
   expect(await recorded()).toHaveLength(20);
+});
+
+it("answers only as many questions of an attempt as its repo allows", async () => {
+  const sites = { sites: ["docs.example.com"], isWholeWeb: false };
+  await allow(sites, 1);
+  expect(await ask(QUESTION, "q-1")).toMatchObject({ outcome: "answered" });
+  expect(await ask(QUESTION, "q-2")).toMatchObject({ outcome: "refused" });
+  await allow(sites, 2);
+  expect(await ask(QUESTION, "q-3")).toMatchObject({ outcome: "answered" });
+  // Also turns it off for an agent that is at work.
+  await allow(sites, 0);
+  const off = {
+    outcome: "refused",
+    reason: "Lookups are turned off for this repo. Go on without.",
+  };
+  expect(await ask(QUESTION, "q-4")).toEqual(off);
+  expect(reader.read).toHaveBeenCalledTimes(2);
 });
 
 it("looks up one thing at a time for an attempt, and nothing once that went over its limit", async () => {

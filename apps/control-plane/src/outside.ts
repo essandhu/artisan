@@ -28,7 +28,7 @@ import {
   hasOpenRequests,
   canLookUp,
   readAllowedHosts,
-  readLookupScope,
+  readLookupSettings,
   readApprovedBrief,
   readArtifact,
   readAttemptSpending,
@@ -208,7 +208,7 @@ export class Outside {
                   ...(await readAllowedHosts(this.#database, runId)),
                 ]),
               ],
-              ...(canLookUp(await readLookupScope(this.#database, runId)) &&
+              ...(canLookUp(await readLookupSettings(this.#database, runId)) &&
                 agentNetwork.canLookUp && { lookupsFor: chargedTo }),
               injectedCredentials: agentNetwork.injectedCredentials.map((credential) => ({
                 ...credential,

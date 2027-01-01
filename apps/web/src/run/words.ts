@@ -14,6 +14,10 @@ const MINUTE_MS = 60_000;
 
 export const formatMoney = (microUsd: number): string => `$${(microUsd / 1_000_000).toFixed(2)}`;
 
+/** Shown wherever a person sees or sets what a run may spend. See decision 26 for the amounts. */
+export const LOOKUP_WARNING =
+  "If this repo allows web lookups, one lookup can go past the spending limit. It should cost about $0.03, but a very long page could in theory make it about $5.50, charged to your API key. The run then spends nothing more until you raise the limit.";
+
 /** Reads an amount such as "$1.50" or "2". Null when it is not one. */
 export function parseMoney(typed: string): number | null {
   const match = /^\s*\$?\s*(\d{1,6}(?:\.\d{1,2})?)\s*$/.exec(typed);

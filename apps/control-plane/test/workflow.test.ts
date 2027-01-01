@@ -169,13 +169,17 @@ describe("a run", () => {
     ]);
   });
 
-  it("lets agents ask for lookups only if their repo lists where to look", async () => {
+  it("lets agents ask for lookups only if their repo lists where to look, and allows any", async () => {
     const create = vi.spyOn(world.sandboxes, "create");
-    const settings = { asks: "{docs.example.com}", asks_not: "{}" };
-    for (const [runId, sites] of Object.entries(settings)) {
+    const site = "{docs.example.com}";
+    const settings = { asks: [site, 10], asks_not: ["{}", 10], asks_none: [site, 0] };
+    for (const [runId, [sites, most]] of Object.entries(settings)) {
       world.script(runId, { attempts: [works()] });
       await runs.draft(runId);
-      await database.pool.query("update repo set lookup_sites = $1 where id = $2", [sites, runId]);
+      await database.pool.query(
+        "update repo set lookup_sites = $1, lookups_per_attempt = $2 where id = $3",
+        [sites, most, runId],
+      );
       await runs.approve(runId);
       await runs.untilOpen(runId);
     }

@@ -149,11 +149,11 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
   - Done when: a question gets an answer with its sources, an address made up by the agent is never opened, a question that holds a known secret is refused, the cost shows in the run's spending, and the reader has no access to the repo. Each has a test.
   - Spends tokens: agree an amount first.
   - Built, and tested with a pretend API ([decision 26](../decisions/0026-web-reader.md)). `pnpm try:lookup` asks the real one three questions. A person runs it, and it has not been run yet. Up to $0.50 was agreed for it.
-  - Nothing writes the two settings yet, which is part of task 12. Task 15 can list sites with `lookupSites` in the program that `pnpm try:agent` uses.
+  - Nothing writes the three settings yet: the sites, the whole web, and how many questions an attempt may ask, where 0 means off. A screen for them is part of task 12. It must say that one can go past the spending limit, and that their own API key pays for it. Task 15 can list sites with `lookupSites` in the program that `pnpm try:agent` uses.
 
 ### Brief to pull request
 
-- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)) and can include a preview command and port ([decision 18](../decisions/0018-app-preview.md)) and where to look things up ([decision 26](../decisions/0026-web-reader.md)). It cannot list runs either, so a live run is opened by its address. The live view approves a brief without showing it, and calls the work after the run's id, until the brief has a title.
+- [ ] **12. Input and brief.** Load text, images, files and GitHub issues, draft an editable brief from them, and require approval before work starts. Add the drafting workflow, which the control plane does not have yet, and use the brief's content for the task's title and the agent's acceptance criteria. The API has no way yet to read or edit a brief, or to add a repo, whose settings must not hold a secret ([decision 12](../decisions/0012-api-and-secret-removal.md)) and can include a preview command and port ([decision 18](../decisions/0018-app-preview.md)) and the settings for looking things up, which need a screen ([decision 26](../decisions/0026-web-reader.md)). It cannot list runs either, so a live run is opened by its address. The live view approves a brief without showing it, and calls the work after the run's id, until the brief has a title.
   - Needs: 7c, 11c
   - Done when: each input type produces a brief with its sources marked, and instructions hidden in an issue are kept as quoted data.
   - Spends tokens.
@@ -184,6 +184,7 @@ Task 11, the Claude agent, was too large for one pull request, so it is split in
 - [ ] **15. Full run.** Turn a real issue in the sample app into a pull request and check all three "done when" items for the stage. Also run the same few issues with and without web lookup, to see how much it helps.
   - Needs: 11c, 11d, 12, 13b, 14, 14b
   - Done when: the evidence is saved in the repo with private content removed, and measured costs replace the estimates in the design, and the results with and without web lookup are compared.
+  - See how often agents look things up. Only then decide whether a person should be able to approve each lookup first ([decision 26](../decisions/0026-web-reader.md)).
   - Spends tokens.
 
 - [ ] **16. Provider trial.** Run the same small job on Vercel Sandbox and E2B, comparing the points listed in the [design](../design.md#stages).

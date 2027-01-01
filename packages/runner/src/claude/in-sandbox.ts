@@ -136,7 +136,7 @@ async function work(job: Job) {
     "Asks someone with access to documentation sites a question about the world outside this repo, " +
       "such as how a library works. They cannot see the repo or your conversation. Ask one thing " +
       "in at most 500 characters, in general terms, and name the library and its version. Do not " +
-      "include the repo's code, secrets or web addresses. You can ask about ten times, one question at a time.",
+      "include the repo's code, secrets or web addresses. Ask one question at a time. Each repo limits how many you can ask.",
     { question: z.string() },
     async ({ question }: { question: string }) => ({
       content: [{ type: "text", text: await askReader(lookupUrl ?? "", question) }],

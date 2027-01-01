@@ -10,7 +10,7 @@ import {
   type ModelLedger,
   type WebReader,
 } from "@artisan/core";
-import { beginLookup, canLookUp, finishLookup, readLookupScope } from "@artisan/db";
+import { beginLookup, canLookUp, finishLookup, readLookupSettings } from "@artisan/db";
 import type { Pool } from "pg";
 
 export interface RunLookupsOptions {
@@ -19,9 +19,6 @@ export interface RunLookupsOptions {
   ledger: ModelLedger;
   reader: WebReader;
 }
-
-/** How many questions an attempt may ask, also counting those that were refused. */
-const MAX_LOOKUPS = 10;
 
 type Question = Parameters<Lookups["ask"]>[0];
 
@@ -61,10 +58,16 @@ export class RunLookups implements Lookups {
     const question = given.replaceAll("\0", "").toWellFormed().trim();
     // Before it is cut, because half of a secret no longer looks like one.
     const stored = removeSecrets(question).slice(0, MAX_LOOKUP_QUESTION).toWellFormed();
-    const begun = await beginLookup(database, lookup, stored || "(nothing)", MAX_LOOKUPS);
+    const settings = await readLookupSettings(database, chargedTo.runId);
+    const { scope, perAttempt } = settings;
+    // Refused questions count too.
+    const begun = await beginLookup(database, lookup, stored || "(nothing)", perAttempt);
     if (begun === "ended") return { outcome: "refused", reason: "This attempt has ended." };
     if (begun === "too_many") {
-      const reason = `You have asked ${String(MAX_LOOKUPS)} questions, which is the most. Go on without.`;
+      const reason =
+        perAttempt === 0
+          ? "Lookups are turned off for this repo. Go on without."
+          : `This attempt has asked the most that it may, which is ${String(perAttempt)}. Go on without.`;
       return { outcome: "refused", reason };
     }
     if (begun !== "begun") {
@@ -75,8 +78,7 @@ export class RunLookups implements Lookups {
 
     const why = whyNotAsk(question);
     if (why !== null) return refuse(why);
-    const scope = await readLookupScope(database, chargedTo.runId);
-    if (!canLookUp(scope)) return refuse("This repo lists no sites to look at.");
+    if (!canLookUp(settings)) return refuse("This repo lists no sites to look at.");
 
     // One lookup can cost more than is held for it. With several at once, each of them could.
     const attempt = JSON.stringify([chargedTo.runId, chargedTo.attemptId]);

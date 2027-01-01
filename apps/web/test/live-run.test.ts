@@ -341,6 +341,7 @@ describe.concurrent("a recorded run", { timeout: 60_000 }, () => {
     await button(page, "Usage").click();
     const usage = page.getByRole("dialog", { name: "Usage for this run" });
     expect(await usage.innerText()).toContain("of $0.20");
+    expect(await usage.innerText()).toContain("one lookup can go past the spending limit");
   });
 
   it.for(["dark", "light"])("has no known accessibility problem in %s", async (theme, { page }) => {
@@ -414,6 +415,7 @@ describe("a run on the control plane", { timeout: 60_000 }, () => {
     await page.goto(await offerRun(4));
     await headline(page, "Waiting for approval");
     await page.getByText("It can spend up to $1.00 and work for up to 60 minutes.").waitFor();
+    await page.getByText("one lookup can go past the spending limit").waitFor();
     expect(await problemsForAccessibility(page)).toEqual([]);
     await button(page, "Approve and start").click();
     await headline(page, "Building");

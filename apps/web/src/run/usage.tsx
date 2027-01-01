@@ -7,7 +7,7 @@ import { LimitsForm } from "./limits-form.tsx";
 import type { Send } from "./run-screen.tsx";
 import styles from "./usage.module.css";
 import type { RunView } from "./view.ts";
-import { formatDuration, formatMoney } from "./words.ts";
+import { formatDuration, formatMoney, LOOKUP_WARNING } from "./words.ts";
 
 export function UsagePanel({ view, send }: { view: RunView; send: Send }) {
   const { spentMicroUsd, workedMs, sandboxes, limits } = view.usage;
@@ -38,6 +38,7 @@ export function UsagePanel({ view, send }: { view: RunView; send: Send }) {
           share={sandboxes / limits.sandboxes}
         />
       </dl>
+      <p className={styles.note}>{LOOKUP_WARNING}</p>
       {isChanging && !isOver ? (
         <LimitsForm
           suggested={limits}

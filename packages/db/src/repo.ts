@@ -18,19 +18,30 @@ export async function readAllowedHosts(database: Queryable, runId: string): Prom
   return rows[0]?.hosts ?? [];
 }
 
-/** Where questions of a run's agents may be looked up, as its repo's settings say. */
-export async function readLookupScope(database: Queryable, runId: string): Promise<LookupScope> {
-  const { rows } = await database.query<LookupScope>(
-    `select lookup_sites as sites, lookup_whole_web as "isWholeWeb"
+export interface LookupSettings {
+  scope: LookupScope;
+  /** How many questions each attempt may ask. None turns lookups off. */
+  perAttempt: number;
+}
+
+/** Where questions of a run's agents may be looked up, and how many, as its repo's settings say. */
+export async function readLookupSettings(
+  database: Queryable,
+  runId: string,
+): Promise<LookupSettings> {
+  const { rows } = await database.query<LookupScope & { perAttempt: number }>(
+    `select lookup_sites as sites, lookup_whole_web as "isWholeWeb",
+       lookups_per_attempt as "perAttempt"
      from repo join run on run.repo_id = repo.id where run.id = $1`,
     [runId],
   );
-  return rows[0] ?? { sites: [], isWholeWeb: false };
+  const { perAttempt, ...scope } = rows[0] ?? { sites: [], isWholeWeb: false, perAttempt: 0 };
+  return { scope, perAttempt };
 }
 
 /** Without a site or the whole web, there is nowhere to look, and agents cannot ask. */
-export const canLookUp = ({ sites, isWholeWeb }: LookupScope): boolean =>
-  isWholeWeb || sites.length > 0;
+export const canLookUp = ({ scope, perAttempt }: LookupSettings): boolean =>
+  perAttempt > 0 && (scope.isWholeWeb || scope.sites.length > 0);
 
 export async function readRepo(database: Queryable, repoId: string): Promise<RepoView> {
   const { rows } = await database.query<RepoView>(
