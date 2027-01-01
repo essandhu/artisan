@@ -204,6 +204,14 @@ describe("a push", () => {
     await expect(integrator.push(pushed(last, commit))).rejects.toMatchObject({ code: "refused" });
   });
 
+  it("does not happen when the run's changes cancel out", async () => {
+    const undone = await work(commit, edit("README.md", "Hello\n"));
+    await expect(integrator.push(pushed(undone, commit))).rejects.toMatchObject({
+      code: "no_changes",
+    });
+    expect(await tipOf(BRANCH)).toBeUndefined();
+  });
+
   it("gets a new token after git was refused, as when the app was installed again", async () => {
     const isOld = new Set([github.tokens.write]);
     gitStatus = (token) => (isOld.has(token) ? 401 : undefined);
@@ -372,6 +380,16 @@ describe("a pull request", () => {
     // One for earlier work says nothing about this.
     github.pulls.splice(0, 1, { ...pullOf(1, BRANCH, origin.first), state: "closed" });
     expect((await open()).number).toBe(2);
+  });
+
+  it("counts when a person merged it at once, and its branch does not come back", async () => {
+    const merged = { state: "closed", merged_at: "2027-01-01T00:00:00Z" } as const;
+    github.pulls.push({ ...pullOf(1, BRANCH, commit), ...merged });
+    await origin.git("update-ref", "-d", `refs/heads/${BRANCH}`);
+    await integrator.push(pushed(commit));
+    expect(await tipOf(BRANCH)).toBeUndefined();
+    expect(await open()).toEqual(opened);
+    expect(github.pulls).toHaveLength(1);
   });
 
   it("waits until GitHub's API shows the branch that was pushed", async () => {

@@ -29,11 +29,11 @@ export interface PullRequest {
   url: string;
 }
 
-export type IntegratorErrorCode = "refused" | "unavailable";
+export type IntegratorErrorCode = "refused" | "no_changes" | "unavailable";
 
 /**
  * `refused` means that trying again does not help until a person has done something, and the message
- * tells them what. `unavailable` means that the service may work on a retry.
+ * tells them what. `no_changes` is the same, for work that leaves the repo as it was. `unavailable` means that the service may work on a retry.
  */
 export class IntegratorError extends Error {
   override readonly name = "IntegratorError";

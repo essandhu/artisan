@@ -33,6 +33,7 @@ const pullRequestSchema = z.object({
   number: z.int().positive(),
   html_url: z.url({ protocol: /^https$/ }),
   state: z.string(),
+  merged_at: z.string().nullable(),
   head: z.object({
     ref: z.string(),
     sha: z.string(),
@@ -62,15 +63,16 @@ export class GitHubIntegrator implements Integrator {
     return this.#once(`open ${work.idempotencyKey}`, async () => {
       const repo = await this.#repoFor(work);
       const { branch, title, body } = work;
+      const own = await this.#findOwn(repo, work);
+      if (own) return own;
       await this.#waitForBranch(repo, work);
-
-      const existing = await this.#find(repo, work);
-      if (existing) return existing;
+      const open = await this.#findOpen(repo, work);
+      if (open) return open;
       const answer = await this.#options.app.request(repo, "write", "POST", "/pulls", {
         ...{ title, body, head: branch, base: repo.defaultBranch, draft: false },
       });
       // An earlier try may have opened it only just now.
-      const opened = answer.status === 422 ? await this.#find(repo, work) : undefined;
+      const opened = answer.status === 422 ? await this.#findOpen(repo, work) : undefined;
       return opened ?? toPullRequest(pullRequestSchema.parse(accepted(answer)));
     });
   }
@@ -86,7 +88,8 @@ export class GitHubIntegrator implements Integrator {
     }
   }
 
-  async #find(repo: RepoView, { branch, commit }: PushedWork): Promise<PullRequest | undefined> {
+  /** All pull requests from the run's branch, the newest first. */
+  async #list(repo: RepoView, { branch }: PushedWork) {
     const query = new URLSearchParams({
       ...{ head: `${repo.owner}:${branch}`, base: repo.defaultBranch },
       ...{ state: "all", per_page: "100" },
@@ -94,7 +97,7 @@ export class GitHubIntegrator implements Integrator {
     const answer = await this.#options.app.request(repo, "write", "GET", `/pulls?${String(query)}`);
     const fullName = `${repo.owner}/${repo.name}`.toLowerCase();
     // Checked again, because GitHub ignores a filter that it cannot read.
-    const own = z
+    return z
       .array(pullRequestSchema)
       .parse(accepted(answer))
       .filter(
@@ -103,16 +106,28 @@ export class GitHubIntegrator implements Integrator {
           head.repo?.full_name.toLowerCase() === fullName &&
           base.ref === repo.defaultBranch,
       );
-    const open = own.find(({ state }) => state === "open");
-    if (open) return toPullRequest(open);
-    const closed = own.find(({ head }) => head.sha === commit);
-    if (closed) {
-      throw new IntegratorError(
-        "refused",
-        `Pull request #${String(closed.number)} for this work was already closed or merged. If it was closed by mistake, reopen it on GitHub, then resume. Otherwise stop the run.`,
-      );
-    }
-    return undefined;
+  }
+
+  /**
+   * Returns the pull request that an earlier try opened for exactly this work. A person may have
+   * merged it since, and deleted its branch.
+   */
+  async #findOwn(repo: RepoView, work: PushedWork): Promise<PullRequest | undefined> {
+    const own = (await this.#list(repo, work)).filter(({ head }) => head.sha === work.commit);
+    const good = own.find(({ state, merged_at }) => state === "open" || merged_at !== null);
+    if (good) return toPullRequest(good);
+    const [closed] = own;
+    if (!closed) return undefined;
+    throw new IntegratorError(
+      "refused",
+      `Pull request #${String(closed.number)} for this work was closed. If that was a mistake, reopen it on GitHub, then resume. Otherwise stop the run.`,
+    );
+  }
+
+  /** Also returns one that is open for the run's earlier work, which now shows this work too. */
+  async #findOpen(repo: RepoView, work: PushedWork): Promise<PullRequest | undefined> {
+    const open = (await this.#list(repo, work)).find(({ state }) => state === "open");
+    return open && toPullRequest(open);
   }
 
   async #push(copy: RepoCopy, repo: RepoView, work: PushedWork): Promise<void> {
@@ -123,6 +138,12 @@ export class GitHubIntegrator implements Integrator {
     const base = await copy.parentOf(firstCommit);
     if (!(await isWithin(copy, base, commit))) {
       throw new Error("The work does not build on the code that the run began with");
+    }
+    if ((await copy.treeOf(base)) === (await copy.treeOf(commit))) {
+      throw new IntegratorError(
+        "no_changes",
+        "Nothing is left of what the run changed, so there is no pull request to open. Send the agent a message, then resume.",
+      );
     }
     // In each commit, because GitHub may look at all of them.
     const listed = await copy.run([
@@ -167,6 +188,8 @@ export class GitHubIntegrator implements Integrator {
     };
 
     if (await isThere()) return;
+    // A branch that was deleted after a merge must not come back.
+    if ((await readTip()) === undefined && (await this.#findOwn(repo, work))) return;
     try {
       // Without force, so GitHub refuses it if the branch has changed since it was looked at.
       const args = ["push", "--quiet", "--no-follow-tags", address, `${commit}:${ref}`];

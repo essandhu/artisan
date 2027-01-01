@@ -2,7 +2,14 @@ import type { AttemptFailure, ExecRef, SandboxRef, TranscriptRef } from "@artisa
 import { DBOS } from "@dbos-inc/dbos-sdk";
 
 import type { AgentBatch, AlreadyKnown, CheckProgress, Outside } from "./outside.ts";
-import { plainText, toProblem, withLimit, type Problem, type Result } from "./problem.ts";
+import {
+  needsPerson,
+  plainText,
+  toProblem,
+  withLimit,
+  type Problem,
+  type Result,
+} from "./problem.ts";
 import {
   closeUnfinishedWork,
   finishBuild,
@@ -531,8 +538,8 @@ export class RunWorkflow {
       const result = await this.#step(name, work, limitMs);
       if (result.ok || failures >= tries) return result;
       // Neither gets better by itself.
-      const { reason } = result.problem;
-      if (reason === "sandbox_lost" || reason === "pull_request_blocked") return result;
+      if (result.problem.reason === "sandbox_lost" || needsPerson(result.problem.reason))
+        return result;
       await DBOS.sleepms(this.#wait(failures));
     }
   }
@@ -574,7 +581,7 @@ function toAttemptEnd(
 
 const pauseFor = (reason: Problem["reason"], message: string) => {
   // It says what a person has to do first.
-  if (reason === "pull_request_blocked") return { reason, explanation: plainText(message, 5000) };
+  if (needsPerson(reason)) return { reason, explanation: plainText(message, 5000) };
   const what = {
     sandbox_lost: "The sandbox was lost.",
     service_unavailable: "A service the run needs is unavailable.",

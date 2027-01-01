@@ -1023,6 +1023,24 @@ describe("the pull request", () => {
     expect(await runs.find("blocked", "check.started")).toHaveLength(1);
   });
 
+  it("is not opened when nothing is left of the work, until an agent does more", async () => {
+    let pushes = 0;
+    world.script("cancelled-out", {
+      attempts: [works(), works()],
+      whilePushing: () => {
+        if (pushes++ === 0) throw new IntegratorError("no_changes", "Nothing is left.");
+      },
+    });
+    await runs.begin("cancelled-out");
+    const why = { reason: "no_progress", explanation: "Nothing is left.", resumeTo: "checking" };
+    expect(await runs.whyPaused("cancelled-out")).toMatchObject(why);
+    expect(pushes).toBe(1);
+    await runs.steer("cancelled-out", "message-1");
+    await runs.resume("cancelled-out");
+    await runs.untilOpen("cancelled-out");
+    expect(world.workOf("cancelled-out")).toHaveLength(2);
+  });
+
   it("is found again when the answers were lost, also after a pause", async () => {
     let opened = 0;
     world.script("unheard", {

@@ -13,6 +13,7 @@ interface Pull {
   number: number;
   html_url: string;
   state: "open" | "closed";
+  merged_at: string | null;
   title: string;
   body: string;
   draft: boolean;
@@ -113,7 +114,7 @@ export async function pretendGitHub(tipOf: (branch: string) => Promise<string | 
 
 export const pullOf = (number: number, ref: string, sha: string): Pull => ({
   ...{ number, html_url: `https://github.com/acme/app/pull/${String(number)}`, state: "open" },
-  ...{ title: "", body: "", draft: false, base: { ref: "main" } },
+  ...{ title: "", body: "", draft: false, merged_at: null, base: { ref: "main" } },
   head: { ref, sha, repo: { full_name: "acme/app" } },
 });
 
