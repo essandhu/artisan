@@ -1,4 +1,5 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -129,6 +130,32 @@ it("goes on with the clean-up when a sandbox on Vercel has gone already", async 
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   }
+});
+
+it("lets the part that is running end after Ctrl+C, and ends it when the trial ends", async () => {
+  const apart = new URL("../dev/hosts/apart.ts", import.meta.url).href;
+  const file = join(folder, "ended");
+  const program = `
+    import { runApart, startApart } from ${JSON.stringify(apart)};
+    process.on("SIGINT", () => undefined);
+    const other = startApart("sh", ["-c", "sleep 2; echo late > ${file}"]);
+    console.log("ready");
+    console.log(await runApart("sh", ["-c", "cat; sleep 1; echo ' to the end'"], "ran"));
+    process.exit();`;
+  // In a group of its own, as a program that a terminal starts.
+  const trial = spawn(process.execPath, ["--input-type=module-typescript", "-e", program], {
+    detached: true,
+  });
+  let said = "";
+  const closed = new Promise((resolve) => trial.on("close", resolve));
+  trial.stdout.setEncoding("utf8").on("data", (text: string) => {
+    if (said === "") setTimeout(() => process.kill(-(trial.pid ?? 0), "SIGINT"), 300);
+    said += text;
+  });
+  await closed;
+  expect(said).toContain("ran to the end");
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  await expect(readFile(file)).rejects.toThrow(/ENOENT/);
 });
 
 it("repeats only the parts that failed", async () => {

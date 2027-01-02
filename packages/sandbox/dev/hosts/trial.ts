@@ -1,7 +1,7 @@
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
+import { startApart } from "./apart.ts";
 import type { Finished, TrialHost, TrialNetwork, TrialSandbox } from "./host.ts";
 import { secondsSince, type Notebook } from "./notebook.ts";
 import type { StandIn } from "./stand-in.ts";
@@ -251,9 +251,8 @@ interface Said {
 /** Runs other-process.ts, which says each thing that happens on a line of its own. */
 function talk(hostModule: string, args: string[]) {
   const program = fileURLToPath(new URL("other-process.ts", import.meta.url));
-  const child = spawn(process.execPath, [program, hostModule, ...args], {
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const child = startApart(process.execPath, [program, hostModule, ...args]);
+  child.stdin.end();
   const heard: Said = { text: "" };
   let rest = "";
   let errors = "";
