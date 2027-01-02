@@ -151,8 +151,12 @@ export function openHost(): TrialHost {
       let count = 0;
       for await (const { name } of await Sandbox.list(account)) {
         if (!name.startsWith(PREFIX)) continue;
-        await (await find(name)).delete();
-        count += 1;
+        try {
+          await (await find(name)).delete();
+          count += 1;
+        } catch (error) {
+          if (!isGone(error)) throw readable(error);
+        }
       }
       return count;
     },

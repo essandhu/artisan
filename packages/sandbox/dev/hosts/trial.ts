@@ -213,6 +213,16 @@ function reattach({ host, hostModule, notebook }: TrialOptions): Promise<unknown
       if (!result.commandWentOn) {
         throw new Error(`${host.name} ended the command when its connection was cut`);
       }
+      const { whileRunning } = result;
+      if ("error" in whileRunning) {
+        throw new Error(`The command could not be picked up again: ${whileRunning.error}`);
+      }
+      if (whileRunning.exitCode !== STRANGE_CODE) {
+        throw new Error(
+          `The command was picked up with exit code ${String(whileRunning.exitCode)} ` +
+            `and not ${String(STRANGE_CODE)}`,
+        );
+      }
       return result;
     });
 }
@@ -326,6 +336,10 @@ function tryKey({ host, notebook, job, key, standIn, standInUrl }: TrialOptions)
         throw new Error(`The key did not arrive: ${withCurl.text}`);
       }
 
+      if (!wasRefused) {
+        throw new Error("The requests were never refused, so a proxy of ours could not stop a run");
+      }
+
       const found = await search(sandbox, key);
       const foundMark = await search(sandbox, mark);
       if (!foundMark.files || !foundMark.processes) {
@@ -344,7 +358,6 @@ function tryKey({ host, notebook, job, key, standIn, standInUrl }: TrialOptions)
         ...(withNode.status !== 200 && { nodeSaid: withNode.text }),
         keyFound: found,
         refused: NOT_LISTED,
-        proxyCanRefuse: wasRefused,
       };
     },
   );
@@ -372,7 +385,10 @@ function tryForward({ notebook, standIn, standInUrl }: TrialOptions): Promise<un
       if (arrival?.forwardedFrom !== host || arrival.body !== "forwarded") {
         throw new Error(`The request did not come to the stand-in: ${answer.text}`);
       }
-      return { answered: answer.status === 200 };
+      if (answer.status !== 200) {
+        throw new Error(`The sandbox did not get the answer of the stand-in: ${answer.text}`);
+      }
+      return { forwarded: host };
     },
   );
 }

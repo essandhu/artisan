@@ -18,6 +18,10 @@ export type Flaw =
   | "snapshot without a file"
   | "command ends early"
   | "output only from now on"
+  | "cannot be picked up"
+  | "another exit code"
+  | "refusals get lost"
+  | "answers get lost"
   | "never ends";
 
 export interface Settings {
@@ -104,9 +108,11 @@ export function hostWith(settings: Settings): TrialHost {
     },
 
     async follow(id, command, onOutput) {
+      if (flaw === "cannot be picked up") throw new Error("No such command");
       const { stdout } = await execute(id, `wc -c < ${command}.out`);
       const from = flaw === "output only from now on" ? Number(stdout) : 0;
-      return followFiles(id, command, from, onOutput);
+      const code = await followFiles(id, command, from, onOutput);
+      return flaw === "another exit code" ? 0 : code;
     },
 
     async deleteSnapshot(id) {
@@ -188,7 +194,10 @@ class PretendSandbox implements TrialSandbox {
     const response = await fetch(`http://127.0.0.1:${String(standInPort)}${pathname}`, {
       ...{ method: request.method, headers, body: request.body ?? null },
     });
-    return { status: response.status, text: await response.text() };
+    // The stand-in gets every request, but the sandbox does not hear what it answered.
+    const status = flaw === "refusals get lost" && !response.ok ? 200 : response.status;
+    if (flaw === "answers get lost") return { status: 502, text: "Bad gateway" };
+    return { status, text: await response.text() };
   }
 }
 

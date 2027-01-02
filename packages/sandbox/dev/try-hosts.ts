@@ -31,10 +31,14 @@ const HOSTS = {
 };
 
 const stop = new AbortController();
+let portMayBeOpen = false;
 process.on("SIGINT", () => {
-  if (stop.signal.aborted) process.exit(1);
-  console.log("\nStopping after this part. Press Ctrl+C again to leave at once.");
-  stop.abort();
+  if (!stop.signal.aborted) {
+    console.log("\nStopping after this part. Press Ctrl+C again to leave at once.");
+    stop.abort();
+    return;
+  }
+  void closePort().finally(() => process.exit(1));
 });
 
 try {
@@ -70,8 +74,7 @@ try {
       const host = openHost();
       const file = `${FOLDER}/${name}.json`;
       const notebook = await Notebook.open(host, file, MAX_SECONDS);
-      const left = await notebook.cleanUp();
-      if (left > 0) console.log(`Removed ${String(left)} things that an earlier trial left.`);
+      await notebook.tryCleanUp(console.log);
       try {
         const failed = await tryHost({
           ...{ host, hostModule, notebook, job, rounds: ROUNDS, key, standIn, standInUrl },
@@ -79,7 +82,7 @@ try {
         });
         failures += failed.length;
       } finally {
-        await notebook.cleanUp();
+        if (!(await notebook.tryCleanUp(console.log))) failures += 1;
       }
       console.log(`\n${report(host.name, notebook.notes).join("\n")}\n`);
       console.log(`All of it is in ${file}. It holds no keys.\n`);
@@ -88,9 +91,7 @@ try {
     if (failures > 0) console.log("Start it again to repeat only what failed.");
     process.exitCode = failures > 0 || stop.signal.aborted ? 1 : 0;
   } finally {
-    await setPort("private").catch(() => {
-      console.log(`Close port ${String(PORT)} yourself, in the Ports tab.`);
-    });
+    await closePort();
     standIn.close();
   }
 } catch (error) {
@@ -113,14 +114,25 @@ async function readJob(): Promise<Job> {
 
 async function setPort(visibility: "public" | "private"): Promise<void> {
   const codespace = process.env["CODESPACE_NAME"] ?? "";
-  await promisify(execFile)("gh", [
-    ...["codespace", "ports", "visibility", `${String(PORT)}:${visibility}`],
-    ...["--codespace", codespace],
-  ]);
+  const port = `${String(PORT)}:${visibility}`;
+  await promisify(execFile)(
+    "gh",
+    ["codespace", "ports", "visibility", port, "--codespace", codespace],
+    { timeout: 20_000 },
+  );
+}
+
+async function closePort(): Promise<void> {
+  if (!portMayBeOpen) return;
+  await setPort("private").catch(() => {
+    console.log(`Close port ${String(PORT)} yourself, in the Ports tab.`);
+  });
+  portMayBeOpen = false;
 }
 
 /** Makes the stand-in reachable from the internet, and waits until it is. */
 async function openPort(url: string): Promise<void> {
+  portMayBeOpen = true;
   await setPort("public").catch(() => {
     console.log(
       `Open the Ports tab, right-click port ${String(PORT)}, and set Port Visibility to Public.`,

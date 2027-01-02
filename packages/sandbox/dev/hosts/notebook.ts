@@ -10,8 +10,8 @@ export type Part = { result: unknown } | { error: string };
 interface Notes {
   host: string;
   parts: Record<string, Part>;
-  /** Until a sandbox has ended, `seconds` is the most it can take. */
-  sandboxes: { purpose: string; seconds: number; ended: boolean }[];
+  /** Until a sandbox has ended, `seconds` is the most it can take. `start` is in milliseconds. */
+  sandboxes: { purpose: string; start: number; seconds: number; ended: boolean }[];
   /** Those that still have to be deleted. */
   snapshots: string[];
 }
@@ -75,12 +75,12 @@ export class Notebook {
       );
     }
     // Saved before the sandbox exists, so that a crash can only count too much.
-    const entry = { purpose, seconds: spec.seconds, ended: false };
+    const entry = { purpose, start: Date.now(), seconds: spec.seconds, ended: false };
     this.notes.sandboxes.push(entry);
     await this.#save();
 
     const start = performance.now();
-    // If this fails, a sandbox may still have been made. It then counts in full.
+    // If this fails, a sandbox may still have been made. It counts in full until a clean-up.
     const sandbox = await this.#host.create(spec);
     const secondsToCreate = secondsSince(start);
     let result: T;
@@ -123,9 +123,32 @@ export class Notebook {
 
   /** Removes what an earlier trial could not. */
   async cleanUp(): Promise<number> {
+    const removed = await this.#host.cleanUp();
+    // None is left, so each can only have run until now. One that was refused counts for little.
+    for (const entry of this.notes.sandboxes.filter(({ ended }) => !ended)) {
+      entry.seconds = Math.min(entry.seconds, Math.max(0, Date.now() - entry.start) / 1000);
+      entry.ended = true;
+    }
+    await this.#save();
     const left = [...this.notes.snapshots];
     for (const id of left) await this.#deleteSnapshot(id);
-    return left.length + (await this.#host.cleanUp());
+    return removed + left.length;
+  }
+
+  /** The same, but the trial goes on when it fails. Returns whether it worked. */
+  async tryCleanUp(say: (text: string) => void): Promise<boolean> {
+    try {
+      const count = await this.cleanUp();
+      if (count > 0) say(`Removed ${String(count)} things that were left on ${this.#host.name}.`);
+      return true;
+    } catch (error) {
+      const reason = removeSecrets(error instanceof Error ? error.message : String(error));
+      say(
+        `The clean-up on ${this.#host.name} failed, so sandboxes or snapshots may be left there. ` +
+          `Starting this again tries it once more. ${reason}`,
+      );
+      return false;
+    }
   }
 
   async #deleteSnapshot(id: string): Promise<void> {

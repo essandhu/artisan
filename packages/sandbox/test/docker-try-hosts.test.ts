@@ -85,8 +85,7 @@ it.concurrent("does every part on a host that works, and leaves nothing behind",
         afterEnd: { firstLine: 1, missing: 0, repeated: 0, exitCode: 7 },
       },
     },
-    key: { result: { nodeWorks: true, proxyCanRefuse: true } },
-    forward: { result: { answered: true } },
+    key: { result: { nodeWorks: true } },
   });
   expect(failed).toEqual([]);
   expect(left).toBe(0);
@@ -100,7 +99,11 @@ it.concurrent.each<[part: string, flaw: Flaw, says: RegExp]>([
   ["key", "no key added", /did not arrive/],
   ["key", "one host open", /Reached without being listed: https:\/\/8\.8\.8\.8/],
   ["round 1", "snapshot without a file", /Files are missing or different/],
+  ["key", "refusals get lost", /never refused/],
+  ["forward", "answers get lost", /did not get the answer.*Bad gateway/s],
   ["reattach", "command ends early", /ended the command/],
+  ["reattach", "cannot be picked up", /No such command/],
+  ["reattach", "another exit code", /exit code 0 and not 7/],
   ["ends by itself", "never ends", /Still running/],
 ])("fails %s on a host with this flaw: %s", async (only, flaw, says) => {
   const { failed, notes, left } = await run({ only, flaw });

@@ -2,13 +2,14 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { APIError, Sandbox } from "@vercel/sandbox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { e2bNetwork } from "../dev/hosts/e2b.ts";
 import type { TrialHost, TrialSandbox, TrialSpec } from "../dev/hosts/host.ts";
 import { Notebook } from "../dev/hosts/notebook.ts";
 import { report } from "../dev/hosts/report.ts";
-import { vercelPolicy } from "../dev/hosts/vercel.ts";
+import { openHost as openVercel, vercelPolicy } from "../dev/hosts/vercel.ts";
 
 // The limit and the clean-up keep the trial free. The trial itself is tested in
 // docker-try-hosts.test.ts.
@@ -31,7 +32,7 @@ const sandbox = {
 };
 const create = vi.fn<TrialHost["create"]>(() => Promise.resolve(sandbox));
 const deleteSnapshot = vi.fn<TrialHost["deleteSnapshot"]>(() => Promise.resolve());
-const cleanUp = () => Promise.resolve(0);
+const cleanUp = vi.fn<TrialHost["cleanUp"]>(() => Promise.resolve(0));
 const host = { name: "Any", create, deleteSnapshot, cleanUp } as unknown as TrialHost;
 const open = () => Notebook.open(host, join(folder, "notes.json"), 1000);
 const spec = (seconds: number): TrialSpec => ({ from: "agent", network: { allow: [] }, seconds });
@@ -74,6 +75,60 @@ it("deletes a snapshot that an earlier trial could not delete", async () => {
   );
   expect(await (await open()).cleanUp()).toBe(1);
   expect(deleteSnapshot).toHaveBeenCalledTimes(2);
+});
+
+it("counts a sandbox that was refused only for the time until nothing is left", async () => {
+  const notebook = await open();
+  create.mockRejectedValueOnce(new Error("no such image"));
+  await notebook.part("round", () =>
+    notebook.withSandbox("round", spec(900), () => Promise.resolve({})),
+  );
+  cleanUp.mockRejectedValueOnce(new Error("offline"));
+  const said: string[] = [];
+  expect(await notebook.tryCleanUp((text) => said.push(text))).toBe(false);
+  expect(said.join()).toMatch(/may be left.*offline/s);
+  // It may still be running.
+  expect(notebook.secondsUsed()).toBe(900);
+
+  expect(await notebook.tryCleanUp(() => undefined)).toBe(true);
+  expect(notebook.secondsUsed()).toBeLessThan(60);
+});
+
+it("counts a sandbox in full when it can have run that long before the clean-up", async () => {
+  const notebook = await open();
+  create.mockRejectedValueOnce(new Error("connection lost"));
+  await notebook.part("round", () =>
+    notebook.withSandbox("round", spec(900), () => Promise.resolve({})),
+  );
+  vi.useFakeTimers({ now: Date.now() + 3600_000, toFake: ["Date"] });
+  try {
+    await (await open()).cleanUp();
+    expect((await open()).secondsUsed()).toBe(900);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("goes on with the clean-up when a sandbox on Vercel has gone already", async () => {
+  for (const name of ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"]) {
+    vi.stubEnv(name, "made-up");
+  }
+  const gone = new APIError(new Response(null, { status: 404 }));
+  const remove = vi.fn(() => Promise.resolve());
+  const names = ["artisan-trial-gone", "artisan-trial-left", "of-someone-else"];
+  vi.spyOn(Sandbox, "list").mockResolvedValue(names.map((name) => ({ name })) as never);
+  const get = vi
+    .spyOn(Sandbox, "get")
+    .mockRejectedValueOnce(gone)
+    .mockResolvedValue({ delete: remove } as never);
+  try {
+    expect(await openVercel().cleanUp()).toBe(1);
+    expect(remove).toHaveBeenCalledOnce();
+    expect(get).toHaveBeenLastCalledWith(expect.objectContaining({ name: "artisan-trial-left" }));
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  }
 });
 
 it("repeats only the parts that failed", async () => {
