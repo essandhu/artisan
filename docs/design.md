@@ -343,9 +343,18 @@ Looking something up counts against the attempt too. It holds $0.15 while it is 
 
 ### Models and cost
 
-Tests of the harness's own mechanics use Claude Haiku 5.5, and real planning and coding start with Claude Sonnet 5.6. A 40-step task is estimated at about $0.05 on Haiku and $0.80 on Sonnet. That assumes 60,000 cached tokens read per step, plus 100,000 tokens written to the cache and 30,000 tokens of output in total. In the first real runs, on a small app with Haiku, a bug fix took 8 requests and cost $0.004, and a small feature took 14 requests and cost $0.019. For as many steps, the estimate gives $0.010 and $0.018. Looking something up is estimated at $0.03, mostly for the searches. The first two real lookups cost $0.013 and $0.014, with one search each.
+Tests of the harness's own mechanics use Claude Haiku 5.5, and real planning and coding start with Claude Sonnet 5.6.
 
-Stage 1 replaces these estimates with measurements. The $1 default suits development, so a run with several Sonnet tasks will need a higher limit, set when its plan is approved. Even one Sonnet task can need $1.50, because its last request has to fit in full.
+Measured on January 2, 2027, on small features of a small app ([results](results/stage-1.md)):
+
+| Model | Runs | Requests | Tokens: cache read, cache written, output | Cost |
+| --- | --- | --- | --- | --- |
+| Claude Sonnet 5.6 | 1 | 4 | 37,000, 23,000, 3,000 | $0.09 |
+| Claude Haiku 5.5, mean | 16 | 19 | 521,000, 37,000, 13,600 | $0.017 |
+
+A brief from a short issue costs less than $0.001 on Haiku. The first two real lookups cost $0.013 and $0.014, with one search each, and $0.03 is still what the web app says to expect. Long tasks have not been measured. One of 40 steps is estimated at about $0.05 on Haiku and $0.80 on Sonnet, from 60,000 cached tokens read per step, 100,000 tokens written to the cache and 30,000 tokens of output. These numbers are not kept up to date, because prices and models change. Each run shows its own cost.
+
+The $1 default suits small work, and a run with several Sonnet tasks will need a higher limit, set when its plan is approved. Even one Sonnet task can need $1.50, because its last request has to fit in full.
 
 ## Quality steps
 

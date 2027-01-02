@@ -34,8 +34,8 @@
 - Letting the reader filter pages with programs of its own, which newer versions of the tools do: it might save tokens, but what was opened would be harder to check.
 - Ending the attempt when a question does not fit in its limit: the agent can often finish without the answer.
 - Holding the $5.50 that one could cost: nothing could be looked up with the usual limit of $1.
-- Asking a person to approve each lookup: the agent would stand still until someone answers. This waits until real runs show how often lookups happen.
+- Asking a person to approve each lookup: the agent would stand still until someone answers. In the first eight real runs that could look things up, no agent did, so there is nothing to approve yet ([results](../results/stage-1.md)).
 - A reader of our own that opens and shortens pages itself: the limit would always hold, but it needs a search service and much more code.
 - Counting $5.50 when a cost is not known: spending would really stop, but each timeout would pause the run and use up much of the month's limit, for a lookup that probably cost a few cents.
 
-**Revisit when:** Task 15 has compared runs with and without lookup, real lookups cost much more or less than $0.03, or a second provider is added.
+**Revisit when:** agents look things up often, real lookups cost much more or less than $0.03, or a second provider is added.

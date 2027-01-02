@@ -21,4 +21,6 @@
 - Doing runs at the same time: faster, but a lookup that costs too much could not stop the others.
 - Stopping the run itself after such a lookup: its agent can still finish within its limit, and what was paid for it is not lost.
 
-**Revisit when:** the results are in.
+**Result:** In 16 real runs, no agent looked anything up, and every change passed. The runs cost $0.27. They do not show whether lookup helps, because it was never used ([results](../results/stage-1.md)).
+
+**Revisit when:** agents start to look things up, for example in larger work.

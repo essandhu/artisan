@@ -216,7 +216,7 @@ Task 15 is split into two pull requests. The user agreed the plan for both on Ja
 - [x] **15a. The real program.** Start everything real behind the web app with `pnpm dev:real`, and search the sandbox of an agent at work for the real keys ([decision 33](../decisions/0033-real-program.md)).
   - Needs: 11c, 11d, 12d, 13b, 14, 14b, and fixes for the two findings listed under 12b
   - Done when: a test with a pretend model and a pretend GitHub takes an issue to a pull request with the same program, and the search finds a key in each place where one is put.
-  - The preview command for the sample app was tried in a Docker sandbox. No real model has used this program yet.
+  - The preview command for the sample app was tried in a Docker sandbox.
 
 - [ ] **15b. Full run, and with and without web lookup.** Turn a real issue in the sample app into a pull request and check all three "done when" items for the stage. Also run the same few issues with and without web lookup, to see how much it helps.
   - Needs: 15a
@@ -224,8 +224,8 @@ Task 15 is split into two pull requests. The user agreed the plan for both on Ja
   - With `pnpm dev:real` and Claude Sonnet 5.6, the user takes issue 2 to a pull request, with one comment on the preview. Then issue 4 gets a limit of $0.30, to see a real model stopped. Issue 1 stays open, because later stages need its bug. Estimated at $0.55.
   - `pnpm try:compare` runs issues 3, 5, 6 and 9 with Claude Haiku 5.5, each twice with lookup and twice without. Issue 9 needs a library that is recent and little known. The brief, the code and the limit of $0.40 a run stay the same. It opens no pull requests, so the one for issue 2 is not merged before this is done. Estimated at $0.85.
   - It stops after a lookup that goes over its limit, or whose cost is not known. So all of task 15 can cost about $9.50 at worst ([decision 27](../decisions/0027-web-reader.md)).
-  - `pnpm try:compare` is built and tested with a pretend model ([decision 34](../decisions/0034-compare-lookup.md)). No real run has been done yet.
-  - See how often agents look things up. Only then decide whether a person should be able to approve each lookup first ([decision 27](../decisions/0027-web-reader.md)).
+  - Done so far, for $0.46: an issue became a pull request, a run stopped at its limit, and no agent in the comparison looked anything up. So nobody needs to approve single lookups now ([results](../results/stage-1.md)).
+  - Left: one more run with `pnpm dev:real`, because the search for real keys did not get to the end. A sandbox now waits for it. The run also tries a comment on the preview, which there was no time for.
   - Spends tokens: agreed as above. Ask again before each paid run.
 
 - [ ] **16. Provider trial.** Run the same small job on Vercel Sandbox and E2B, comparing the points listed in the [design](../design.md#stages).
