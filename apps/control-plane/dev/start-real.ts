@@ -1,17 +1,15 @@
 // Starts the control plane with real agents, which spend real money and open real pull requests. So
 // only a person starts it, and no test does.
-import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { parseArgs, promisify } from "node:util";
+import { parseArgs } from "node:util";
 
 import { DEFAULT_API_PORT } from "@artisan/core";
 import { databaseUrl } from "@artisan/db";
-import { anthropicFrom } from "@artisan/sandbox";
 
+import { checkSetup, IMAGE } from "./before-trials.ts";
 import { ownDatabase } from "./own-database.ts";
 import { startReal } from "./real-program.ts";
 
-const IMAGE = "artisan-agent";
 const REGISTRY = "registry.npmjs.org";
 /** What was agreed for the runs of task 15 that this program does. */
 const MONTH = 2_000_000;
@@ -46,13 +44,7 @@ try {
       "Set ARTISAN_GITHUB_APP_ID to the GitHub App's client ID, and ARTISAN_GITHUB_KEY_FILE to the path of its .pem file. Keep that file outside of any repo.",
     );
   }
-  await promisify(execFile)("docker", ["image", "inspect", IMAGE]).catch(() => {
-    throw new Error("Start Docker, and build the agent's image first with: pnpm agent:image");
-  });
-  const credential = anthropicFrom(process.env);
-  // Asks for a token now, so that a missing sign-in is said before anything starts.
-  if (typeof credential.value === "function") await credential.value();
-  console.log(credential.scheme ? "Using the sign-in with the ant CLI." : "Using an API key.");
+  const credential = await checkSetup();
 
   const program = await startReal({
     ...{ credential, model: values.model, image: IMAGE, repo: REPO, monthMicroUsd: MONTH },

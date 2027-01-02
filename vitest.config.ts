@@ -11,6 +11,7 @@ const dockerTests = [
 ];
 /** Apart, so that GitHub can run them at the same time as the others. These build the agent's image. */
 const dockerAgentTests = [
+  "apps/control-plane/test/docker-compare.test.ts",
   "apps/control-plane/test/docker-real-program.test.ts",
   "apps/control-plane/test/docker-try-agent.test.ts",
   "packages/runner/test/docker-claude-runner.test.ts",

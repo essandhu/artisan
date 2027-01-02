@@ -7,7 +7,12 @@ import { makeCertificate } from "../../sandbox/test/certificate.ts";
 
 export type Part =
   { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: object };
-export type Answer = Part[] | { status: number; message: string } | Promise<Part[]>;
+export type Answer =
+  | Part[]
+  | Promise<Part[]>
+  | { status: number; message: string }
+  /** To whoever looks things up, as the API sends it. */
+  | { found: unknown[]; usage: object };
 export interface SeenRequest {
   model: string;
   max_tokens: number;
@@ -45,6 +50,14 @@ export class PretendApi {
         this.requests.push(body);
         this.keys.push(request.headers["x-api-key"]);
         const answer = await (this.answers.shift() ?? [says("Nothing more to do.")]);
+        if ("found" in answer) {
+          response.writeHead(200, { "content-type": "application/json" });
+          const { found: content, usage } = answer;
+          response.end(
+            JSON.stringify({ type: "message", stop_reason: "end_turn", content, usage }),
+          );
+          return;
+        }
         if (!Array.isArray(answer)) {
           response.writeHead(answer.status, { "content-type": "application/json" });
           const error = { type: "invalid_request_error", message: answer.message };

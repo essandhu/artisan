@@ -15,6 +15,7 @@
     "try:brief": "node packages/sandbox/dev/try-brief.ts",
     "agent:image": "docker build --tag artisan-agent packages/runner/image",
     "try:agent": "node apps/control-plane/dev/try-agent.ts",
+    "try:compare": "node apps/control-plane/dev/try-compare.ts",
     "try:github": "node apps/control-plane/dev/try-github.ts",
     "check": "pnpm check:code && pnpm test",
     "check:code": "pnpm format:check && pnpm lint && pnpm typecheck",

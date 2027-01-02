@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { startControlPlane, type ControlPlane } from "@artisan/control-plane";
-import type { Integrator } from "@artisan/core";
+import type { Integrator, WebReader } from "@artisan/core";
 import {
   inTransaction,
   migrate,
@@ -30,6 +30,18 @@ export interface Trial {
   issue: { title: string; text: string };
   limitMicroUsd: number;
   minutes?: number;
+  /** In place of those of the repo. */
+  lookupSites?: string[];
+}
+
+/** What is known once a trial has ended. */
+export interface EndedTrial {
+  name: string;
+  runId: string;
+  result: RunResult;
+  /** The commit that its work started from, if the work was good enough to be handed over. */
+  base: string | null;
+  pool: Pool;
 }
 
 export interface TrialOptions {
@@ -53,6 +65,12 @@ export interface TrialOptions {
   say: (line: string) => void;
   /** Aborted to stop what is under way. */
   signal?: AbortSignal;
+  /** Called before anything is started or sent. */
+  before?: (pool: Pool) => Promise<void>;
+  /** Called after each trial. The next one starts only if this says so. */
+  after?: (ended: EndedTrial) => Promise<boolean>;
+  /** Stands between the agents and the reader that looks things up for them. */
+  guard?: (reader: WebReader, pool: Pool) => WebReader;
 }
 
 const userId = "you";
@@ -62,17 +80,19 @@ const REPO_ID = "trial";
  * model through the egress proxy. Opens no pull request: it writes the changes to a file instead.
  */
 export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<RunResult[]> {
-  const { databaseUrl, repo, url, credential, outside, model, image, folder, say, signal } =
+  const { databaseUrl, repo, url, credential, outside, model, image, folder, say, signal, guard } =
     options;
   await mkdir(folder, { recursive: true });
   const pool = new Pool({ connectionString: databaseUrl });
   const copies = await mkdtemp(join(tmpdir(), "artisan-trial-"));
   let current = "";
+  let base: string | null;
   const integrator: Integrator = {
     async push({ commit, firstCommit }) {
       const copy = join(copies, hash(REPO_ID), "repo.git");
       const diff = await git(copy, ["diff", "--no-ext-diff", `${firstCommit}^`, commit]);
       await writeFile(join(folder, `${current}.diff`), diff);
+      base = (await git(copy, ["rev-parse", `${firstCommit}^`])).toString().trim();
     },
     openPullRequest: () => Promise.resolve({ number: 1, url: "https://example.com/pull/1" }),
   };
@@ -84,9 +104,11 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
       code: { folder: copies, ...(url !== undefined && { url: () => url }) },
     },
     ...(outside && { outside }),
+    ...(guard && { guard: (reader) => guard(reader, pool) }),
   });
   try {
     await migrate(pool);
+    await options.before?.(pool);
     await pool.query(
       `insert into repo (id, owner, name, default_branch, check_command, allowed_hosts,
          lookup_sites)
@@ -113,9 +135,13 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
         await follow(pool, runId, say, () => Promise.resolve());
       }
       const results: RunResult[] = [];
-      for (const { name, issue, limitMicroUsd, minutes = 30 } of trials) {
+      for (const { name, issue, limitMicroUsd, minutes = 30, lookupSites } of trials) {
         if (signal?.aborted) break;
         current = name;
+        base = null;
+        await pool.query("update repo set lookup_sites = $2 where id = $1", [
+          ...[REPO_ID, lookupSites ?? repo.lookupSites ?? []],
+        ]);
         const runId = randomUUID();
         say(`\n${name}: ${issue.title} (at most ${dollars(limitMicroUsd)})`);
         const limits = { microUsd: limitMicroUsd, minutes, sandboxes: 8 };
@@ -130,6 +156,7 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
         const result = await saveResult({ pool, runner, runId, name, folder, title: issue.title });
         report(result, model, say);
         results.push(result);
+        if (options.after && !(await options.after({ name, runId, result, base, pool }))) break;
       }
       return results;
     } finally {

@@ -8,6 +8,7 @@ import {
   type Credential,
   type EgressProxyOptions,
 } from "@artisan/sandbox";
+import type { WebReader } from "@artisan/core";
 import type { Pool } from "pg";
 
 export interface RealPartsOptions {
@@ -18,12 +19,16 @@ export interface RealPartsOptions {
   /** Where the code comes from, and where copies of it are kept. */
   code: Omit<GitCodeOptions, "sandboxes" | "database">;
   image: string;
+  /** Stands between the agents and the reader that looks things up for them. */
+  guard?: (reader: WebReader) => WebReader;
 }
 
 /** Real agents in Docker sandboxes, which reach Claude only through the egress proxy. */
-export function realParts({ pool, credential, outside, code, image }: RealPartsOptions) {
+export function realParts(options: RealPartsOptions) {
+  const { pool, credential, outside, code, image, guard } = options;
   const ledger = modelLedger(pool);
-  const reader = new ClaudeWebReader({ credential, ...(outside && { outside }) });
+  const webReader = new ClaudeWebReader({ credential, ...(outside && { outside }) });
+  const reader = guard ? guard(webReader) : webReader;
   const sandboxes = new DockerSandboxProvider(
     new EgressProxy({
       credentials: { model: credential },

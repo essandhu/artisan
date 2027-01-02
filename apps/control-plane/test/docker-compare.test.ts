@@ -1,0 +1,144 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { anthropicKey } from "@artisan/sandbox";
+import { beforeAll, expect, it, vi } from "vitest";
+
+import { useDatabase } from "../../../packages/db/test/test-database.ts";
+import { PretendApi, runs, says, type Part } from "../../../packages/runner/test/pretend-api.ts";
+import { docker } from "../../../packages/sandbox/test/docker.ts";
+import { compare, type Comparison } from "../dev/compare-runs.ts";
+import { createOrigin } from "./origin.ts";
+
+vi.setConfig({ testTimeout: 120_000, hookTimeout: 400_000 });
+const database = useDatabase();
+const PAGE = "https://docs.example.com/total";
+
+beforeAll(async () => {
+  const image = fileURLToPath(new URL("../../../packages/runner/image", import.meta.url));
+  await docker("build", "--quiet", "--tag", "artisan-agent", image);
+});
+
+const asks = (id: string): Part => ({
+  ...{ type: "tool_use", id, name: "mcp__artisan__look_up" },
+  input: { question: "What is the right total?" },
+});
+const fixes = (id: string) => runs(id, "echo right > total.txt");
+/**
+ * What the API says to the reader. A search costs $0.01, and a million tokens $0.10, or $0.50 if the
+ * prompt is long.
+ */
+const finds = (input_tokens: number) => ({
+  found: [
+    {
+      ...{ type: "web_search_tool_result", tool_use_id: "s1" },
+      content: [{ type: "web_search_result", url: PAGE, title: "Totals" }],
+    },
+    {
+      ...{ type: "text", text: "It is right." },
+      citations: [{ type: "web_search_result_location", url: PAGE }],
+    },
+  ],
+  usage: { input_tokens, output_tokens: 0, server_tool_use: { web_search_requests: 1 } },
+});
+
+it("compares runs with and without lookup, goes on where it was, and stops after a dear lookup", async () => {
+  const origin = await createOrigin({
+    "total.txt": "wrong\n",
+    "check.sh": "grep right total.txt\n",
+  });
+  const api = await PretendApi.start();
+  const folder = await mkdtemp(join(tmpdir(), "compare-"));
+  const file = join(folder, "comparison.json");
+  const said: string[] = [];
+  const run = (name: string, hasLookup: boolean) => ({ name, issue: 1, hasLookup, result: null });
+  const earlier = {
+    ...{ status: "paused", why: "run_limit", check: null, base: null },
+    ...{ agentMicroUsd: 1, requests: 1, workedMs: 1, lookups: [] },
+  };
+  // One was done before.
+  const before: Comparison = {
+    issues: [{ number: 1, title: "The total is wrong", text: "It should say right." }],
+    runs: [
+      { ...run("a", false), result: earlier },
+      ...[run("b", true), run("c", false), run("d", true), run("e", false)],
+    ],
+  };
+  await writeFile(file, JSON.stringify(before));
+  const options = {
+    ...{ databaseUrl: database.url, folder, model: "claude-haiku-5-5", image: "artisan-agent" },
+    repo: {
+      ...{ owner: "acme", name: "trial", defaultBranch: "main" },
+      ...{ checkCommand: "sh check.sh", allowedHosts: [] },
+    },
+    ...{
+      url: origin.url,
+      credential: anthropicKey("not-real-0123456789abcdef"),
+      outside: api.outside,
+    },
+    ...{ totalMicroUsd: 2_000_000, limitMicroUsd: 400_000, lookupSites: ["docs.example.com"] },
+    readIssues: () => Promise.reject(new Error("The issues are known already")),
+    say: (line: string) => said.push(line),
+  };
+  try {
+    api.answers = [
+      ...[[asks("b1")], finds(20_000), [fixes("b2")], [says("Done.")]],
+      ...[[fixes("c1")], [says("Done.")]],
+      // This one costs $0.21, and then the agent asks again.
+      ...[[asks("d1")], finds(400_000), [asks("d2")], [fixes("d3")], [says("Done.")]],
+    ];
+    const { runs: done } = await compare(options);
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ runs: done });
+
+    const passed = { status: "pull_request_open", check: "passed" };
+    const question = "What is the right total?";
+    expect(done.map(({ result }) => result)).toMatchObject([
+      earlier,
+      {
+        ...passed,
+        ...{ requests: 3, agentMicroUsd: 450 },
+        lookups: [{ question, outcome: "answered", microUsd: 12_000 }],
+      },
+      { ...passed, requests: 2, agentMicroUsd: 300, lookups: [] },
+      {
+        ...passed,
+        lookups: [
+          { question, outcome: "answered", microUsd: 210_000 },
+          { question, outcome: "failed", microUsd: 0 },
+        ],
+      },
+      // Not started, because of what the lookup before it cost.
+      null,
+    ]);
+    expect(done[1]?.result?.workedMs).toBeGreaterThan(0);
+    expect(done[1]?.result?.base).toBe(await origin.git("rev-parse", "main"));
+    expect(api.answers).toHaveLength(0);
+    expect(said.join("\n")).toContain("Stopping here");
+    expect(await readFile(join(folder, "b.diff"), "utf8")).toContain("+right");
+
+    // Only the agents that may look things up are told that they can.
+    const canAsk = api.requests.map(({ tools }) => JSON.stringify(tools ?? []).includes("look_up"));
+    expect(canAsk.filter(Boolean)).toHaveLength(3 + 4);
+    expect(canAsk.slice(4, 6)).toEqual([false, false]);
+
+    // Starting it again spends nothing more either.
+    await expect(compare(options)).rejects.toThrow("nothing more is spent");
+    // Nor does it after a program that was killed while a lookup was open.
+    const { rowCount } = await database.pool.query(
+      `update model_request set ended_at = null, micro_usd = null, tokens = null
+       where starts_with(id, 'lookup-') and micro_usd > 150000`,
+    );
+    expect(rowCount).toBe(1);
+    await expect(compare(options)).rejects.toThrow("nothing more is spent");
+    expect(api.requests).toHaveLength(11);
+  } catch (error) {
+    console.error(said.join("\n"));
+    throw error;
+  } finally {
+    api.close();
+    await origin.remove();
+    await rm(folder, { recursive: true });
+  }
+});
