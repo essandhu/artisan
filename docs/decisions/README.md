@@ -37,5 +37,6 @@ Each file records one choice that later work depends on. To change one, add a ne
 | [31](0031-repo-settings.md) | Save all settings of a repo at once, merge what two people changed, and keep what is typed in memory |
 | [32](0032-parallel-check.md) | Run GitHub's check in parallel, with one result that cannot be skipped |
 | [33](0033-real-program.md) | Start everything real with one command, and search each agent's sandbox from outside |
+| [34](0034-compare-lookup.md) | Compare runs with and without web lookup one after the other, and judge the changes blind |
 
 New files use the next number and these headings: Choice, Why, Rejected, Revisit when.

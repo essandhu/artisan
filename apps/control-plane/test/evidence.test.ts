@@ -1,6 +1,7 @@
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type { NewRunEvent, RunEventType } from "@artisan/core";
 import { inTransaction, recordRunEvent, saveBrief } from "@artisan/db";
@@ -55,7 +56,7 @@ const read = async (kind: string): Promise<unknown> =>
 /** Claude is asked first, and has answered when `isAnswered`. */
 const startAttempt = async (attemptId: string, isAnswered = true) => {
   await record("attempt.started", { attemptId });
-  await record("sandbox.created", { attemptId, payload: { sandboxId: attemptId } });
+  await record("sandbox.created", { attemptId, payload: { sandboxId: `${runId}/${attemptId}` } });
   await database.pool.query(
     `insert into model_request (id, run_id, attempt_id, model, max_micro_usd)
      values ($1 || $2, $1, $2, 'model', 1)`,
@@ -77,7 +78,7 @@ const begin = async (isAnswered = true) => {
   await startAttempt("attempt-1", isAnswered);
 };
 const pause = async (attemptId = "attempt-1") => {
-  await record("sandbox.ended", { attemptId, payload: { sandboxId: attemptId } });
+  await record("sandbox.ended", { attemptId, payload: { sandboxId: `${runId}/${attemptId}` } });
   await record("attempt.finished", { attemptId, payload: { outcome: "interrupted" } });
   await record("run.paused");
 };
@@ -97,6 +98,7 @@ const program = (
   searches: KeySearch[] = [],
   beforeSaving: (runId?: string) => void = () => {},
   since = new Date(0),
+  search = () => Promise.resolve(searches.shift() ?? { isComplete: true, found: [], megabytes: 1 }),
 ) => {
   return new Evidence({
     ...{ pool: database.pool, folder, model: "model", web: "http://localhost:3000" },
@@ -109,7 +111,7 @@ const program = (
     },
     search: (_, signal) => {
       signals.push(signal);
-      return Promise.resolve(searches.shift() ?? { isComplete: true, found: [], megabytes: 1 });
+      return search();
     },
     say: (line) => said.push(line),
   });
@@ -146,7 +148,7 @@ it("keeps what was found and recorded before a restart", async () => {
 it("keeps what a finished agent did when the program ends before its run does", async () => {
   await begin();
   const finish = async (attemptId: string) => {
-    await record("sandbox.ended", { attemptId, payload: { sandboxId: attemptId } });
+    await record("sandbox.ended", { attemptId, payload: { sandboxId: `${runId}/${attemptId}` } });
     await record("attempt.finished", { attemptId, payload: { outcome: "interrupted" } });
   };
   const heard: string[] = [];
@@ -178,6 +180,46 @@ it("searches only once Claude has answered, and so once the real key was used", 
   expect(await read(".keys")).toMatchObject([{ attemptId: "attempt-1", isComplete: true }]);
   // Else closing the program would wait for the search.
   expect(signals).toEqual([signal]);
+});
+
+it("lets a sandbox end only after it is searched, however fast its agent is", async () => {
+  await begin();
+  const started = Promise.withResolvers<undefined>();
+  const search = Promise.withResolvers<KeySearch>();
+  const incomplete = { isComplete: false, found: [], megabytes: 1 };
+  const searches = [search.promise, Promise.resolve(incomplete)];
+  const evidence = program([], [], undefined, undefined, () => {
+    started.resolve(undefined);
+    return searches.shift() ?? Promise.resolve({ ...incomplete, isComplete: true });
+  });
+  const looking = evidence.look();
+  await started.promise;
+  let hasEnded = false;
+  const ending = evidence.finishSearch(`${runId}/attempt-1`).then(() => {
+    hasEnded = true;
+  });
+  await delay(50);
+  expect(hasEnded).toBe(false);
+  // Also one that has to be tried again.
+  search.resolve(incomplete);
+  await Promise.all([looking, ending]);
+  expect(await read(".keys")).toMatchObject([{ attemptId: "attempt-1", isComplete: true }]);
+});
+
+it("does not keep a sandbox from ending when it cannot be searched or the program closes", async () => {
+  await begin();
+  const logged = vi.spyOn(console, "error").mockReturnValue();
+  let searches = 0;
+  const evidence = program([], [], undefined, undefined, () => {
+    searches++;
+    return Promise.reject(new Error("Docker is gone"));
+  });
+  await evidence.finishSearch(`${runId}/attempt-1`, AbortSignal.abort());
+  await evidence.finishSearch("the sandbox of a check");
+  expect(searches).toBe(0);
+  await evidence.finishSearch(`${runId}/attempt-1`);
+  expect(searches).toBe(1);
+  expect(logged).toHaveBeenCalledTimes(1);
 });
 
 it("does not mix two runs that are saved under one name", async () => {

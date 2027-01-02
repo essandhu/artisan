@@ -1,0 +1,200 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index cf66bf5..28f4377 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -3,6 +3,7 @@ import { AddBookForm } from "./AddBookForm.tsx";
+ import { BookItem } from "./BookItem.tsx";
+ import {
+   addBook,
++  booksToCsv,
+   removeBook,
+   setPagesRead,
+   summarize,
+@@ -14,6 +15,21 @@ import { toDay } from "./dates.ts";
+ import { FilterBar } from "./FilterBar.tsx";
+ import { loadBooks, onSavedElsewhere, saveBooks } from "./storage.ts";
+ 
++/** Starts a download of the CSV text as reading-list.csv. */
++function downloadCsv(csv: string) {
++  // The byte order mark tells spreadsheets such as Excel that the file is UTF-8.
++  const file = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" });
++  const url = URL.createObjectURL(file);
++  const link = document.createElement("a");
++  link.href = url;
++  link.download = "reading-list.csv";
++  link.click();
++  // Some browsers still need the URL for a moment after the click starts the download.
++  setTimeout(() => {
++    URL.revokeObjectURL(url);
++  }, 1000);
++}
++
+ export function App() {
+   const [books, setBooks] = useState(loadBooks);
+   const [filter, setFilter] = useState<Filter>("all");
+@@ -47,6 +63,15 @@ export function App() {
+         }}
+       />
+       <FilterBar filter={filter} onChange={setFilter} />
++      <button
++        type="button"
++        disabled={books.length === 0}
++        onClick={() => {
++          downloadCsv(booksToCsv(books));
++        }}
++      >
++        Export CSV
++      </button>
+       {visible.length === 0 ? (
+         <p className="empty">{books.length === 0 ? "Add your first book." : "No books here."}</p>
+       ) : (
+diff --git a/src/books.ts b/src/books.ts
+index ae6dcb2..0a342fa 100644
+--- a/src/books.ts
++++ b/src/books.ts
+@@ -51,6 +51,34 @@ export function summarize(books: Book[]): string {
+   return `${count(books.length, "book")}, ${finished} finished, ${count(pagesRead, "page")} read`;
+ }
+ 
++/** Column headers of the CSV export, in order. */
++const csvHeader = ["Title", "Author", "Pages", "Pages read", "Finished on"];
++
++/**
++ * The whole list as CSV text with a header row, using CRLF line endings (RFC 4180).
++ * Every book is included, whatever filter is showing.
++ */
++export function booksToCsv(books: Book[]): string {
++  const rows = books.map((book) => [
++    csvText(book.title),
++    csvText(book.author),
++    String(book.pages),
++    String(book.pagesRead),
++    book.finishedOn ?? "",
++  ]);
++  return [csvHeader, ...rows].map((row) => row.map(csvField).join(",")).join("\r\n") + "\r\n";
++}
++
++/** Stops a spreadsheet from running text that starts like a formula. */
++function csvText(text: string): string {
++  return /^[=+\-@]/.test(text) ? `'${text}` : text;
++}
++
++/** Quotes a field when it holds a comma, a quote or a line break, doubling any quotes inside. */
++function csvField(field: string): string {
++  return /[",\r\n]/.test(field) ? `"${field.replaceAll('"', '""')}"` : field;
++}
++
+ function count(amount: number, noun: string): string {
+   return `${amount.toLocaleString("en")} ${noun}${amount === 1 ? "" : "s"}`;
+ }
+diff --git a/test/App.test.tsx b/test/App.test.tsx
+index 6f7afca..21d8816 100644
+--- a/test/App.test.tsx
++++ b/test/App.test.tsx
+@@ -146,3 +146,39 @@ it("says when a change was not saved", async () => {
+   await add("Emma", "Jane Austen", "474");
+   expect(screen.getByRole("alert").textContent).toBe("Your browser did not save the last change.");
+ });
++
++it("disables the export button while the list is empty", async () => {
++  expect(screen.getByRole("button", { name: "Export CSV" }).hasAttribute("disabled")).toBe(true);
++  await add("Emma", "Jane Austen", "474");
++  expect(screen.getByRole("button", { name: "Export CSV" }).hasAttribute("disabled")).toBe(false);
++});
++
++it("downloads every book as reading-list.csv, whatever filter is on", async () => {
++  await add("Emma, Volume 1", "Jane Austen", "474");
++  await add("Dune", "Frank Herbert", "612");
++  await setPagesRead("Dune", "20");
++  await user.click(screen.getByRole("button", { name: "Finished" }));
++
++  const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:reading-list");
++  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
++  const clicked: HTMLAnchorElement[] = [];
++  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
++    this: HTMLAnchorElement,
++  ) {
++    clicked.push(this);
++  });
++
++  await user.click(screen.getByRole("button", { name: "Export CSV" }));
++
++  expect(clicked).toHaveLength(1);
++  const [link] = clicked as [HTMLAnchorElement];
++  expect(link.download).toBe("reading-list.csv");
++  expect(link.href).toBe("blob:reading-list");
++  const [blob] = createObjectURL.mock.calls[0] as [Blob];
++  expect(blob.type).toBe("text/csv;charset=utf-8");
++  // text() would drop the byte order mark, so read the bytes and keep it.
++  const bytes = new Uint8Array(await blob.arrayBuffer());
++  expect(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes)).toBe(
++    '\uFEFFTitle,Author,Pages,Pages read,Finished on\r\n"Emma, Volume 1",Jane Austen,474,0,\r\nDune,Frank Herbert,612,20,\r\n',
++  );
++});
+diff --git a/test/books.test.ts b/test/books.test.ts
+index 4f4cd8f..61692a5 100644
+--- a/test/books.test.ts
++++ b/test/books.test.ts
+@@ -1,6 +1,7 @@
+ import { describe, expect, it } from "vitest";
+ import {
+   addBook,
++  booksToCsv,
+   removeBook,
+   setPagesRead,
+   statusOf,
+@@ -110,3 +111,54 @@ describe("summarize", () => {
+     expect(summarize([book({ pagesRead: 1 })])).toBe("1 book, 0 finished, 1 page read");
+   });
+ });
++
++describe("booksToCsv", () => {
++  const header = "Title,Author,Pages,Pages read,Finished on\r\n";
++
++  it("writes a header row and one row per book", () => {
++    const books = [
++      book(),
++      book({ id: 2, title: "Dune", author: "Frank Herbert", pages: 612, pagesRead: 20 }),
++      book({ id: 3, title: "Ulysses", pages: 730, pagesRead: 730, finishedOn: today }),
++    ];
++    expect(booksToCsv(books)).toBe(
++      `${header}Emma,Jane Austen,474,0,\r\nDune,Frank Herbert,612,20,\r\nUlysses,Jane Austen,730,730,2026-03-14\r\n`,
++    );
++  });
++
++  it("writes only the header for an empty list", () => {
++    expect(booksToCsv([])).toBe(header);
++  });
++
++  it("quotes fields with commas, quotes or line breaks", () => {
++    const csv = booksToCsv([
++      book({ title: "Emma, Volume 1", author: 'Jane "Jenny" Austen' }),
++      book({ id: 2, title: "Line\nBreak", author: "A\r\nB" }),
++    ]);
++    expect(csv).toBe(
++      `${header}"Emma, Volume 1","Jane ""Jenny"" Austen",474,0,\r\n"Line\nBreak","A\r\nB",474,0,\r\n`,
++    );
++  });
++
++  it.each([
++    ["=SUM(A1)", "'=SUM(A1)"],
++    ["+1", "'+1"],
++    ["-1", "'-1"],
++    ["@cmd", "'@cmd"],
++    ["=1,2", `"'=1,2"`],
++  ])("does not let %s run as a formula", (title, cell) => {
++    expect(booksToCsv([book({ title })]).split("\r\n")[1]).toBe(`${cell},Jane Austen,474,0,`);
++  });
++
++  it("also guards the author column", () => {
++    expect(booksToCsv([book({ author: "=HYPERLINK()" })]).split("\r\n")[1]).toBe(
++      "Emma,'=HYPERLINK(),474,0,",
++    );
++  });
++
++  it("leaves other text alone", () => {
++    expect(booksToCsv([book({ title: "Emma's 1st" })]).split("\r\n")[1]).toBe(
++      "Emma's 1st,Jane Austen,474,0,",
++    );
++  });
++});

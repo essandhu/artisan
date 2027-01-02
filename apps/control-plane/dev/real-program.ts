@@ -10,12 +10,13 @@ import {
   type ControlPlane,
   type GitHubAppOptions,
 } from "@artisan/control-plane";
-import type { NewRepo } from "@artisan/core";
+import type { NewRepo, SandboxProvider, SandboxRef } from "@artisan/core";
 import { migrate, type RepoView } from "@artisan/db";
 import {
   ClaudeBriefWriter,
   secretOf,
   type Credential,
+  type DockerSandboxProvider,
   type EgressProxyOptions,
 } from "@artisan/sandbox";
 import { Pool } from "pg";
@@ -86,7 +87,7 @@ export async function startReal(options: RealOptions): Promise<RealProgram> {
 
   const app = new GitHubApp(options.github);
   const address = url && { url };
-  const { runner, code, ...parts } = realParts({
+  const { runner, code, sandboxes, ...parts } = realParts({
     ...{ pool, credential, image, ...(outside && { outside }) },
     code: {
       ...{ folder: copies, ...address },
@@ -97,8 +98,14 @@ export async function startReal(options: RealOptions): Promise<RealProgram> {
       size: (repo) => app.sizeOf(repo),
     },
   });
+  const evidence = new Evidence({
+    ...{ pool, runner, folder: results, model, web: options.web, since, say },
+  });
+  const closing = new AbortController();
+  const { signal } = closing;
   const plane = await startControlPlane({
     ...{ databaseUrl, model, runner, code, ...parts },
+    sandboxes: endingAfter(sandboxes, ({ id }) => evidence.finishSearch(id, signal)),
     integrator: new GitHubIntegrator({ app, code, database: pool, ...address }),
     briefWriter: new ClaudeBriefWriter({ credential, ...(outside && { outside }) }),
     issues: new GitHubIssues(app),
@@ -107,16 +114,11 @@ export async function startReal(options: RealOptions): Promise<RealProgram> {
   await setUp(plane, options);
   const api = await startApi({ plane, userId, port: options.port, origins: [options.web] });
 
-  const evidence = new Evidence({
-    ...{ pool, runner, folder: results, model, web: options.web, since, say },
-  });
   // What goes wrong here must not end a run.
   const look = (signal?: AbortSignal) =>
     evidence.look(signal).catch((error: unknown) => {
       console.error("Could not gather evidence:", error);
     });
-  const closing = new AbortController();
-  const { signal } = closing;
   const watching = (async () => {
     while (!signal.aborted) {
       await look(signal);
@@ -161,4 +163,26 @@ export async function setUp(
   const repos = await plane.listRepos();
   if (repos.some(({ owner, name }) => owner === repo.owner && name === repo.name)) return;
   await plane.addRepo("first-start", repo);
+}
+
+/**
+ * The same sandboxes, but each ends only after `work`. Until then it is cut off, because an agent
+ * that did not stop when it was told to could go on spending.
+ */
+export function endingAfter(
+  sandboxes: DockerSandboxProvider,
+  work: (ref: SandboxRef) => Promise<void>,
+): SandboxProvider {
+  return new Proxy(sandboxes, {
+    get(target, name: keyof SandboxProvider) {
+      if (name === "destroy") {
+        return async (ref: SandboxRef) => {
+          target.cutOff(ref);
+          await work(ref);
+          await target.destroy(ref);
+        };
+      }
+      return (target[name] as (...given: unknown[]) => unknown).bind(target);
+    },
+  });
 }

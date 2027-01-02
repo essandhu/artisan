@@ -1,0 +1,343 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index cf66bf5..0a6883c 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -5,20 +5,24 @@ import {
+   addBook,
+   removeBook,
+   setPagesRead,
++  sortBooks,
+   summarize,
+   visibleBooks,
+   type Book,
+   type Filter,
++  type SortOrder,
+ } from "./books.ts";
+ import { toDay } from "./dates.ts";
+ import { FilterBar } from "./FilterBar.tsx";
+-import { loadBooks, onSavedElsewhere, saveBooks } from "./storage.ts";
++import { SortSelect } from "./SortSelect.tsx";
++import { loadBooks, loadSortOrder, onSavedElsewhere, saveBooks, saveSortOrder } from "./storage.ts";
+ 
+ export function App() {
+   const [books, setBooks] = useState(loadBooks);
+   const [filter, setFilter] = useState<Filter>("all");
++  const [order, setOrder] = useState<SortOrder>(loadSortOrder);
+   const [saved, setSaved] = useState(true);
+-  const visible = visibleBooks(books, filter);
++  const visible = sortBooks(visibleBooks(books, filter), order);
+ 
+   // Every save writes the whole list, so an old copy here would erase another tab's changes.
+   useEffect(
+@@ -47,6 +51,13 @@ export function App() {
+         }}
+       />
+       <FilterBar filter={filter} onChange={setFilter} />
++      <SortSelect
++        order={order}
++        onChange={(next) => {
++          setOrder(next);
++          saveSortOrder(next);
++        }}
++      />
+       {visible.length === 0 ? (
+         <p className="empty">{books.length === 0 ? "Add your first book." : "No books here."}</p>
+       ) : (
+diff --git a/src/SortSelect.tsx b/src/SortSelect.tsx
+new file mode 100644
+index 0000000..93f906b
+--- /dev/null
++++ b/src/SortSelect.tsx
+@@ -0,0 +1,34 @@
++import { sortOrders, type SortOrder } from "./books.ts";
++
++const labels: Record<SortOrder, string> = {
++  added: "Date added",
++  title: "Title",
++  author: "Author",
++  progress: "Progress",
++};
++
++interface Props {
++  order: SortOrder;
++  onChange: (order: SortOrder) => void;
++}
++
++export function SortSelect({ order, onChange }: Props) {
++  return (
++    <label className="sort">
++      Sort by
++      <select
++        value={order}
++        onChange={(event) => {
++          const chosen = sortOrders.find((value) => value === event.target.value);
++          if (chosen) onChange(chosen);
++        }}
++      >
++        {sortOrders.map((value) => (
++          <option key={value} value={value}>
++            {labels[value]}
++          </option>
++        ))}
++      </select>
++    </label>
++  );
++}
+diff --git a/src/books.ts b/src/books.ts
+index ae6dcb2..8c8d9b2 100644
+--- a/src/books.ts
++++ b/src/books.ts
+@@ -45,6 +45,28 @@ export function visibleBooks(books: Book[], filter: Filter): Book[] {
+   return filter === "all" ? books : books.filter((book) => statusOf(book) === filter);
+ }
+ 
++export type SortOrder = "added" | "title" | "author" | "progress";
++
++export const sortOrders: SortOrder[] = ["added", "title", "author", "progress"];
++
++// Equal under "accent" sensitivity means the letters match apart from capitals.
++const text = new Intl.Collator("en", { sensitivity: "accent" });
++
++/** Returns a new list in the chosen order. Books that tie keep the order they were added in. */
++export function sortBooks(books: Book[], order: SortOrder): Book[] {
++  switch (order) {
++    case "added":
++      return [...books];
++    case "title":
++      return [...books].sort((a, b) => text.compare(a.title, b.title));
++    case "author":
++      return [...books].sort((a, b) => text.compare(a.author, b.author));
++    case "progress":
++      // Compares pagesRead / pages by cross-multiplying, so no rounding can make two shares tie or split.
++      return [...books].sort((a, b) => b.pagesRead * a.pages - a.pagesRead * b.pages);
++  }
++}
++
+ export function summarize(books: Book[]): string {
+   const finished = visibleBooks(books, "finished").length;
+   const pagesRead = books.reduce((total, book) => total + book.pagesRead, 0);
+diff --git a/src/storage.ts b/src/storage.ts
+index 7a41440..16a069a 100644
+--- a/src/storage.ts
++++ b/src/storage.ts
+@@ -1,6 +1,25 @@
+-import type { Book } from "./books.ts";
++import { sortOrders, type Book, type SortOrder } from "./books.ts";
+ 
+ const key = "reading-list";
++const orderKey = "reading-list-order";
++
++/** Returns the saved order, or the order books were added in when none is saved or it is not known. */
++export function loadSortOrder(): SortOrder {
++  try {
++    const saved = localStorage.getItem(orderKey);
++    return sortOrders.find((order) => order === saved) ?? "added";
++  } catch {
++    return "added";
++  }
++}
++
++export function saveSortOrder(order: SortOrder): void {
++  try {
++    localStorage.setItem(orderKey, order);
++  } catch {
++    // The order still applies for this visit; it just will not be remembered.
++  }
++}
+ 
+ /** Returns the saved books, leaving out anything that is not a valid book. */
+ export function loadBooks(): Book[] {
+diff --git a/src/styles.css b/src/styles.css
+index 4a81ac8..c007e91 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -53,6 +53,7 @@ label {
+ }
+ 
+ input,
++select,
+ button {
+   box-sizing: border-box;
+   min-height: 2.5rem;
+@@ -98,6 +99,11 @@ button {
+   gap: 0.5rem;
+ }
+ 
++.sort {
++  justify-items: start;
++  margin-top: 1rem;
++}
++
+ .empty {
+   margin-top: 1.5rem;
+ }
+diff --git a/test/App.test.tsx b/test/App.test.tsx
+index 6f7afca..c87f91c 100644
+--- a/test/App.test.tsx
++++ b/test/App.test.tsx
+@@ -1,6 +1,6 @@
+ import { act, cleanup, render, screen, within } from "@testing-library/react";
+ import userEvent, { type UserEvent } from "@testing-library/user-event";
+-import { afterEach, beforeEach, expect, it, vi } from "vitest";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+ import { App } from "../src/App.tsx";
+ import type { Book } from "../src/books.ts";
+ import { loadBooks, saveBooks } from "../src/storage.ts";
+@@ -146,3 +146,55 @@ it("says when a change was not saved", async () => {
+   await add("Emma", "Jane Austen", "474");
+   expect(screen.getByRole("alert").textContent).toBe("Your browser did not save the last change.");
+ });
++
++async function chooseOrder(order: string) {
++  await user.selectOptions(screen.getByLabelText("Sort by"), order);
++}
++
++describe("order", () => {
++  async function addThree() {
++    await add("emma", "Jane Austen", "474");
++    await add("Dune", "frank herbert", "612");
++    await add("Beloved", "Toni Morrison", "324");
++    await setPagesRead("emma", "100");
++    await setPagesRead("Dune", "300");
++  }
++
++  it("starts with the order books were added in", async () => {
++    await addThree();
++    expect(shownBooks()).toEqual(["emma", "Dune", "Beloved"]);
++  });
++
++  it.each([
++    ["title", ["Beloved", "Dune", "emma"]],
++    ["author", ["Dune", "emma", "Beloved"]],
++    ["progress", ["Dune", "emma", "Beloved"]],
++    ["added", ["emma", "Dune", "Beloved"]],
++  ])("orders by %s", async (order, expected) => {
++    await addThree();
++    await chooseOrder(order);
++    expect(shownBooks()).toEqual(expected);
++  });
++
++  it("orders the books that the status filter shows", async () => {
++    await add("Beloved", "Toni Morrison", "324");
++    await add("emma", "Jane Austen", "474");
++    await add("Dune", "frank herbert", "612");
++    await setPagesRead("Beloved", "10");
++    await setPagesRead("emma", "100");
++    await setPagesRead("Dune", "300");
++
++    await user.click(screen.getByRole("button", { name: "Reading" }));
++    await chooseOrder("title");
++    expect(shownBooks()).toEqual(["Beloved", "Dune", "emma"]);
++  });
++
++  it("keeps the chosen order after a reload", async () => {
++    await addThree();
++    await chooseOrder("progress");
++    cleanup();
++    render(<App />);
++    expect(screen.getByLabelText<HTMLSelectElement>("Sort by").value).toBe("progress");
++    expect(shownBooks()).toEqual(["Dune", "emma", "Beloved"]);
++  });
++});
+diff --git a/test/books.test.ts b/test/books.test.ts
+index 4f4cd8f..8e1b9a5 100644
+--- a/test/books.test.ts
++++ b/test/books.test.ts
+@@ -3,6 +3,7 @@ import {
+   addBook,
+   removeBook,
+   setPagesRead,
++  sortBooks,
+   statusOf,
+   summarize,
+   visibleBooks,
+@@ -110,3 +111,54 @@ describe("summarize", () => {
+     expect(summarize([book({ pagesRead: 1 })])).toBe("1 book, 0 finished, 1 page read");
+   });
+ });
++
++describe("sortBooks", () => {
++  const emma = book({ id: 1, title: "emma", author: "Jane Austen", pages: 474, pagesRead: 100 });
++  const dune = book({
++    id: 2,
++    title: "Dune",
++    author: "frank herbert",
++    pages: 612,
++    pagesRead: 300,
++  });
++  const beloved = book({ id: 3, title: "Beloved", author: "Toni Morrison", pages: 324 });
++  const books = [emma, dune, beloved];
++
++  it("keeps the order books were added in", () => {
++    expect(sortBooks(books, "added")).toEqual([emma, dune, beloved]);
++  });
++
++  it("sorts by title from A to Z, ignoring capitals", () => {
++    expect(sortBooks(books, "title")).toEqual([beloved, dune, emma]);
++  });
++
++  it("sorts by author from A to Z, ignoring capitals", () => {
++    expect(sortBooks(books, "author")).toEqual([dune, emma, beloved]);
++  });
++
++  it("puts the largest share of pages read first, not the most pages", () => {
++    const halfWay = book({ id: 4, pages: 100, pagesRead: 50 });
++    const mostPages = book({ id: 5, pages: 1000, pagesRead: 200 });
++    expect(sortBooks([mostPages, halfWay, beloved], "progress")).toEqual([
++      halfWay,
++      mostPages,
++      beloved,
++    ]);
++  });
++
++  it("keeps books that tie in the order they were added", () => {
++    const first = book({ id: 1, title: "Emma", author: "Zed", pages: 100, pagesRead: 50 });
++    const second = book({ id: 2, title: "emma", author: "zed", pages: 200, pagesRead: 100 });
++    const third = book({ id: 3, title: "EMMA", author: "Zed", pages: 10, pagesRead: 5 });
++    expect(sortBooks([first, second, third], "title")).toEqual([first, second, third]);
++    expect(sortBooks([first, second, third], "author")).toEqual([first, second, third]);
++    expect(sortBooks([first, second, third], "progress")).toEqual([first, second, third]);
++  });
++
++  it("returns a new list and leaves the books as they were", () => {
++    const copy = [...books];
++    const sorted = sortBooks(books, "title");
++    expect(sorted).not.toBe(books);
++    expect(books).toEqual(copy);
++  });
++});
+diff --git a/test/storage.test.ts b/test/storage.test.ts
+index 08f0dd0..6890434 100644
+--- a/test/storage.test.ts
++++ b/test/storage.test.ts
+@@ -1,6 +1,6 @@
+ import { afterEach, describe, expect, it, vi } from "vitest";
+ import type { Book } from "../src/books.ts";
+-import { loadBooks, saveBooks } from "../src/storage.ts";
++import { loadBooks, loadSortOrder, saveBooks, saveSortOrder } from "../src/storage.ts";
+ 
+ const emma: Book = {
+   id: 1,
+@@ -54,3 +54,22 @@ describe("saveBooks", () => {
+     expect(saveBooks([emma])).toBe(false);
+   });
+ });
++
++describe("sort order", () => {
++  it("starts with the order books were added in", () => {
++    expect(loadSortOrder()).toBe("added");
++  });
++
++  it("remembers the chosen order", () => {
++    saveSortOrder("progress");
++    expect(loadSortOrder()).toBe("progress");
++  });
++
++  it.each(["", "Title", '"sideways"', "null", "7"])(
++    "ignores a saved order that is not known: %s",
++    (data) => {
++      localStorage.setItem("reading-list-order", data);
++      expect(loadSortOrder()).toBe("added");
++    },
++  );
++});
