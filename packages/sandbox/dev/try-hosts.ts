@@ -12,6 +12,7 @@ import { E2B_VARIABLES } from "./hosts/e2b.ts";
 import type { TrialHost } from "./hosts/host.ts";
 import { Notebook } from "./hosts/notebook.ts";
 import { report } from "./hosts/report.ts";
+import { endOnSignals } from "./hosts/signals.ts";
 import { StandIn } from "./hosts/stand-in.ts";
 import { tryHost, type Job } from "./hosts/trial.ts";
 import { VERCEL_VARIABLES } from "./hosts/vercel.ts";
@@ -32,14 +33,8 @@ const HOSTS = {
 
 const stop = new AbortController();
 let portMayBeOpen = false;
-process.on("SIGINT", () => {
-  if (!stop.signal.aborted) {
-    console.log("\nStopping after this part. Press Ctrl+C again to leave at once.");
-    stop.abort();
-    return;
-  }
-  void closePort().finally(() => process.exit(1));
-});
+let lastChange: Promise<unknown> = Promise.resolve();
+endOnSignals(stop, closePort);
 
 try {
   const { values } = parseArgs({ options: { only: { type: "string" } } });
@@ -117,11 +112,16 @@ async function readJob(): Promise<Job> {
 async function setPort(visibility: "public" | "private"): Promise<void> {
   const codespace = process.env["CODESPACE_NAME"] ?? "";
   const port = `${String(PORT)}:${visibility}`;
-  await promisify(execFile)(
-    "gh",
-    ["codespace", "ports", "visibility", port, "--codespace", codespace],
-    { timeout: 20_000 },
+  // One after the other, so that closing the port always has the last word.
+  const change = lastChange.then(() =>
+    promisify(execFile)(
+      "gh",
+      ["codespace", "ports", "visibility", port, "--codespace", codespace],
+      { timeout: 20_000 },
+    ),
   );
+  lastChange = change.catch(() => undefined);
+  await change;
 }
 
 async function closePort(): Promise<void> {

@@ -317,14 +317,14 @@ function talk(hostModule: string, args: string[]) {
         }),
       ]);
       if (heard.id === undefined || !enough(heard)) {
-        throw new Error(`The command did not start: ${heard.error ?? errors.slice(-500)}`);
+        throw new Error(`The command did not start: ${heard.error ?? removeSecrets(errors, 500)}`);
       }
       return heard.id;
     },
     async ended(): Promise<Said> {
       await closed;
       if (heard.code === undefined && heard.error === undefined) {
-        heard.error = errors.slice(-500) || "It never said that the command had ended";
+        heard.error = removeSecrets(errors, 500) || "It never said that the command had ended";
       }
       return heard;
     },

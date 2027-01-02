@@ -1,12 +1,14 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { holdSecrets } from "@artisan/core";
 import { APIError, Sandbox as Vercel } from "@vercel/sandbox";
 import { Sandbox as E2b, Secret } from "e2b";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { runApart } from "../dev/hosts/apart.ts";
 import { E2B_VARIABLES, e2bNetwork, openHost as openE2b } from "../dev/hosts/e2b.ts";
 import type { TrialHost, TrialSandbox, TrialSpec } from "../dev/hosts/host.ts";
 import { Notebook } from "../dev/hosts/notebook.ts";
@@ -221,6 +223,49 @@ it("lets the part that is running end after Ctrl+C, and ends it when the trial e
   expect(said).toContain("ran to the end");
   await new Promise((resolve) => setTimeout(resolve, 1500));
   await expect(readFile(file)).rejects.toThrow(/ENOENT/);
+});
+
+it.concurrent.each<[how: string, signals: NodeJS.Signals[]]>([
+  ["a closed terminal", ["SIGHUP"]],
+  ["a plain kill", ["SIGTERM"]],
+  ["a second Ctrl+C", ["SIGINT", "SIGINT"]],
+])("closes what is open and ends its processes after %s", async (_, signals) => {
+  const own = await mkdtemp(join(tmpdir(), "signals-"));
+  const file = (name: string) => new URL(`../dev/hosts/${name}.ts`, import.meta.url).href;
+  const program = `
+    import { writeFileSync } from "node:fs";
+    import { setTimeout } from "node:timers/promises";
+    import { startApart } from ${JSON.stringify(file("apart"))};
+    import { endOnSignals } from ${JSON.stringify(file("signals"))};
+    endOnSignals(new AbortController(), async () => {
+      await setTimeout(200);
+      writeFileSync("closed", "");
+    });
+    startApart("sh", ["-c", "sleep 2; echo late > late"]);
+    console.log("ready");`;
+  const trial = spawn(process.execPath, ["--input-type=module-typescript", "-e", program], {
+    cwd: own,
+  });
+  const closed = new Promise((resolve) => trial.on("close", resolve));
+  await new Promise((resolve) => trial.stdout.once("data", resolve));
+  for (const signal of signals) {
+    trial.kill(signal);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  expect(await closed).toBe(1);
+  await new Promise((resolve) => setTimeout(resolve, 2200));
+  expect(await readdir(own)).toEqual(["closed"]);
+  await rm(own, { recursive: true });
+});
+
+it("removes a secret that is cut in two from what a failed command said", async () => {
+  const secret = `made-up-${"x1Y2z3".repeat(5)}`;
+  holdSecrets([secret]);
+  // The last 1000 characters start in the middle of it.
+  const script = `printf '${secret}${"-".repeat(985)}' >&2; exit 1`;
+  const said = await runApart("sh", ["-c", script]).catch(String);
+  expect(said).toContain("exit code 1");
+  expect(said).not.toContain(secret.slice(-10));
 });
 
 it("repeats only the parts that failed", async () => {
