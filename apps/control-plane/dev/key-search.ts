@@ -21,8 +21,8 @@ const PLACES = {
       find /artisan /dev/shm /tmp -xdev -type f -print0; } 2>/dev/null | xargs -0r cat 2>/dev/null
     rm "/var/tmp/$MARK"`,
 };
-/** An agent could make a file that is as good as endless. */
-const MAX_SECONDS = 60;
+/** An agent could make a file that is as good as endless. A search without one takes under a minute. */
+const MAX_SECONDS = 180;
 const MAX_BYTES = 20_000_000_000;
 const AT_ONCE = 4_000_000;
 /** Longer than any key that the harness can hold, in any of its forms. */

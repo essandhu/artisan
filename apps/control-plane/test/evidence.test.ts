@@ -12,12 +12,14 @@ import { examples } from "../../../packages/core/test/examples.ts";
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
 import { Evidence } from "../dev/evidence.ts";
 import type { KeySearch } from "../dev/key-search.ts";
+import { saveResult } from "../dev/run-results.ts";
 
 const database = useDatabase();
 let folder = "";
 let runId = "";
 let count = 0;
 let said: string[] = [];
+let signals: (AbortSignal | undefined)[] = [];
 // One for all, because each program also looks at the runs of the tests before.
 beforeAll(async () => {
   folder = await mkdtemp(join(tmpdir(), "evidence-"));
@@ -26,9 +28,12 @@ afterAll(() => rm(folder, { recursive: true }));
 beforeEach(() => {
   runId = `evidence-${String(++count)}`;
   said = [];
+  signals = [];
 });
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
+  // So that the next test does not search their sandboxes.
+  await database.pool.query("update run set status = 'stopped', resume_to = null");
 });
 
 const record = (
@@ -47,29 +52,44 @@ const record = (
 const read = async (kind: string): Promise<unknown> =>
   JSON.parse(await readFile(join(folder, `${runId}${kind}.json`), "utf8"));
 
-const startAttempt = async (attemptId: string) => {
+/** Claude is asked first, and has answered when `isAnswered`. */
+const startAttempt = async (attemptId: string, isAnswered = true) => {
   await record("attempt.started", { attemptId });
   await record("sandbox.created", { attemptId, payload: { sandboxId: attemptId } });
   await database.pool.query(
-    `insert into model_request
-       (id, run_id, attempt_id, model, max_micro_usd, micro_usd, ended_at)
-     values ($1 || $2, $1, $2, 'model', 1, 1, now())`,
+    `insert into model_request (id, run_id, attempt_id, model, max_micro_usd)
+     values ($1 || $2, $1, $2, 'model', 1)`,
     [runId, attemptId],
   );
+  if (isAnswered) await answer();
 };
-const begin = async () => {
+const answer = () =>
+  database.pool.query(
+    "update model_request set micro_usd = 1, ended_at = now() where run_id = $1 and ended_at is null",
+    [runId],
+  );
+const begin = async (isAnswered = true) => {
   await record("run.created", { payload: { repoId: "repo-1" } });
   await inTransaction(database.pool, (tx) => saveBrief(tx, runId, briefOf("Work")));
   await record("run.brief_ready");
   await record("run.approved");
   await record("task.created");
-  await startAttempt("attempt-1");
+  await startAttempt("attempt-1", isAnswered);
 };
 const pause = async (attemptId = "attempt-1") => {
   await record("sandbox.ended", { attemptId, payload: { sandboxId: attemptId } });
   await record("attempt.finished", { attemptId, payload: { outcome: "interrupted" } });
   await record("run.paused");
 };
+
+const heardOnly =
+  (heard: string[]) =>
+  (title: string, run: Recording["run"]): Recording | null => {
+    const [timeline] = recordings.succeeds.attempts;
+    if (heard.length === 0 || !timeline) return null;
+    const attempts = heard.map((attemptId) => ({ ...timeline, attemptId }));
+    return { version: 1, title, run, attempts };
+  };
 
 /** One program, which has heard only these agents. */
 const program = (
@@ -78,20 +98,19 @@ const program = (
   beforeSaving: (runId?: string) => void = () => {},
   since = new Date(0),
 ) => {
-  const [timeline] = recordings.succeeds.attempts;
   return new Evidence({
     ...{ pool: database.pool, folder, model: "model", web: "http://localhost:3000" },
     since,
     runner: {
-      recordingOf(title, run): Recording | null {
+      recordingOf(title, run) {
         beforeSaving(run[0]?.runId);
-        if (heard.length === 0 || !timeline) return null;
-        const attempts = heard.map((attemptId) => ({ ...timeline, attemptId }));
-        return { version: 1, title, run, attempts };
+        return heardOnly(heard)(title, run);
       },
     },
-    search: () =>
-      Promise.resolve(searches.shift() ?? { isComplete: true, found: [], megabytes: 1 }),
+    search: (_, signal) => {
+      signals.push(signal);
+      return Promise.resolve(searches.shift() ?? { isComplete: true, found: [], megabytes: 1 });
+    },
     say: (line) => said.push(line),
   });
 };
@@ -146,6 +165,33 @@ it("keeps what a finished agent did when the program ends before its run does", 
   heard.push("attempt-2");
   await first.look(AbortSignal.abort());
   expect(await kept()).toEqual(["attempt-1", "attempt-2"]);
+});
+
+it("searches only once Claude has answered, and so once the real key was used", async () => {
+  await begin(false);
+  const evidence = program([]);
+  await evidence.look();
+  expect(signals).toEqual([]);
+  await answer();
+  const { signal } = new AbortController();
+  await evidence.look(signal);
+  expect(await read(".keys")).toMatchObject([{ attemptId: "attempt-1", isComplete: true }]);
+  // Else closing the program would wait for the search.
+  expect(signals).toEqual([signal]);
+});
+
+it("does not mix two runs that are saved under one name", async () => {
+  const save = async (attemptId: string) => {
+    await begin();
+    const recordingOf = heardOnly([attemptId]);
+    const of = { pool: database.pool, runner: { recordingOf }, runId, folder };
+    await saveResult({ ...of, name: "trial", title: "Trial" });
+    return JSON.parse(await readFile(join(folder, "trial.json"), "utf8")) as Recording;
+  };
+  await save("attempt-1");
+  runId = `evidence-${String(++count)}`;
+  const { attempts } = await save("attempt-2");
+  expect(attempts.map(({ attemptId }) => attemptId)).toEqual(["attempt-2"]);
 });
 
 it("does not say that it looked for the keys of a program before it", async () => {

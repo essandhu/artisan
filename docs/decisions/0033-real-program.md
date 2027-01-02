@@ -13,7 +13,7 @@
 **Why:** Stage 1 is done when no real key is found in the sandbox. The tests show that with a made-up key, but only a real run has the real ones. The sandbox of a working agent is the one that matters, because that agent is using the key.
 
 **Limits:**
-- The search reads about 2.5 GB, which takes 5 to 15 seconds. It ends after a minute for each place, or 20 GB, and is tried three times at most. An agent whose sandbox was not searched to the end is reported as such.
+- The search reads about 2.5 GB, which took 12 to 43 seconds, depending on how many keys are held and how busy the sandbox is. It ends after three minutes for each place, or 20 GB, and is tried three times at most. An agent whose sandbox was not searched to the end is reported as such.
 - It does not read the memory of processes, or look inside compressed files.
 - An agent that is at work during a restart is missing from the recording. Unless its sandbox was searched before, it is also reported as not searched to the end, because the program does not know the tokens that it used before the restart.
 - Checks for repos that need other hosts to install their dependencies cannot run yet.
