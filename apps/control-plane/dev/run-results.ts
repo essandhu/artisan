@@ -35,29 +35,21 @@ const ESTIMATES: Record<string, number> = {
 const STEPS = 40;
 export const dollars = (microUsd: number) => `$${(microUsd / 1_000_000).toFixed(4)}`;
 
-/** Writes the recording of a run to a file that is named after `name`, and sums the run up. */
-export async function saveResult(of: {
+export interface ToSave {
   pool: Pool;
   runner: Pick<RecordingRunner, "recordingOf">;
   runId: string;
+  /** Of the file. */
   name: string;
   title: string;
   folder: string;
-}): Promise<RunResult> {
-  const { pool, runner, runId, name, title, folder } = of;
+}
+
+/** Saves the recording of a run, and sums the run up. */
+export async function saveResult(of: ToSave): Promise<RunResult> {
+  const { pool, runId, name } = of;
   const { status } = await readRun(pool, runId);
-  const events = await readRunEvents(pool, runId);
-  const path = join(folder, `${name}.json`);
-  // There is none if no agent ever started, and why the run paused says more then.
-  const recording = withEarlier(
-    await readRecording(path, runId),
-    runner.recordingOf(title, events),
-    events,
-  );
-  if (recording) {
-    await writeFile(`${path}.new`, `${JSON.stringify(recording, null, 2)}\n`);
-    await rename(`${path}.new`, path);
-  }
+  const { recording, events } = await saveRecording(of);
   const paused = events.findLast((event) => event.type === "run.paused");
   return {
     ...{ name, status, attempts: await readCosts(pool, runId) },
@@ -66,15 +58,44 @@ export async function saveResult(of: {
   };
 }
 
-/** What was recorded of this run before, if anything was. */
-async function readRecording(path: string, runId: string): Promise<Recording | null> {
+/** Writes what is known of each agent that has finished, which may be before its run ends. */
+export async function saveRecording({ pool, runner, runId, name, title, folder }: ToSave) {
+  const events = await readRunEvents(pool, runId);
+  const now = runner.recordingOf(title, events);
+  // There is none if no agent ever started, and why the run paused says more then.
+  const recording = withEarlier(await readRecording(folder, name, runId), now, events);
+  if (recording) {
+    const path = join(folder, `${name}.json`);
+    await writeFile(`${path}.new`, `${JSON.stringify(recording, null, 2)}\n`);
+    await rename(`${path}.new`, path);
+  }
+  return { recording, events };
+}
+
+/**
+ * What was recorded of this run before, if anything was. A file that is no recording, such as one
+ * that a person has edited, is moved aside, because it must not cost the result of a paid run.
+ */
+async function readRecording(
+  folder: string,
+  name: string,
+  runId: string,
+): Promise<Recording | null> {
+  const path = join(folder, `${name}.json`);
   const text = await readFile(path, "utf8").catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   });
   if (text === null) return null;
-  const recording = recordingSchema.parse(JSON.parse(text));
-  return recording.run[0]?.runId === runId ? recording : null;
+  try {
+    const recording = recordingSchema.parse(JSON.parse(text));
+    return recording.run[0]?.runId === runId ? recording : null;
+  } catch {
+    const aside = `${name}.unreadable-${String(Date.now())}.json`;
+    await rename(path, join(folder, aside));
+    console.error(`${name}.json was not a recording that can be read. It is now ${aside}.`);
+    return null;
+  }
 }
 
 /** The program knows only the agents that it heard itself, so a restart must not drop the others. */

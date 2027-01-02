@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { holdSecrets, type BriefDraft, type NewRepo } from "@artisan/core";
+import { hasHeldSecretInLong, holdSecrets, type BriefDraft, type NewRepo } from "@artisan/core";
 import { recordingSchema } from "@artisan/runner";
 import { anthropicKey, DockerSandboxProvider } from "@artisan/sandbox";
 import { beforeAll, expect, it, vi } from "vitest";
@@ -63,9 +63,11 @@ it("turns an issue into a pull request, and finds no key where the agent works",
   const folder = await mkdtemp(join(tmpdir(), "real-program-"));
   const said: string[] = [];
   const first = { repo: REPO, monthMicroUsd: 2_000_000 };
+  // As with a sign-in, where the token is not known until someone asks for it.
+  const credential = { ...anthropicKey(KEY), value: () => Promise.resolve(KEY) };
   const options: RealOptions = {
     ...{ databaseUrl: database.url, image: IMAGE, model: "claude-haiku-5-5" },
-    ...{ credential: anthropicKey(KEY), outside: api.outside },
+    ...{ credential, outside: api.outside },
     github: { id: "Iv1.app", privateKey: github.privateKey, apiUrl: github.url },
     url: () => served.url,
     ...{ ...first, checkHosts: [], lookEveryMs: 50 },
@@ -76,6 +78,8 @@ it("turns an issue into a pull request, and finds no key where the agent works",
   const program = await startReal(options);
   let isClosed = false;
   try {
+    // Else a search before the first request would not find it, and say that it is not there.
+    expect(await hasHeldSecretInLong(KEY)).toBe(true);
     const isSearched = new Promise<Part[]>((resolve) => {
       const looking = setInterval(() => {
         if (!said.some((line) => line.includes("sandbox"))) return;
@@ -137,7 +141,21 @@ it("turns an issue into a pull request, and finds no key where the agent works",
     const other = await post("/runs", { repoId: "acme/app", inputs, limits });
     await untilStatus(other.runId ?? "", "awaiting_approval");
     await post(`/runs/${other.runId ?? ""}/stop`, {});
-    await program.close();
+    // This one closes because another program takes over the database.
+    const another = await database.pool.connect();
+    const taking = another.query("select pg_advisory_lock(hashtext('artisan real program'))");
+    await until("it waits for the lock", async () => {
+      const { rows } = await database.pool.query("select from pg_locks where not granted");
+      return rows.length > 0;
+    });
+    await database.pool.query(
+      `select pg_terminate_backend(pid) from pg_locks
+       where locktype = 'advisory' and granted and objid = hashtext('artisan real program')::oid
+         and database = (select oid from pg_database where datname = current_database())`,
+    );
+    await taking;
+    await program.closed;
+    another.release(true);
     isClosed = true;
     const result = join(folder, "results", `${other.runId ?? ""}.result.json`);
     expect(JSON.parse(await readFile(result, "utf8"))).toMatchObject({ status: "stopped" });

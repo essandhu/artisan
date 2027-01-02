@@ -75,10 +75,12 @@ try {
     // Pressing it again does not wait.
     if (isClosing) process.exit(1);
     isClosing = true;
-    void program.close().then(() => process.exit(0));
+    void program.close();
   };
   process.on("SIGINT", close);
   process.on("SIGTERM", close);
+  await program.closed;
+  process.exit(0);
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);

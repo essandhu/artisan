@@ -12,10 +12,16 @@ import {
 } from "@artisan/control-plane";
 import type { NewRepo } from "@artisan/core";
 import { migrate, type RepoView } from "@artisan/db";
-import { ClaudeBriefWriter, type Credential, type EgressProxyOptions } from "@artisan/sandbox";
-import { Client, Pool } from "pg";
+import {
+  ClaudeBriefWriter,
+  secretOf,
+  type Credential,
+  type EgressProxyOptions,
+} from "@artisan/sandbox";
+import { Pool } from "pg";
 
 import { Evidence } from "./evidence.ts";
+import { beTheOnlyOne } from "./only-one.ts";
 import { realParts } from "./real-parts.ts";
 
 export interface RealOptions {
@@ -50,6 +56,8 @@ export interface RealProgram {
   url: string;
   plane: ControlPlane;
   close(): Promise<void>;
+  /** Settles once it is closed. It closes itself if another program takes over the database. */
+  closed: Promise<void>;
 }
 
 const userId = "you";
@@ -62,13 +70,19 @@ const userId = "you";
 export async function startReal(options: RealOptions): Promise<RealProgram> {
   const { databaseUrl, credential, outside, model, image, copies, results, url, say } = options;
   await Promise.all([copies, results].map((folder) => mkdir(folder, { recursive: true })));
-  const only = await beTheOnlyOne(databaseUrl);
+  const taken = Promise.withResolvers<undefined>();
+  const only = await beTheOnlyOne(databaseUrl, () => {
+    taken.resolve(undefined);
+  });
   const pool = new Pool({ connectionString: databaseUrl });
   // One that breaks is replaced, and must not end the program.
   pool.on("error", ({ message }) => {
     console.error("Lost an idle database connection:", message);
   });
   await migrate(pool);
+  // Before anything goes on, so that every search knows it. The others are held when they are made.
+  await secretOf(credential);
+  const since = new Date();
 
   const app = new GitHubApp(options.github);
   const address = url && { url };
@@ -94,7 +108,7 @@ export async function startReal(options: RealOptions): Promise<RealProgram> {
   const api = await startApi({ plane, userId, port: options.port, origins: [options.web] });
 
   const evidence = new Evidence({
-    ...{ pool, runner, folder: results, model, web: options.web, say },
+    ...{ pool, runner, folder: results, model, web: options.web, since, say },
   });
   // What goes wrong here must not end a run.
   const look = (signal?: AbortSignal) =>
@@ -110,21 +124,31 @@ export async function startReal(options: RealOptions): Promise<RealProgram> {
     }
   })();
 
-  return {
-    url: api.url,
-    plane,
-    async close() {
-      closing.abort();
-      await watching;
-      await api.close();
-      await plane.shutdown();
-      // A run may have come to rest meanwhile, and its recording is only in memory.
-      await look(signal);
-      code.close();
-      await pool.end();
-      await only.end();
-    },
+  const shutDown = async () => {
+    closing.abort();
+    await watching;
+    await api.close();
+    await plane.shutdown();
+    // A run may have come to rest meanwhile, and its recording is only in memory.
+    await look(signal);
+    code.close();
+    await pool.end();
+    await only.end();
   };
+  const closed = Promise.withResolvers<undefined>();
+  const close = () => {
+    if (!signal.aborted) {
+      shutDown().then(() => {
+        closed.resolve(undefined);
+      }, closed.reject);
+    }
+    return closed.promise;
+  };
+  void taken.promise.then(() => {
+    console.error("Another program has taken over this database, so this one stops.");
+    void close();
+  });
+  return { url: api.url, plane, close, closed: closed.promise };
 }
 
 /** Does nothing when it was done before, so what a person has changed since stays. */
@@ -137,22 +161,4 @@ export async function setUp(
   const repos = await plane.listRepos();
   if (repos.some(({ owner, name }) => owner === repo.owner && name === repo.name)) return;
   await plane.addRepo("first-start", repo);
-}
-
-/**
- * Two programs on one database would do each step of a run twice, so this is for only one at a
- * time. Postgres lets go of it when the connection ends, also after a crash.
- */
-async function beTheOnlyOne(databaseUrl: string): Promise<Client> {
-  const client = new Client({ connectionString: databaseUrl });
-  client.on("error", ({ message }) => {
-    console.error("Lost the connection that keeps a second program out:", message);
-  });
-  await client.connect();
-  const { rows } = await client.query<{ isOurs: boolean }>(
-    `select pg_try_advisory_lock(hashtext('artisan real program')) as "isOurs"`,
-  );
-  if (rows[0]?.isOurs) return client;
-  await client.end();
-  throw new Error("This program is already running on this database. Stop that one first.");
 }

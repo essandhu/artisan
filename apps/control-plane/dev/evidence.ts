@@ -8,7 +8,7 @@ import type { Pool } from "pg";
 import { z } from "zod";
 
 import { searchForKeys, type KeySearch } from "./key-search.ts";
-import { report, saveResult } from "./run-results.ts";
+import { report, saveRecording, saveResult } from "./run-results.ts";
 
 export interface EvidenceOptions {
   pool: Pool;
@@ -18,6 +18,8 @@ export interface EvidenceOptions {
   model: string;
   /** Where the web app is. */
   web: string;
+  /** When this program started. It does not know all keys that were used before. */
+  since: Date;
   say: (line: string) => void;
   /** Tests change this. */
   search?: (sandboxId: string, signal?: AbortSignal) => Promise<KeySearch>;
@@ -52,6 +54,8 @@ export class Evidence {
   readonly #tries = new Map<string, number>();
   /** The last event that each run had when it was saved. */
   readonly #saved = new Map<string, number>();
+  /** The last event that each run had when it was last looked at for agents that have finished. */
+  readonly #recorded = new Map<string, number>();
   /** What went wrong last with each run, so that it is said only once. */
   readonly #problems = new Map<string, string>();
 
@@ -59,13 +63,32 @@ export class Evidence {
     this.#options = options;
   }
 
-  /** Saves what came to rest since the last look, and then searches the sandboxes of agents. */
+  /**
+   * Saves what came to rest since the last look and the recordings of agents that have finished, and
+   * then searches the sandboxes of those at work. Without the search if `signal` is aborted, which
+   * is for the last look, because recordings are only in memory until then.
+   */
   async look(signal?: AbortSignal): Promise<void> {
-    const { runs } = await listRuns(this.#options.pool, { limit: 50 });
+    const runs = await this.#allRuns();
     for (const run of runs.filter(isAtRest)) await this.#try(run, () => this.#save(run));
-    for (const run of runs) {
+    const others = runs.filter((run) => !isAtRest(run));
+    for (const run of others) await this.#try(run, () => this.#record(run, signal?.aborted));
+    for (const run of others) {
       if (signal?.aborted) return;
-      if (!isAtRest(run)) await this.#try(run, () => this.#search(run.id, signal));
+      await this.#try(run, () => this.#search(run.id, signal));
+    }
+  }
+
+  /** Also old ones, because a person can resume a run at any time. */
+  async #allRuns(): Promise<RunSummary[]> {
+    const all: RunSummary[] = [];
+    for (;;) {
+      const before = all.at(-1)?.id;
+      const { runs, hasMore } = await listRuns(this.#options.pool, {
+        ...{ limit: 100, ...(before !== undefined && { before }) },
+      });
+      all.push(...runs);
+      if (!hasMore) return all;
     }
   }
 
@@ -83,13 +106,27 @@ export class Evidence {
     }
   }
 
-  async #save({ id: runId, title }: RunSummary): Promise<void> {
-    const { pool, runner, folder, model, web, say } = this.#options;
-    const { rows } = await pool.query<{ seq: number }>(
+  async #lastSeqOf(runId: string): Promise<number> {
+    const { rows } = await this.#options.pool.query<{ seq: number }>(
       "select max(seq)::int as seq from event where run_id = $1",
       [runId],
     );
-    const lastSeq = rows[0]?.seq ?? 0;
+    return rows[0]?.seq ?? 0;
+  }
+
+  /** After a restart, nobody hears an agent again that had finished. */
+  async #record({ id: runId, title }: RunSummary, isLast = false): Promise<void> {
+    const { pool, runner, folder } = this.#options;
+    const lastSeq = await this.#lastSeqOf(runId);
+    // An agent can have finished without an event that says so yet.
+    if (!isLast && this.#recorded.get(runId) === lastSeq) return;
+    await saveRecording({ pool, runner, runId, name: runId, title, folder });
+    this.#recorded.set(runId, lastSeq);
+  }
+
+  async #save({ id: runId, title }: RunSummary): Promise<void> {
+    const { pool, runner, folder, model, web, say } = this.#options;
+    const lastSeq = await this.#lastSeqOf(runId);
     const file = `${runId}.result.json`;
     const saved = this.#saved.get(runId) ?? (await this.#read(file, savedSchema))?.lastSeq;
     if (saved !== lastSeq) {
@@ -104,17 +141,20 @@ export class Evidence {
 
   /** Once for each agent, after Claude has answered it, and so after the real key was used. */
   async #search(runId: string, signal?: AbortSignal): Promise<void> {
-    const { pool, say, search = searchForKeys } = this.#options;
+    const { pool, since, say, search = searchForKeys } = this.#options;
     for (const { id, sandbox, taskId } of (await readUnfinishedWork(pool, runId)).attempts) {
       const key = `${runId}/${id}`;
       const tries = this.#tries.get(key) ?? 0;
       if (!sandbox || taskId === null || tries >= MAX_TRIES) continue;
-      const { rowCount } = await pool.query(
-        `select 1 from model_request
-         where run_id = $1 and attempt_id = $2 and ended_at is not null limit 1`,
-        [runId, id],
+      const { rows } = await pool.query<{ isEarlier: boolean }>(
+        `select started_at < $3 as "isEarlier" from attempt
+         where run_id = $1 and id = $2 and exists (
+           select from model_request
+           where run_id = $1 and attempt_id = $2 and ended_at is not null)`,
+        [runId, id, since],
       );
-      if (rowCount === 0) continue;
+      const [attempt] = rows;
+      if (!attempt) continue;
       const file = `${runId}.keys.json`;
       const all: Searches = (await this.#read(file, searchesSchema)) ?? [];
       const before = all.find(({ attemptId }) => attemptId === id);
@@ -123,9 +163,11 @@ export class Evidence {
       const now = await search(sandbox.id, signal);
       // A key that was seen once stays in the evidence, also if it is gone by the next search.
       const found = [...new Set([...(before?.found ?? []), ...now.found])];
-      const searched = { attemptId: id, ...now, found };
+      const isComplete = now.isComplete && !attempt.isEarlier;
+      const searched = { attemptId: id, ...now, isComplete, found };
       await this.#write(file, [...all.filter((other) => other !== before), searched]);
-      this.#tries.set(key, tries + 1);
+      // Another search would not know more keys.
+      this.#tries.set(key, now.isComplete ? MAX_TRIES : tries + 1);
       say(wordsFor(searched));
     }
   }
@@ -168,5 +210,5 @@ function wordsFor({ attemptId, isComplete, found, megabytes }: Searches[number])
   if (found.length > 0) return `LOOK: a real key is in ${where}, in: ${found.join(", ")}`;
   return isComplete
     ? `None of the real keys is in ${where}. Searched ${String(megabytes)} MB, while its agent was at work.`
-    : `Could not search all of ${where}. It may have ended meanwhile, or hold too much.`;
+    : `Could not search all of ${where}. It may have ended meanwhile, hold too much, or be from before this program started, which does not know the tokens of that time.`;
 }
