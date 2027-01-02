@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, relative } from "node:path";
 
 import { removeSecrets, type SandboxRef } from "@artisan/core";
 import { inTransaction, recordRunEvent, type RepoView } from "@artisan/db";
@@ -254,6 +254,28 @@ it("keeps only git's data, and runs none of its hooks", async () => {
   expect(await readdir(folder)).toEqual([hash("repo-1")]);
   expect((await readdir(join(folder, hash("repo-1")))).sort()).toEqual(["id", "repo.git"]);
   await expect(readFile(join(copyOf(), "README.md"))).rejects.toThrow("ENOENT");
+});
+
+it("downloads only what is new, also with a folder that is relative", async () => {
+  await origin.commit({ "large.bin": randomBytes(1_000_000) });
+  let sent = 0;
+  const server = await origin.serve((_, res) => {
+    const { socket } = res;
+    const before = socket?.bytesWritten ?? 0;
+    res.on("finish", () => (sent += (socket?.bytesWritten ?? 0) - before));
+    return false;
+  });
+  cleanUp.push(server.close);
+  const { load, sandbox } = start(undefined, {
+    ...{ folder: relative(process.cwd(), folder), url: () => server.url },
+  });
+  await load(await sandbox());
+  expect(sent).toBeGreaterThan(1_000_000);
+  sent = 0;
+  await origin.commit({ "README.md": "Changed\n" });
+  await load(await sandbox());
+  expect(sent).toBeGreaterThan(0);
+  expect(sent).toBeLessThan(100_000);
 });
 
 it("does not fetch submodules", async () => {

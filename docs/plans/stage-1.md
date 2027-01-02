@@ -222,7 +222,7 @@ Task 15 is split into two pull requests. The user agreed the plan for both on Ja
   - Needs: 15a
   - Done when: the evidence is saved in the repo with private content removed, and measured costs replace the estimates in the design, and the results with and without web lookup are compared.
   - With `pnpm dev:real` and Claude Sonnet 5.6, the user takes issue 2 to a pull request, with one comment on the preview. Then issue 4 gets a limit of $0.30, to see a real model stopped. Issue 1 stays open, because later stages need its bug. Estimated at $0.55.
-  - `pnpm try:compare` runs issues 3, 5 and 6 and one new issue with Claude Haiku 5.5, each twice with lookup and twice without. The new issue needs a library that is recent or little known. The brief, the code and the limit of $0.40 a run stay the same. It opens no pull requests, so the one for issue 2 is not merged before this is done. Estimated at $0.85.
+  - `pnpm try:compare` runs issues 3, 5, 6 and 9 with Claude Haiku 5.5, each twice with lookup and twice without. Issue 9 needs a library that is recent and little known. The brief, the code and the limit of $0.40 a run stay the same. It opens no pull requests, so the one for issue 2 is not merged before this is done. Estimated at $0.85.
   - It stops after a lookup that goes over its limit, or whose cost is not known. So all of task 15 can cost about $9.50 at worst ([decision 27](../decisions/0027-web-reader.md)).
   - See how often agents look things up. Only then decide whether a person should be able to approve each lookup first ([decision 27](../decisions/0027-web-reader.md)).
   - Spends tokens: agreed as above. Ask again before each paid run.

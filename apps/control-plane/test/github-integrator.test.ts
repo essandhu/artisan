@@ -452,6 +452,15 @@ describe("the GitHub App", () => {
     expect(removeSecrets(`${first}\n${second}`)).not.toContain(second);
   });
 
+  it("takes a private key that is all on one line", () => {
+    const [head = "", ...lines] = github.privateKey.trim().split("\n");
+    const end = lines.pop() ?? "";
+    const line = lines.join("");
+    const made = new GitHubApp({ id: "1", privateKey: [head, line, end, ""].join("\n") });
+    expect(made).toBeInstanceOf(GitHubApp);
+    expect(removeSecrets(line)).not.toContain(line.slice(64, 128));
+  });
+
   it("does not quote a private key that it cannot read", () => {
     const make = () => new GitHubApp({ id: "1", privateKey: "-----BEGIN secret-text" });
     expect(make).toThrow("not a valid .pem file");

@@ -11,9 +11,9 @@ import { beforeAll, expect, it, vi } from "vitest";
 
 import { useEmptyDatabase } from "../../../packages/db/test/test-database.ts";
 import { PretendApi, runs, says, type Part } from "../../../packages/runner/test/pretend-api.ts";
-import { docker } from "../../../packages/sandbox/test/docker.ts";
+import { docker, TEST_IMAGE } from "../../../packages/sandbox/test/docker.ts";
 import { searchForKeys } from "../dev/key-search.ts";
-import { setUp, startReal } from "../dev/real-program.ts";
+import { setUp, startReal, type RealOptions } from "../dev/real-program.ts";
 import { pretendGitHub } from "./github.ts";
 import { createOrigin } from "./origin.ts";
 import { useRuns } from "./runs.ts";
@@ -63,7 +63,7 @@ it("turns an issue into a pull request, and finds no key where the agent works",
   const folder = await mkdtemp(join(tmpdir(), "real-program-"));
   const said: string[] = [];
   const first = { repo: REPO, monthMicroUsd: 2_000_000 };
-  const program = await startReal({
+  const options: RealOptions = {
     ...{ databaseUrl: database.url, image: IMAGE, model: "claude-haiku-5-5" },
     ...{ credential: anthropicKey(KEY), outside: api.outside },
     github: { id: "Iv1.app", privateKey: github.privateKey, apiUrl: github.url },
@@ -72,7 +72,9 @@ it("turns an issue into a pull request, and finds no key where the agent works",
     ...{ copies: join(folder, "copies"), results: join(folder, "results") },
     ...{ port: 0, web: "http://localhost:3000" },
     say: (line) => said.push(line),
-  });
+  };
+  const program = await startReal(options);
+  let isClosed = false;
   try {
     const isSearched = new Promise<Part[]>((resolve) => {
       const looking = setInterval(() => {
@@ -126,11 +128,24 @@ it("turns an issue into a pull request, and finds no key where the agent works",
     await setUp(program.plane, first);
     expect((await program.plane.readMonth()).limitMicroUsd).toBe(3_000_000);
     expect((await program.plane.readRepo("acme/app")).settings.checkCommand).toBe("true");
+
+    // A second program would do every step of a run twice.
+    await expect(startReal(options)).rejects.toThrow("already running");
+
+    // What comes to rest as the program closes is saved too.
+    api.answers = [[says(JSON.stringify(DRAFT))]];
+    const other = await post("/runs", { repoId: "acme/app", inputs, limits });
+    await untilStatus(other.runId ?? "", "awaiting_approval");
+    await post(`/runs/${other.runId ?? ""}/stop`, {});
+    await program.close();
+    isClosed = true;
+    const result = join(folder, "results", `${other.runId ?? ""}.result.json`);
+    expect(JSON.parse(await readFile(result, "utf8"))).toMatchObject({ status: "stopped" });
   } catch (error) {
     console.error(said.join("\n"));
     throw error;
   } finally {
-    await program.close();
+    if (!isClosed) await program.close();
     for (const server of [api, github, served]) server.close();
     await origin.remove();
     await rm(folder, { recursive: true });
@@ -142,7 +157,7 @@ it("finds a key in each place where a sandbox could have one", async () => {
   // Docker keeps this on the sandbox, and it only counts as a key at the end.
   const known = `known-${randomUUID()}`;
   const sandbox = await sandboxes.create({
-    source: { kind: "image", name: IMAGE },
+    source: { kind: "image", name: TEST_IMAGE },
     resources: { cpus: 1, memoryGb: 1 },
     network: { allowedHosts: [`${known}.example.com`], injectedCredentials: [] },
     ...{ maxMinutes: 5, idempotencyKey: randomUUID() },
@@ -162,8 +177,21 @@ it("finds a key in each place where a sandbox could have one", async () => {
     });
     expect(await searchForKeys(sandbox.id)).toMatchObject({ found: ["processes", "files"] });
 
+    // An agent could make a file that never ends, and hold up everything else.
+    const endless = ["sh", "-c", "rm config && truncate -s 1T endless"];
+    await sandboxes.exec(sandbox, { idempotencyKey: "fill", argv: endless, maxSeconds: 60 });
+    await expect
+      .poll(async () => docker("exec", sandbox.id, "ls", "/workspace"))
+      .toContain("endless");
+    const began = performance.now();
+    expect(await searchForKeys(sandbox.id, undefined, 3)).toMatchObject({ isComplete: false });
+    expect(await searchForKeys(sandbox.id, AbortSignal.timeout(500))).toMatchObject({
+      isComplete: false,
+    });
+    expect(performance.now() - began).toBeLessThan(20_000);
+
     holdSecrets([known]);
-    const { found } = await searchForKeys(sandbox.id);
+    const { found } = await searchForKeys(sandbox.id, undefined, 3);
     expect(found).toContain("docker");
   } finally {
     await sandboxes.destroy(sandbox);

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { fileChangeSchema, type FileChange } from "@artisan/core";
 
@@ -290,7 +290,8 @@ export class RepoCopies {
   readonly #uses = new Map<string, Use>();
 
   constructor(folder: string, isNeeded: (repoId: string) => Promise<boolean>) {
-    this.#folder = folder;
+    // Git reads some paths from a folder other than this program's own.
+    this.#folder = resolve(folder);
     this.#isNeeded = isNeeded;
   }
 

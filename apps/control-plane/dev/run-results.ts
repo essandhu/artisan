@@ -1,10 +1,15 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 
-import type { TokenCounts } from "@artisan/core";
+import type { RunEvent, TokenCounts } from "@artisan/core";
 import { readRun, readRunEvents } from "@artisan/db";
-import { findPrivate, type RecordingRunner } from "@artisan/runner";
+import {
+  findPrivate,
+  recordingSchema,
+  type Recording,
+  type RecordingRunner,
+} from "@artisan/runner";
 import type { Pool } from "pg";
 
 export interface RunResult {
@@ -33,7 +38,7 @@ export const dollars = (microUsd: number) => `$${(microUsd / 1_000_000).toFixed(
 /** Writes the recording of a run to a file that is named after `name`, and sums the run up. */
 export async function saveResult(of: {
   pool: Pool;
-  runner: RecordingRunner;
+  runner: Pick<RecordingRunner, "recordingOf">;
   runId: string;
   name: string;
   title: string;
@@ -42,10 +47,16 @@ export async function saveResult(of: {
   const { pool, runner, runId, name, title, folder } = of;
   const { status } = await readRun(pool, runId);
   const events = await readRunEvents(pool, runId);
+  const path = join(folder, `${name}.json`);
   // There is none if no agent ever started, and why the run paused says more then.
-  const recording = runner.recordingOf(title, events);
+  const recording = withEarlier(
+    await readRecording(path, runId),
+    runner.recordingOf(title, events),
+    events,
+  );
   if (recording) {
-    await writeFile(join(folder, `${name}.json`), `${JSON.stringify(recording, null, 2)}\n`);
+    await writeFile(`${path}.new`, `${JSON.stringify(recording, null, 2)}\n`);
+    await rename(`${path}.new`, path);
   }
   const paused = events.findLast((event) => event.type === "run.paused");
   return {
@@ -53,6 +64,30 @@ export async function saveResult(of: {
     ...(paused && { why: `${paused.payload.reason}: ${paused.payload.explanation}` }),
     private: recording ? findPrivate(recording, [userInfo().username, homedir()]) : null,
   };
+}
+
+/** What was recorded of this run before, if anything was. */
+async function readRecording(path: string, runId: string): Promise<Recording | null> {
+  const text = await readFile(path, "utf8").catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  });
+  if (text === null) return null;
+  const recording = recordingSchema.parse(JSON.parse(text));
+  return recording.run[0]?.runId === runId ? recording : null;
+}
+
+/** The program knows only the agents that it heard itself, so a restart must not drop the others. */
+function withEarlier(
+  earlier: Recording | null,
+  now: Recording | null,
+  run: RunEvent[],
+): Recording | null {
+  if (!earlier) return now;
+  const heard = now?.attempts ?? [];
+  const isNew = ({ attemptId }: Recording["attempts"][number]) =>
+    !heard.some((other) => other.attemptId === attemptId);
+  return { ...earlier, ...now, run, attempts: [...earlier.attempts.filter(isNew), ...heard] };
 }
 
 async function readCosts(pool: Pool, runId: string): Promise<RunResult["attempts"]> {

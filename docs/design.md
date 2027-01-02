@@ -588,6 +588,7 @@ The app is a reading list, in [artisan-sample-app](https://github.com/essandhu/a
 | [2. Search](https://github.com/essandhu/artisan-sample-app/issues/2), [3. Sort order](https://github.com/essandhu/artisan-sample-app/issues/3), [4. Tags](https://github.com/essandhu/artisan-sample-app/issues/4) | Book rules, filter bar, app and styles. Sort order and tags also change storage, and tags change the add form and book row | Each other |
 | [5. CSV export](https://github.com/essandhu/artisan-sample-app/issues/5) | A new file and one button | Slightly, in the app component |
 | [6. Dark mode](https://github.com/essandhu/artisan-sample-app/issues/6) | Styles only | Slightly, in the styles |
+| [9. Keyboard shortcuts](https://github.com/essandhu/artisan-sample-app/issues/9), with a library that came out recently | A new dependency, the filter bar and the app component | Slightly, with 2 to 5 |
 
 The app's own repo does not say that the bug was planted or which issues overlap, because agents read that repo and would be given the answer.
 

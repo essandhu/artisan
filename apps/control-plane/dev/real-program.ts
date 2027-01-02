@@ -1,5 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
@@ -11,14 +10,13 @@ import {
   type ControlPlane,
   type GitHubAppOptions,
 } from "@artisan/control-plane";
-import type { NewRepo, RunSummary } from "@artisan/core";
-import { migrate, readUnfinishedWork, type RepoView } from "@artisan/db";
+import type { NewRepo } from "@artisan/core";
+import { migrate, type RepoView } from "@artisan/db";
 import { ClaudeBriefWriter, type Credential, type EgressProxyOptions } from "@artisan/sandbox";
-import { Pool } from "pg";
+import { Client, Pool } from "pg";
 
-import { searchForKeys, type KeySearch } from "./key-search.ts";
+import { Evidence } from "./evidence.ts";
 import { realParts } from "./real-parts.ts";
-import { report, saveResult } from "./run-results.ts";
 
 export interface RealOptions {
   databaseUrl: string;
@@ -55,9 +53,6 @@ export interface RealProgram {
 }
 
 const userId = "you";
-/** In these, nothing happens to a run until a person does something. */
-const isAtRest = ({ status }: RunSummary) =>
-  ["paused", "stopped", "pull_request_open"].includes(status);
 
 /**
  * Starts the control plane and its API with everything real: Claude, Docker and GitHub. Goes on with
@@ -67,6 +62,7 @@ const isAtRest = ({ status }: RunSummary) =>
 export async function startReal(options: RealOptions): Promise<RealProgram> {
   const { databaseUrl, credential, outside, model, image, copies, results, url, say } = options;
   await Promise.all([copies, results].map((folder) => mkdir(folder, { recursive: true })));
+  const only = await beTheOnlyOne(databaseUrl);
   const pool = new Pool({ connectionString: databaseUrl });
   // One that breaks is replaced, and must not end the program.
   pool.on("error", ({ message }) => {
@@ -97,58 +93,20 @@ export async function startReal(options: RealOptions): Promise<RealProgram> {
   await setUp(plane, options);
   const api = await startApi({ plane, userId, port: options.port, origins: [options.web] });
 
-  const searches = new Map<string, (KeySearch & { attemptId: string })[]>();
-  /** Looks through the sandbox of each agent once, after Claude has answered it with the real key. */
-  const searchSandboxes = async (runId: string) => {
-    for (const { id, sandbox, taskId } of (await readUnfinishedWork(pool, runId)).attempts) {
-      const done = searches.get(runId) ?? [];
-      const isDone = done.some(({ attemptId, isComplete }) => attemptId === id && isComplete);
-      if (!sandbox || taskId === null || isDone) continue;
-      const { rowCount } = await pool.query(
-        `select 1 from model_request
-         where run_id = $1 and attempt_id = $2 and ended_at is not null limit 1`,
-        [runId, id],
-      );
-      if (rowCount === 0) continue;
-      const search = { attemptId: id, ...(await searchForKeys(sandbox.id)) };
-      searches.set(runId, [...done.filter(({ attemptId }) => attemptId !== id), search]);
-      await writeFile(
-        join(results, `${runId}.keys.json`),
-        `${JSON.stringify(searches.get(runId), null, 2)}\n`,
-      );
-      say(wordsFor(search));
-    }
-  };
-
+  const evidence = new Evidence({
+    ...{ pool, runner, folder: results, model, web: options.web, say },
+  });
+  // What goes wrong here must not end a run.
+  const look = (signal?: AbortSignal) =>
+    evidence.look(signal).catch((error: unknown) => {
+      console.error("Could not gather evidence:", error);
+    });
   const closing = new AbortController();
-  /** Runs that were last seen at work. One that is at rest when this starts was saved before. */
-  const atWork = new Set<string>();
-  const look = async () => {
-    const { runs } = await plane.listRuns({ limit: 50 });
-    for (const run of runs) {
-      if (!isAtRest(run)) {
-        atWork.add(run.id);
-        await searchSandboxes(run.id);
-      } else if (atWork.delete(run.id)) {
-        const { id: runId, title } = run;
-        say(`\n${title}: ${options.web}/runs/${runId}`);
-        report(
-          await saveResult({ pool, runner, runId, name: runId, title, folder: results }),
-          model,
-          say,
-        );
-      }
-    }
-  };
+  const { signal } = closing;
   const watching = (async () => {
-    while (!closing.signal.aborted) {
-      // What goes wrong here must not end a run.
-      await look().catch((error: unknown) => {
-        console.error("Could not gather evidence:", error);
-      });
-      await delay(options.lookEveryMs ?? 1000, undefined, { signal: closing.signal }).catch(
-        () => undefined,
-      );
+    while (!signal.aborted) {
+      await look(signal);
+      await delay(options.lookEveryMs ?? 1000, undefined, { signal }).catch(() => undefined);
     }
   })();
 
@@ -160,8 +118,11 @@ export async function startReal(options: RealOptions): Promise<RealProgram> {
       await watching;
       await api.close();
       await plane.shutdown();
+      // A run may have come to rest meanwhile, and its recording is only in memory.
+      await look(signal);
       code.close();
       await pool.end();
+      await only.end();
     },
   };
 }
@@ -178,10 +139,20 @@ export async function setUp(
   await plane.addRepo("first-start", repo);
 }
 
-function wordsFor({ attemptId, isComplete, found, megabytes }: KeySearch & { attemptId: string }) {
-  const where = `the sandbox of ${attemptId}`;
-  if (found.length > 0) return `LOOK: a real key is in ${where}, in: ${found.join(", ")}`;
-  return isComplete
-    ? `None of the real keys is in ${where}. Searched ${String(megabytes)} MB, while its agent was at work.`
-    : `Could not search all of ${where}. It may have ended meanwhile.`;
+/**
+ * Two programs on one database would do each step of a run twice, so this is for only one at a
+ * time. Postgres lets go of it when the connection ends, also after a crash.
+ */
+async function beTheOnlyOne(databaseUrl: string): Promise<Client> {
+  const client = new Client({ connectionString: databaseUrl });
+  client.on("error", ({ message }) => {
+    console.error("Lost the connection that keeps a second program out:", message);
+  });
+  await client.connect();
+  const { rows } = await client.query<{ isOurs: boolean }>(
+    `select pg_try_advisory_lock(hashtext('artisan real program')) as "isOurs"`,
+  );
+  if (rows[0]?.isOurs) return client;
+  await client.end();
+  throw new Error("This program is already running on this database. Stop that one first.");
 }

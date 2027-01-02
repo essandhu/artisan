@@ -81,8 +81,9 @@ export class GitHubApp {
       // The reason could quote the key.
       throw new Error("The GitHub App's private key is not a valid .pem file");
     }
-    // A secret cannot have line breaks, so each long line of the key counts as one.
-    const lines = privateKey.split(/\s+/).filter((line) => /^[\w+/=]{32,}$/.test(line));
+    // A secret cannot have line breaks or be this long, so each line of the key counts as one. Some
+    // tools write it all on one line.
+    const lines = privateKey.match(/[\w+/=]{32,64}/g) ?? [];
     holdSecrets(lines);
   }
 
