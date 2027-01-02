@@ -17,6 +17,7 @@
     "try:agent": "node apps/control-plane/dev/try-agent.ts",
     "try:compare": "node apps/control-plane/dev/try-compare.ts",
     "try:github": "node apps/control-plane/dev/try-github.ts",
+    "try:hosts": "node packages/sandbox/dev/try-hosts.ts",
     "check": "pnpm check:code && pnpm test",
     "check:code": "pnpm format:check && pnpm lint && pnpm typecheck",
     "test": "vitest run",

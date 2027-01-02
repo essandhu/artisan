@@ -231,7 +231,10 @@ Task 15 is split into two pull requests. The user agreed the plan for both on Ja
 - [ ] **16. Provider trial.** Run the same small job on Vercel Sandbox and E2B, comparing the points listed in the [design](../design.md#stages).
   - Needs: 15b
   - Done when: a new decision file names the choice, with the measurements behind it.
-  - May cost money: agree an amount first.
+  - May cost money: agreed on January 2, 2027, at $0. If a host asks for a payment, the trial stops until the user decides.
+  - `pnpm try:hosts` does the job five times on each host, from a codespace: start from the agent's image, put in the sample app with a change from task 15, install, check, take a snapshot and check again from that. It uses no model.
+  - Once on each, it also picks up a command from another process, adds a made-up key outside the sandbox and searches for it inside, tries hosts that are not listed, has our own proxy refuse a request, starts a database with Docker, and waits for a sandbox to end by itself.
+  - Output that is lost when a command is picked up again counts as a failure, also if a file in the sandbox was complete. The trial reports that file too, so that the user can weigh it. If both hosts pass, the price of the paid plan and the code we would have to add decide. The real provider for the chosen host is a later task.
 
 ## What can run side by side
 

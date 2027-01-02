@@ -7,6 +7,7 @@ const dockerTests = [
   "apps/control-plane/test/docker-git-code.test.ts",
   "apps/control-plane/test/docker-preview.test.ts",
   "packages/sandbox/test/docker-egress.test.ts",
+  "packages/sandbox/test/docker-try-hosts.test.ts",
   "packages/sandbox/test/provider.test.ts",
 ];
 /** Apart, so that GitHub can run them at the same time as the others. These build the agent's image. */
