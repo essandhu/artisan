@@ -133,6 +133,8 @@ it("compares runs with and without lookup, goes on where it was, and stops after
     expect(api.answers).toHaveLength(0);
     expect(hasOld).toBe(false);
     expect(said.join("\n")).toContain("Stopping here");
+    // Agents made 9 requests of $0.00015 each, and the lookups cost $0.012 and $0.21.
+    expect(said.at(-1)).toMatch(/\$0\.223\d of \$2\.0000/);
     expect(await readFile(join(folder, "b.diff"), "utf8")).toContain("-wrong\n+right\n");
 
     // Only the agents that may look things up are told that they can.
@@ -145,7 +147,7 @@ it("compares runs with and without lookup, goes on where it was, and stops after
     const saved = (content: object) => writeFile(file, JSON.stringify({ ...before, ...content }));
     await saved({ runs: done.map((run) => (run.name === "b" ? { ...run, result: null } : run)) });
     expect(await compare(options)).toEqual({ ...before, runs: done });
-    expect(said.at(-1)).toContain("nothing more is spent");
+    expect(said.at(-2)).toContain("nothing more is spent");
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ ...before, runs: done });
     // Nor does it after a program that was killed while a lookup was open.
     const { rowCount } = await database.pool.query(
@@ -154,13 +156,13 @@ it("compares runs with and without lookup, goes on where it was, and stops after
     );
     expect(rowCount).toBe(1);
     expect(await compare(options)).toEqual({ ...before, runs: done });
-    expect(said.at(-1)).toContain("nothing more is spent");
+    expect(said.at(-2)).toContain("nothing more is spent");
 
     // Nor when too little is left, and what was paid for is still returned.
     await database.pool.query("delete from model_request where starts_with(id, 'lookup-')");
     const { runs: kept } = await compare({ ...options, totalMicroUsd: 400_000 });
     expect(kept).toEqual(done);
-    expect(said.at(-1)).toContain("another run needs $0.4000");
+    expect(said.at(-2)).toContain("another run needs $0.4000");
     expect(api.requests).toHaveLength(11);
   } catch (error) {
     console.error(said.join("\n"));

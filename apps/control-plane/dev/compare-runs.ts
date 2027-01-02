@@ -82,7 +82,10 @@ export async function compare(options: CompareOptions): Promise<Comparison> {
   const pool = new Pool({ connectionString: options.databaseUrl });
   try {
     await migrate(pool);
-    return await doRuns(pool, { ...options, signal: AbortSignal.any(signals) });
+    const comparison = await doRuns(pool, { ...options, signal: AbortSignal.any(signals) });
+    const spent = `${dollars(await spentInAll(pool))} of ${dollars(options.totalMicroUsd)}`;
+    options.say(`\nAll of this has cost ${spent} by now, with lookups and runs that do not count.`);
+    return comparison;
   } finally {
     await pool.end();
     await only.end();
@@ -191,6 +194,13 @@ async function hadRunawayLookup(pool: Pool, isStarting = false): Promise<boolean
   return rowCount !== 0;
 }
 
+async function spentInAll(pool: Pool): Promise<number> {
+  const { rows } = await pool.query<{ spent: number }>(
+    "select coalesce(sum(coalesce(micro_usd, max_micro_usd)), 0)::float8 as spent from model_request",
+  );
+  return rows[0]?.spent ?? 0;
+}
+
 /**
  * Why no other run may start, if none may. Each needs its whole limit, because with less left its
  * agent could be refused a lookup that others were allowed.
@@ -200,10 +210,7 @@ export async function whyNotStart(
   { totalMicroUsd, limitMicroUsd }: Pick<CompareOptions, "totalMicroUsd" | "limitMicroUsd">,
 ): Promise<string | null> {
   if (await hadRunawayLookup(pool, true)) return RUNAWAY;
-  const { rows } = await pool.query<{ spent: number }>(
-    "select coalesce(sum(coalesce(micro_usd, max_micro_usd)), 0)::float8 as spent from model_request",
-  );
-  const left = totalMicroUsd - (rows[0]?.spent ?? 0);
+  const left = totalMicroUsd - (await spentInAll(pool));
   if (left >= limitMicroUsd) return null;
   return `Of the ${dollars(totalMicroUsd)} for all runs, ${dollars(Math.max(0, left))} is left, and another run needs ${dollars(limitMicroUsd)}.`;
 }
