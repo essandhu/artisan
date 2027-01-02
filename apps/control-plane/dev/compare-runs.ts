@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { LOOKUP_COST, type RunEvent, type WebReader } from "@artisan/core";
@@ -68,7 +68,8 @@ const LETTERS = ["a", "b", "c", "d"];
 
 /**
  * Does each issue twice with lookup and twice without, and keeps what each run came to. Goes on
- * where it was stopped, and does no run again that has a result.
+ * where it was stopped, and does no run again that has a result. Says why if it ends before all runs
+ * are done, and returns what there is.
  */
 export async function compare(options: CompareOptions): Promise<Comparison> {
   const taken = new AbortController();
@@ -111,14 +112,22 @@ async function doRuns(pool: Pool, options: CompareOptions): Promise<Comparison> 
   if (trials.length === 0) return comparison;
   say(`${String(trials.length)} of ${String(comparison.runs.length)} runs are left to do.`);
 
-  if (await hadRunawayLookup(pool, true)) throw new Error(RUNAWAY);
+  if (await hadRunawayLookup(pool, true)) {
+    say(`\n${RUNAWAY} No more runs start.`);
+    return comparison;
+  }
   const change = async (name: string, to: Partial<Comparison["runs"][number]>) => {
     Object.assign(comparison.runs.find((run) => run.name === name) ?? {}, to);
     await save(comparison);
   };
-  await tryAgent(trials, {
+  const working = tryAgent(trials, {
     ...{ ...more, folder, say, commit: comparison.commit },
-    before: (name, runId) => change(name, { runId }),
+    before: async (name, runId) => {
+      // A try that did not count may have left these, and this one may not write all of them.
+      for (const kind of ["diff", "json"])
+        await rm(join(folder, `${name}.${kind}`), { force: true });
+      await change(name, { runId });
+    },
     after: async (name, runId) => {
       const { result, whyStop } = await judge(pool, runId);
       await change(name, { result });
@@ -135,6 +144,10 @@ async function doRuns(pool: Pool, options: CompareOptions): Promise<Comparison> 
             }
           : reader.read(...asked),
     }),
+  });
+  // Such as when the money is used up. What was paid for before is still worth showing.
+  await working.catch((error: unknown) => {
+    say(`\nNo more runs start. ${error instanceof Error ? error.message : String(error)}`);
   });
   return comparison;
 }

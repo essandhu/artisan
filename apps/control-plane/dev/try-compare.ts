@@ -42,7 +42,10 @@ try {
   for (const line of summarize(comparison)) console.log(line);
   console.log(`\nThe changes and recordings are in ${FOLDER}, and all numbers in comparison.json.`);
   const left = comparison.runs.filter(({ result }) => !result).length;
-  if (left > 0) console.log(`${String(left)} runs are not done. What stopped them is said above.`);
+  if (left > 0) {
+    console.log(`${String(left)} runs are not done. What stopped them is said above.`);
+    process.exitCode = 1;
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;

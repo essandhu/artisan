@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -54,6 +55,7 @@ it("compares runs with and without lookup, goes on where it was, and stops after
   const folder = await mkdtemp(join(tmpdir(), "compare-"));
   const file = join(folder, "comparison.json");
   const said: string[] = [];
+  let hasOld: boolean | undefined;
   const run = (name: string, hasLookup: boolean) => ({
     ...{ name, issue: 1, hasLookup, runId: null, result: null },
   });
@@ -71,6 +73,8 @@ it("compares runs with and without lookup, goes on where it was, and stops after
     ],
   };
   await writeFile(file, JSON.stringify(before));
+  // From a try that did not count.
+  await writeFile(join(folder, "b.diff"), "old");
   // Main moves on, and the runs that are left still start from the same code as the first.
   await origin.commit({ "total.txt": "newer\n" });
   const options = {
@@ -86,7 +90,10 @@ it("compares runs with and without lookup, goes on where it was, and stops after
     },
     ...{ totalMicroUsd: 2_000_000, limitMicroUsd: 400_000, lookupSites: ["docs.example.com"] },
     readStart: () => Promise.reject(new Error("This is known already")),
-    say: (line: string) => said.push(line),
+    say: (line: string) => {
+      said.push(line);
+      if (line.startsWith("\nb:")) hasOld = existsSync(join(folder, "b.diff"));
+    },
   };
   try {
     api.answers = [
@@ -124,6 +131,7 @@ it("compares runs with and without lookup, goes on where it was, and stops after
     ]);
     expect(done[1]?.result?.workedMs).toBeGreaterThan(0);
     expect(api.answers).toHaveLength(0);
+    expect(hasOld).toBe(false);
     expect(said.join("\n")).toContain("Stopping here");
     expect(await readFile(join(folder, "b.diff"), "utf8")).toContain("-wrong\n+right\n");
 
@@ -136,7 +144,8 @@ it("compares runs with and without lookup, goes on where it was, and stops after
     // found again.
     const saved = (content: object) => writeFile(file, JSON.stringify({ ...before, ...content }));
     await saved({ runs: done.map((run) => (run.name === "b" ? { ...run, result: null } : run)) });
-    await expect(compare(options)).rejects.toThrow("nothing more is spent");
+    expect(await compare(options)).toEqual({ ...before, runs: done });
+    expect(said.at(-1)).toContain("nothing more is spent");
     expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ ...before, runs: done });
     // Nor does it after a program that was killed while a lookup was open.
     const { rowCount } = await database.pool.query(
@@ -144,7 +153,15 @@ it("compares runs with and without lookup, goes on where it was, and stops after
        where starts_with(id, 'lookup-') and micro_usd > 150000`,
     );
     expect(rowCount).toBe(1);
-    await expect(compare(options)).rejects.toThrow("nothing more is spent");
+    expect(await compare(options)).toEqual({ ...before, runs: done });
+    expect(said.at(-1)).toContain("nothing more is spent");
+
+    // With all the money used up, what was paid for is still returned.
+    await database.pool.query("delete from model_request where starts_with(id, 'lookup-')");
+    await database.pool.query("update attempt set started_at = started_at - interval '62 days'");
+    const { runs: kept } = await compare({ ...options, totalMicroUsd: 100 });
+    expect(kept.slice(0, 4)).toEqual(done.slice(0, 4));
+    expect(said.at(-1)).toContain("All trials together have cost");
     expect(api.requests).toHaveLength(11);
   } catch (error) {
     console.error(said.join("\n"));
