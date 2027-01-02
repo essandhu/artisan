@@ -12,7 +12,7 @@
 
 **Why:** An agent wrote the page, so everything that it says about itself can be wrong, or an instruction in disguise. The worst that it can do this way is to name another element or file, which the person can see. Reading what React keeps needs no change to the app, while a build plugin would have to be added to each repo.
 
-**Tried:** With React 19 and Vite 8 in Chromium 159, a comment on a button reached a fake agent with the right component, file and line. The app's own click did not happen, and its page never got the comment. No real agent has been given one yet.
+**Tried:** With React 19 and Vite 8 in Chromium 159, a comment on a button reached a fake agent with the right component, file and line. The app's own click did not happen, and its page never got the comment. On January 2, 2027, Claude Sonnet 5.6 was given one in the sample app, and put the new control where it asked ([results](../results/stage-1.md)).
 
 **Limits:**
 - Only development builds of React 19 name the file, and only Vite has been tried. Other apps send the element's type, its text and the address of its page, and the agent has to find it.

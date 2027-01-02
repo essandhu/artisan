@@ -1,14 +1,14 @@
 # Results of stage 1
 
-These are the first runs of everything together, on January 2, 2027, in a GitHub codespace. They worked on the issues of the [sample app](https://github.com/essandhu/artisan-sample-app) at commit `da19dbb`. The costs are what Artisan counted from the tokens in each answer. They are not kept up to date.
+These are the first runs of everything together, on January 2, 2027, in a GitHub codespace. They worked on the issues of the [sample app](https://github.com/essandhu/artisan-sample-app) at commit `da19dbb`. Together they cost $0.64. The costs are what Artisan counted from the tokens in each answer. They are not kept up to date.
 
 ## Done when
 
 | For the stage | Result |
 | --- | --- |
-| An issue becomes a pull request | Yes. [Issue 2](https://github.com/essandhu/artisan-sample-app/issues/2) became [pull request 10](https://github.com/essandhu/artisan-sample-app/pull/10) |
-| A run that goes over budget stops | Yes. Issue 4 stopped at $0.10 of $0.30 |
-| No real key is found in the sandbox | Not shown yet. Nothing was found, but neither search got to the end |
+| An issue becomes a pull request | Yes. [Issue 2](https://github.com/essandhu/artisan-sample-app/issues/2) became [pull request 10](https://github.com/essandhu/artisan-sample-app/pull/10), and [issue 4](https://github.com/essandhu/artisan-sample-app/issues/4) became [pull request 11](https://github.com/essandhu/artisan-sample-app/pull/11) |
+| A run that goes over budget stops | Yes. A first run of issue 4 stopped at $0.10 of $0.30 |
+| No real key is found in the sandbox | None was found. The search got to the end in one run, and not in the two before it |
 
 ### Issue 2: search the list by title or author
 
@@ -29,9 +29,30 @@ The change does all five things that the issue asks for. Nobody commented on the
 
 The agent had spent $0.1011 on 3 requests and had changed 11 files. Then the run paused: "The agent's next request could cost up to $0.26, and the run's limit has $0.19 left." So it stopped before going over and not after. A small limit therefore buys less than it seems to.
 
+### Issue 4 again, with a comment on the preview
+
+This run had a limit of $1 and cost $0.18. To leave time for a comment, the person added to the brief that the agent should wait for 100 seconds after installing. So its times say nothing about speed.
+
+| Time after the start | What happened |
+| --- | --- |
+| 0:09 | The brief was ready |
+| 1:15 | A person approved it, after adding the wait |
+| 1:55 | The person picked the status filter in the preview and wrote "Put the tag filter right below this." Artisan named the component and its line for the agent |
+| 2:19 | The search for real keys was done |
+| 3:16 | The agent got the comment, when its wait ended |
+| 4:40 | The agent was done after 7 requests. It had changed 11 files, with tests |
+| 5:05 | The repo's check passed in a clean sandbox |
+| 5:10 | The pull request was open, and GitHub's own check passed on it too |
+
+The tag filter is right below the status filter. In a real browser, the change does all five things that the issue asks for.
+
 ### Real keys in the sandbox
 
-The search looked at 2.3 GB of each agent's sandbox and found nothing. But both sandboxes ended before it was done, because real agents were faster than the pretend one in the tests. A sandbox now waits for the search ([decision 33](../decisions/0033-real-program.md)).
+In the last run, the search went through all 2.9 GB of what it reads in the agent's sandbox, and found none of the real keys. The agent had used Claude before that, and was still at work.
+
+In the two runs before, it had looked at 2.3 GB and found nothing when the sandboxes ended, because real agents were faster than the pretend one in the tests. A sandbox now waits for the search ([decision 33](../decisions/0033-real-program.md)). The last run did not need that, because its agent waited anyway. A test with an agent that is done at once shows it.
+
+The sandbox is searched once, and not again after that. The search does not read the memory of processes, or look inside compressed files.
 
 ## With and without web lookup
 

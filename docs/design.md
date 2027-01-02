@@ -347,9 +347,10 @@ Tests of the harness's own mechanics use Claude Haiku 5.5, and real planning and
 
 Measured on January 2, 2027, on small features of a small app ([results](results/stage-1.md)):
 
-| Model | Runs | Requests | Tokens: cache read, cache written, output | Cost |
+| Model and work | Runs | Requests | Tokens: cache read, cache written, output | Cost |
 | --- | --- | --- | --- | --- |
-| Claude Sonnet 5.6 | 1 | 4 | 37,000, 23,000, 3,000 | $0.09 |
+| Claude Sonnet 5.6, search in the list | 1 | 4 | 37,000, 23,000, 3,000 | $0.09 |
+| Claude Sonnet 5.6, tags and a filter for them | 1 | 7 | 92,000, 33,000, 8,700 | $0.18 |
 | Claude Haiku 5.5, mean | 16 | 19 | 521,000, 37,000, 13,600 | $0.017 |
 
 A brief from a short issue costs less than $0.001 on Haiku. The first two real lookups cost $0.013 and $0.014, with one search each, and $0.03 is still what the web app says to expect. Long tasks have not been measured. One of 40 steps is estimated at about $0.05 on Haiku and $0.80 on Sonnet, from 60,000 cached tokens read per step, 100,000 tokens written to the cache and 30,000 tokens of output. These numbers are not kept up to date, because prices and models change. Each run shows its own cost.
