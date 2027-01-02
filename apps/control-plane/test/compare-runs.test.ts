@@ -2,16 +2,17 @@ import type { RunEvent } from "@artisan/core";
 import { expect, it } from "vitest";
 
 import { examples } from "../../../packages/core/test/examples.ts";
-import { isAnswer, plan, summarize, whyNotComparable } from "../dev/compare-runs.ts";
+import { isAnswer, plan, summarize } from "../dev/compare-runs.ts";
 
 const ISSUES = [3, 5].map((number) => ({ number, title: `Issue ${String(number)}`, text: "" }));
+const START = { commit: "abc", issues: ISSUES };
 const result = {
-  ...{ status: "pull_request_open", why: null, check: "passed" as const, base: "abc" },
+  ...{ hasPassed: true, why: null, check: "passed" as const },
   ...{ agentMicroUsd: 10_000, requests: 10, workedMs: 60_000, lookups: [] },
 };
 
 it("plans each issue twice with lookup and twice without, and neither always first", () => {
-  const { runs } = plan(ISSUES);
+  const { runs } = plan(START);
   expect(new Set(runs.map(({ name }) => name)).size).toBe(8);
   for (const { number } of ISSUES) {
     const own = runs.filter(({ issue }) => issue === number).map(({ hasLookup }) => hasLookup);
@@ -38,24 +39,16 @@ it("counts only runs that show what an agent can do", () => {
   expect(isAnswer([examples["run.stopped"]] as unknown as RunEvent[])).toBe(false);
 });
 
-it("says when runs started from different code", () => {
-  const { issues, runs } = plan(ISSUES);
-  const from = (...bases: (string | null)[]) => ({
-    issues,
-    runs: runs.map((run, i) => ({ ...run, result: { ...result, base: bases[i] ?? null } })),
-  });
-  // One whose check failed hands nothing over, and so has none.
-  expect(whyNotComparable(from("abc", null, "abc"))).toBeNull();
-  expect(whyNotComparable(from("abc", "def"))).toContain("has changed");
-});
-
 it("sums up what the runs came to", () => {
-  const { issues, runs } = plan(ISSUES);
-  const lookups = [{ question: "How?", outcome: "answered", microUsd: 14_000 }];
-  const failed = { ...result, status: "paused", agentMicroUsd: 30_000, requests: 21 };
+  const { runs, ...start } = plan(START);
+  const lookups = [
+    { question: "How?", outcome: "answered", microUsd: 14_000 },
+    { question: "How so?", outcome: "refused", microUsd: 0 },
+  ];
+  const failed = { ...result, hasPassed: false, agentMicroUsd: 30_000, requests: 21 };
   let isFirst = true;
   const text = summarize({
-    issues,
+    ...start,
     runs: runs.map((run) => {
       if (run.issue !== 3) return run;
       if (!run.hasLookup) return { ...run, result };
@@ -65,7 +58,7 @@ it("sums up what the runs came to", () => {
     }),
   }).join("\n");
   expect(text).toContain(
-    "With lookup:    1 of 2 passed, $0.0200 for the agent, 1.0 minutes, 15.5 requests, 1 lookups for $0.0140 in all",
+    "With lookup:    1 of 2 passed, $0.0200 for the agent, 1.0 minutes, 15.5 requests, 2 lookups for $0.0140 in all, of which 1 were answered",
   );
   expect(text).toContain("Without lookup: 2 of 2 passed, $0.0100 for the agent");
   expect(text).toContain("With lookup:    no result yet");

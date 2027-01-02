@@ -3,16 +3,18 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { LOOKUP_COST, type RunEvent, type WebReader } from "@artisan/core";
-import { readRunEvents } from "@artisan/db";
-import type { Pool } from "pg";
+import { migrate, readRunEvents } from "@artisan/db";
+import { Pool } from "pg";
 import { z } from "zod";
 
+import { beTheOnlyOne } from "./only-one.ts";
 import { dollars } from "./run-results.ts";
-import { tryAgent, type EndedTrial, type Trial, type TrialOptions } from "./try-agent-runs.ts";
+import { tryAgent, type Trial, type TrialOptions } from "./try-agent-runs.ts";
 
 /** What one run came to. */
 const measuredSchema = z.strictObject({
-  status: z.string(),
+  /** Whether its work was good enough for a pull request. */
+  hasPassed: z.boolean(),
   /** Why the run paused, if it did. */
   why: z.string().nullable(),
   /** What the harness's own last check said. */
@@ -25,11 +27,12 @@ const measuredSchema = z.strictObject({
   lookups: z.array(
     z.strictObject({ question: z.string(), outcome: z.string(), microUsd: z.number() }),
   ),
-  base: z.string().nullable(),
 });
 type Measured = z.infer<typeof measuredSchema>;
 
 const comparisonSchema = z.strictObject({
+  /** The code that every run starts from, also if the repo's main branch changes. */
+  commit: z.string(),
   /** As they were at first, so that every run gets the same. */
   issues: z.array(z.strictObject({ number: z.number(), title: z.string(), text: z.string() })),
   /** In the order in which they are done. */
@@ -39,6 +42,8 @@ const comparisonSchema = z.strictObject({
       name: z.string(),
       issue: z.number(),
       hasLookup: z.boolean(),
+      /** Of its last try, so that one that ended just before a crash is not paid for twice. */
+      runId: z.string().nullable(),
       result: measuredSchema.nullable(),
     }),
   ),
@@ -47,11 +52,11 @@ export type Comparison = z.infer<typeof comparisonSchema>;
 
 export interface CompareOptions extends Omit<
   TrialOptions,
-  "before" | "after" | "guard" | "folder"
+  "before" | "after" | "guard" | "folder" | "commit"
 > {
   folder: string;
-  /** Asked for only once. */
-  readIssues: () => Promise<Comparison["issues"]>;
+  /** Asked for only once, and then kept. */
+  readStart: () => Promise<Pick<Comparison, "commit" | "issues">>;
   /** Where the agents that can look things up may ask about. */
   lookupSites: string[];
   /** Of each run. */
@@ -66,7 +71,25 @@ const LETTERS = ["a", "b", "c", "d"];
  * where it was stopped, and does no run again that has a result.
  */
 export async function compare(options: CompareOptions): Promise<Comparison> {
-  const { folder, readIssues, lookupSites, limitMicroUsd, say, ...more } = options;
+  const taken = new AbortController();
+  // A second program would stop the run of the first, and both would write the same file.
+  const only = await beTheOnlyOne(options.databaseUrl, () => {
+    options.say("\nAnother program has taken over this database, so this one stops.");
+    taken.abort();
+  });
+  const signals = [taken.signal, ...(options.signal ? [options.signal] : [])];
+  const pool = new Pool({ connectionString: options.databaseUrl });
+  try {
+    await migrate(pool);
+    return await doRuns(pool, { ...options, signal: AbortSignal.any(signals) });
+  } finally {
+    await pool.end();
+    await only.end();
+  }
+}
+
+async function doRuns(pool: Pool, options: CompareOptions): Promise<Comparison> {
+  const { folder, readStart, lookupSites, limitMicroUsd, say, ...more } = options;
   await mkdir(folder, { recursive: true });
   const path = join(folder, FILE);
   const save = async (content: Comparison) => {
@@ -74,7 +97,10 @@ export async function compare(options: CompareOptions): Promise<Comparison> {
     await writeFile(`${path}.new`, `${JSON.stringify(content, null, 2)}\n`);
     await rename(`${path}.new`, path);
   };
-  const comparison = (await read(path)) ?? plan(await readIssues());
+  const comparison = (await read(path)) ?? plan(await readStart());
+  for (const run of comparison.runs) {
+    if (run.runId !== null) run.result ??= (await judge(pool, run.runId)).result;
+  }
   await save(comparison);
 
   const trials = comparison.runs.flatMap(({ name, issue, hasLookup, result }): Trial[] => {
@@ -85,25 +111,21 @@ export async function compare(options: CompareOptions): Promise<Comparison> {
   if (trials.length === 0) return comparison;
   say(`${String(trials.length)} of ${String(comparison.runs.length)} runs are left to do.`);
 
-  const after = async (ended: EndedTrial): Promise<boolean> => {
-    const run = comparison.runs.find(({ name }) => name === ended.name);
-    const events = await readRunEvents(ended.pool, ended.runId);
-    if (!run || !isAnswer(events)) {
-      say(`\n${ended.name} did not get to its end, so it does not count. Stopping here.`);
-      return false;
-    }
-    run.result = await measure(ended, events);
+  if (await hadRunawayLookup(pool, true)) throw new Error(RUNAWAY);
+  const change = async (name: string, to: Partial<Comparison["runs"][number]>) => {
+    Object.assign(comparison.runs.find((run) => run.name === name) ?? {}, to);
     await save(comparison);
-    const why = (await hadRunawayLookup(ended.pool)) ? RUNAWAY : whyNotComparable(comparison);
-    if (why !== null) say(`\n${why} Stopping here.`);
-    return why === null;
   };
   await tryAgent(trials, {
-    ...{ ...more, folder, say, after },
-    before: async (pool) => {
-      if (await hadRunawayLookup(pool, true)) throw new Error(RUNAWAY);
+    ...{ ...more, folder, say, commit: comparison.commit },
+    before: (name, runId) => change(name, { runId }),
+    after: async (name, runId) => {
+      const { result, whyStop } = await judge(pool, runId);
+      await change(name, { result });
+      if (whyStop !== null) say(`\n${name}: ${whyStop} Stopping here.`);
+      return whyStop === null;
     },
-    guard: (reader, pool) => ({
+    guard: (reader) => ({
       ...{ model: reader.model, maxMicroUsd: reader.maxMicroUsd },
       read: async (...asked: Parameters<WebReader["read"]>) =>
         (await hadRunawayLookup(pool))
@@ -126,17 +148,17 @@ async function read(path: string): Promise<Comparison | null> {
 }
 
 /** With and without take turns, and so does which comes first, so that time favors neither. */
-export function plan(issues: Comparison["issues"]): Comparison {
+export function plan({ commit, issues }: Pick<Comparison, "commit" | "issues">): Comparison {
   const letters = new Map(issues.map(({ number }) => [number, shuffled(LETTERS)]));
   const runs = [0, 1].flatMap((round) =>
     issues.flatMap(({ number }, i) =>
       [0, 1].map((turn) => ({
         name: `issue-${String(number)}-${letters.get(number)?.pop() ?? ""}`,
-        ...{ issue: number, hasLookup: (round + i + turn) % 2 === 0, result: null },
+        ...{ issue: number, hasLookup: (round + i + turn) % 2 === 0, runId: null, result: null },
       })),
     ),
   );
-  return { issues, runs };
+  return { commit, issues, runs };
 }
 
 function shuffled<T>(items: T[]): T[] {
@@ -157,6 +179,32 @@ async function hadRunawayLookup(pool: Pool, isStarting = false): Promise<boolean
   return rowCount !== 0;
 }
 
+/** What a run that has ended came to, if it counts, and why no other should start after it. */
+export async function judge(
+  pool: Pool,
+  runId: string,
+): Promise<{ result: Measured | null; whyStop: string | null }> {
+  const events = await readRunEvents(pool, runId);
+  if (!isAnswer(events)) {
+    return { result: null, whyStop: "It did not get to its end, so it does not count." };
+  }
+  if (await hadRunawayLookup(pool)) {
+    return { result: await measure(pool, runId, events), whyStop: RUNAWAY };
+  }
+  const broken = events.flatMap(({ type, payload }) =>
+    type === "lookup.finished" &&
+    payload.result.outcome === "failed" &&
+    payload.result.microUsd === 0
+      ? [payload.result.reason]
+      : [],
+  )[0];
+  // Its agent could not look things up after all, so it would pass for one that could.
+  if (broken !== undefined) {
+    return { result: null, whyStop: `A lookup did not work, so it does not count. ${broken}` };
+  }
+  return { result: await measure(pool, runId, events), whyStop: null };
+}
+
 /**
  * Whether the run shows what an agent can do. One that was stopped, or that met a fault or the limit
  * of all runs together, does not.
@@ -172,16 +220,7 @@ export function isAnswer(events: RunEvent[]): boolean {
   );
 }
 
-/** All runs have to start from the same code. */
-export function whyNotComparable({ runs }: Comparison): string | null {
-  const bases = new Set(runs.flatMap(({ result }) => result?.base ?? []));
-  return bases.size > 1 ? "The repo's main branch has changed since the first run." : null;
-}
-
-async function measure(
-  { runId, result, base, pool }: EndedTrial,
-  events: RunEvent[],
-): Promise<Measured> {
+async function measure(pool: Pool, runId: string, events: RunEvent[]): Promise<Measured> {
   const { rows } = await pool.query<{ agentMicroUsd: number; requests: number }>(
     `select coalesce(sum(coalesce(request.micro_usd, request.max_micro_usd)), 0)::float8 as "agentMicroUsd",
        count(*)::int as requests
@@ -197,8 +236,13 @@ async function measure(
     ),
   );
   const check = events.findLast((event) => event.type === "check.finished");
+  const end = events.findLast(
+    ({ type }) => type === "run.paused" || type === "run.pull_request_opened",
+  );
+  const why =
+    end?.type === "run.paused" ? `${end.payload.reason}: ${end.payload.explanation}` : null;
   return {
-    ...{ status: result.status, why: result.why ?? null, check: check?.payload.result ?? null },
+    ...{ hasPassed: why === null, why, check: check?.payload.result ?? null },
     ...(rows[0] ?? { agentMicroUsd: 0, requests: 0 }),
     workedMs: events.reduce(
       (sum, event) => sum + (event.type === "attempt.finished" ? (event.payload.workedMs ?? 0) : 0),
@@ -210,7 +254,6 @@ async function measure(
       const microUsd = "microUsd" in found ? found.microUsd : 0;
       return [{ question: questions.get(lookupId) ?? "", ...{ outcome: found.outcome, microUsd } }];
     }),
-    base,
   };
 }
 
@@ -224,7 +267,7 @@ export function summarize({ issues, runs }: Comparison): string[] {
       );
       const label = hasLookup ? "  With lookup:    " : "  Without lookup: ";
       if (results.length === 0) return `${label}no result yet`;
-      const passed = results.filter(({ status }) => status === "pull_request_open").length;
+      const passed = results.filter(({ hasPassed }) => hasPassed).length;
       const lookups = results.flatMap((result) => result.lookups);
       const lookedUp = lookups.reduce((sum, { microUsd }) => sum + microUsd, 0);
       const mean = (of: (result: Measured) => number) =>
@@ -235,7 +278,8 @@ export function summarize({ issues, runs }: Comparison): string[] {
         `${(mean(({ workedMs }) => workedMs) / 60_000).toFixed(1)} minutes`,
         `${mean(({ requests }) => requests).toFixed(1)} requests`,
       ];
-      const asked = `${String(lookups.length)} lookups for ${dollars(lookedUp)} in all`;
+      const answered = lookups.filter(({ outcome }) => outcome === "answered").length;
+      const asked = `${String(lookups.length)} lookups for ${dollars(lookedUp)} in all, of which ${String(answered)} were answered`;
       return `${label}${[...parts, ...(hasLookup ? [asked] : [])].join(", ")}`;
     }),
   ]);

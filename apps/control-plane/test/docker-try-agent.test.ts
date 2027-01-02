@@ -94,6 +94,14 @@ it("fixes a bug, and ends another run at its limit", async () => {
         },
         ...{ url: origin.url, credential: anthropicKey(KEY), outside: api.outside },
         totalMicroUsd: 1_000_000,
+        // Right after the first one, a new month begins.
+        after: async () => {
+          await database.pool.query(
+            "update attempt set started_at = started_at - interval '62 days' where run_id <> $1",
+            [old],
+          );
+          return true;
+        },
         say: (line) => {
           said.push(line);
           if (line.startsWith("\nlimit"))
@@ -105,7 +113,7 @@ it("fixes a bug, and ends another run at its limit", async () => {
     // What was left from last time is stopped, and what it cost still counts.
     expect(said[0]).toContain("Stopping a run");
     expect((await readRun(database.pool, old)).status).toBe("stopped");
-    expect((await readMonthBudget(database.pool)).limitMicroUsd).toBe(100_000);
+    expect((await readMonthBudget(database.pool)).limitMicroUsd).toBe(100_000 - 300);
 
     expect(results[0]).toMatchObject({ status: "pull_request_open", private: [] });
     expect(results[0]?.attempts).toEqual([

@@ -2,7 +2,7 @@
 // person starts it, and no test does.
 import { databaseUrl } from "@artisan/db";
 
-import { checkSetup, IMAGE, readIssue, stopOnCtrlC } from "./before-trials.ts";
+import { checkSetup, IMAGE, readCommit, readIssue, stopOnCtrlC } from "./before-trials.ts";
 import { compare, summarize } from "./compare-runs.ts";
 import { ownDatabase } from "./own-database.ts";
 
@@ -30,16 +30,19 @@ try {
       checkCommand: "pnpm install --frozen-lockfile && pnpm check",
       allowedHosts: ["registry.npmjs.org"],
     },
-    readIssues: () =>
-      Promise.all(ISSUES.map(async (number) => ({ number, ...(await readIssue(REPO, number)) }))),
+    readStart: async () => ({
+      commit: await readCommit(REPO),
+      issues: await Promise.all(
+        ISSUES.map(async (number) => ({ number, ...(await readIssue(REPO, number)) })),
+      ),
+    }),
     say: console.log,
     signal,
   });
   for (const line of summarize(comparison)) console.log(line);
   console.log(`\nThe changes and recordings are in ${FOLDER}, and all numbers in comparison.json.`);
-  if (comparison.runs.some(({ result }) => !result)) {
-    console.log("Not all runs are done. Start this again to go on.");
-  }
+  const left = comparison.runs.filter(({ result }) => !result).length;
+  if (left > 0) console.log(`${String(left)} runs are not done. What stopped them is said above.`);
 } catch (error) {
   console.error(error instanceof Error ? error.message : error);
   process.exitCode = 1;

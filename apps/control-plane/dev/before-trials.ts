@@ -30,16 +30,30 @@ export function stopOnCtrlC(): AbortSignal {
   return stop.signal;
 }
 
+interface PublicRepo {
+  owner: string;
+  name: string;
+  defaultBranch: string;
+}
+
 /** Reads an issue of a public repo. */
 export async function readIssue(
-  { owner, name }: { owner: string; name: string },
+  repo: PublicRepo,
   number: number,
 ): Promise<{ title: string; text: string }> {
-  const url = `https://api.github.com/repos/${owner}/${name}/issues/${String(number)}`;
-  const response = await fetch(url, { headers: { accept: "application/vnd.github+json" } });
-  if (!response.ok) throw new Error(`GitHub answered ${String(response.status)} for ${url}`);
   const { title, body } = z
     .object({ title: z.string(), body: z.string().nullable() })
-    .parse(await response.json());
+    .parse(await ask(repo, `issues/${String(number)}`));
   return { title, text: body ?? "" };
+}
+
+/** The newest commit on its main branch. */
+export const readCommit = async (repo: PublicRepo): Promise<string> =>
+  z.object({ sha: z.string() }).parse(await ask(repo, `commits/${repo.defaultBranch}`)).sha;
+
+async function ask({ owner, name }: PublicRepo, path: string): Promise<unknown> {
+  const url = `https://api.github.com/repos/${owner}/${name}/${path}`;
+  const response = await fetch(url, { headers: { accept: "application/vnd.github+json" } });
+  if (!response.ok) throw new Error(`GitHub answered ${String(response.status)} for ${url}`);
+  return response.json();
 }

@@ -10,6 +10,7 @@ import { useDatabase } from "../../../packages/db/test/test-database.ts";
 import { PretendApi, runs, says, type Part } from "../../../packages/runner/test/pretend-api.ts";
 import { docker } from "../../../packages/sandbox/test/docker.ts";
 import { compare, type Comparison } from "../dev/compare-runs.ts";
+import { beTheOnlyOne } from "../dev/only-one.ts";
 import { createOrigin } from "./origin.ts";
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 400_000 });
@@ -53,13 +54,16 @@ it("compares runs with and without lookup, goes on where it was, and stops after
   const folder = await mkdtemp(join(tmpdir(), "compare-"));
   const file = join(folder, "comparison.json");
   const said: string[] = [];
-  const run = (name: string, hasLookup: boolean) => ({ name, issue: 1, hasLookup, result: null });
+  const run = (name: string, hasLookup: boolean) => ({
+    ...{ name, issue: 1, hasLookup, runId: null, result: null },
+  });
   const earlier = {
-    ...{ status: "paused", why: "run_limit", check: null, base: null },
+    ...{ hasPassed: false, why: "run_limit", check: null },
     ...{ agentMicroUsd: 1, requests: 1, workedMs: 1, lookups: [] },
   };
   // One was done before.
   const before: Comparison = {
+    commit: origin.first,
     issues: [{ number: 1, title: "The total is wrong", text: "It should say right." }],
     runs: [
       { ...run("a", false), result: earlier },
@@ -67,6 +71,8 @@ it("compares runs with and without lookup, goes on where it was, and stops after
     ],
   };
   await writeFile(file, JSON.stringify(before));
+  // Main moves on, and the runs that are left still start from the same code as the first.
+  await origin.commit({ "total.txt": "newer\n" });
   const options = {
     ...{ databaseUrl: database.url, folder, model: "claude-haiku-5-5", image: "artisan-agent" },
     repo: {
@@ -79,7 +85,7 @@ it("compares runs with and without lookup, goes on where it was, and stops after
       outside: api.outside,
     },
     ...{ totalMicroUsd: 2_000_000, limitMicroUsd: 400_000, lookupSites: ["docs.example.com"] },
-    readIssues: () => Promise.reject(new Error("The issues are known already")),
+    readStart: () => Promise.reject(new Error("This is known already")),
     say: (line: string) => said.push(line),
   };
   try {
@@ -89,10 +95,14 @@ it("compares runs with and without lookup, goes on where it was, and stops after
       // This one costs $0.21, and then the agent asks again.
       ...[[asks("d1")], finds(400_000), [asks("d2")], [fixes("d3")], [says("Done.")]],
     ];
+    const other = await beTheOnlyOne(database.url, () => undefined);
+    await expect(compare(options)).rejects.toThrow("already running");
+    await other.end();
+
     const { runs: done } = await compare(options);
     expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ runs: done });
 
-    const passed = { status: "pull_request_open", check: "passed" };
+    const passed = { hasPassed: true, why: null, check: "passed" };
     const question = "What is the right total?";
     expect(done.map(({ result }) => result)).toMatchObject([
       earlier,
@@ -113,18 +123,21 @@ it("compares runs with and without lookup, goes on where it was, and stops after
       null,
     ]);
     expect(done[1]?.result?.workedMs).toBeGreaterThan(0);
-    expect(done[1]?.result?.base).toBe(await origin.git("rev-parse", "main"));
     expect(api.answers).toHaveLength(0);
     expect(said.join("\n")).toContain("Stopping here");
-    expect(await readFile(join(folder, "b.diff"), "utf8")).toContain("+right");
+    expect(await readFile(join(folder, "b.diff"), "utf8")).toContain("-wrong\n+right\n");
 
     // Only the agents that may look things up are told that they can.
     const canAsk = api.requests.map(({ tools }) => JSON.stringify(tools ?? []).includes("look_up"));
     expect(canAsk.filter(Boolean)).toHaveLength(3 + 4);
     expect(canAsk.slice(4, 6)).toEqual([false, false]);
 
-    // Starting it again spends nothing more either.
+    // Starting it again spends nothing more either. A result that a crash kept from being saved is
+    // found again.
+    const saved = (content: object) => writeFile(file, JSON.stringify({ ...before, ...content }));
+    await saved({ runs: done.map((run) => (run.name === "b" ? { ...run, result: null } : run)) });
     await expect(compare(options)).rejects.toThrow("nothing more is spent");
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ ...before, runs: done });
     // Nor does it after a program that was killed while a lookup was open.
     const { rowCount } = await database.pool.query(
       `update model_request set ended_at = null, micro_usd = null, tokens = null

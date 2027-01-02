@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { startControlPlane, type ControlPlane } from "@artisan/control-plane";
-import type { Integrator, WebReader } from "@artisan/core";
+import type { CodeTransfer, Integrator, WebReader } from "@artisan/core";
 import {
   inTransaction,
   migrate,
@@ -34,16 +34,6 @@ export interface Trial {
   lookupSites?: string[];
 }
 
-/** What is known once a trial has ended. */
-export interface EndedTrial {
-  name: string;
-  runId: string;
-  result: RunResult;
-  /** The commit that its work started from, if the work was good enough to be handed over. */
-  base: string | null;
-  pool: Pool;
-}
-
 export interface TrialOptions {
   databaseUrl: string;
   repo: Omit<RepoView, "id"> & {
@@ -52,6 +42,8 @@ export interface TrialOptions {
     /** Sites where a reader may look up what the agent asks. Without any, it cannot ask. */
     lookupSites?: string[];
   };
+  /** What every trial starts from. Else each starts from the newest code. */
+  commit?: string;
   /** Where to download the repo. Tests change this. */
   url?: string;
   credential: Credential;
@@ -65,12 +57,12 @@ export interface TrialOptions {
   say: (line: string) => void;
   /** Aborted to stop what is under way. */
   signal?: AbortSignal;
-  /** Called before anything is started or sent. */
-  before?: (pool: Pool) => Promise<void>;
+  /** Called before each trial starts, with the id that its run will have. */
+  before?: (name: string, runId: string) => Promise<void>;
   /** Called after each trial. The next one starts only if this says so. */
-  after?: (ended: EndedTrial) => Promise<boolean>;
+  after?: (name: string, runId: string) => Promise<boolean>;
   /** Stands between the agents and the reader that looks things up for them. */
-  guard?: (reader: WebReader, pool: Pool) => WebReader;
+  guard?: (reader: WebReader) => WebReader;
 }
 
 const userId = "you";
@@ -86,13 +78,11 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
   const pool = new Pool({ connectionString: databaseUrl });
   const copies = await mkdtemp(join(tmpdir(), "artisan-trial-"));
   let current = "";
-  let base: string | null;
   const integrator: Integrator = {
     async push({ commit, firstCommit }) {
       const copy = join(copies, hash(REPO_ID), "repo.git");
       const diff = await git(copy, ["diff", "--no-ext-diff", `${firstCommit}^`, commit]);
       await writeFile(join(folder, `${current}.diff`), diff);
-      base = (await git(copy, ["rev-parse", `${firstCommit}^`])).toString().trim();
     },
     openPullRequest: () => Promise.resolve({ number: 1, url: "https://example.com/pull/1" }),
   };
@@ -104,11 +94,10 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
       code: { folder: copies, ...(url !== undefined && { url: () => url }) },
     },
     ...(outside && { outside }),
-    ...(guard && { guard: (reader) => guard(reader, pool) }),
+    ...(guard && { guard }),
   });
   try {
     await migrate(pool);
-    await options.before?.(pool);
     await pool.query(
       `insert into repo (id, owner, name, default_branch, check_command, allowed_hosts,
          lookup_sites)
@@ -119,17 +108,23 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
         ...[repo.checkCommand, repo.allowedHosts, repo.lookupSites ?? []],
       ],
     );
-    const total = await leftInAll(pool, options.totalMicroUsd);
+    const limitMonth = async (plane: ControlPlane) => {
+      const microUsd = await leftInAll(pool, options.totalMicroUsd);
+      await plane.changeMonthLimit(randomUUID(), { userId, microUsd });
+    };
+    // Before anything starts, in case nothing is left.
+    await leftInAll(pool, options.totalMicroUsd);
     const leftovers = await stopLeftovers(pool);
     const plane = await startControlPlane({
-      ...{ databaseUrl, runner, code, integrator, model, ...parts },
+      ...{ databaseUrl, runner, integrator, model, ...parts },
+      code: options.commit === undefined ? code : startingFrom(options.commit, code),
       // The issue is the brief, so that only the agent is tried here.
       briefWriter: new PlainBriefWriter(),
       issues: noIssues,
       checkNetwork: { allowedHosts: repo.allowedHosts },
     });
     try {
-      await plane.changeMonthLimit(randomUUID(), { userId, microUsd: total });
+      await limitMonth(plane);
       for (const runId of leftovers) {
         say("\nStopping a run that was not finished last time.");
         await follow(pool, runId, say, () => Promise.resolve());
@@ -138,11 +133,13 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
       for (const { name, issue, limitMicroUsd, minutes = 30, lookupSites } of trials) {
         if (signal?.aborted) break;
         current = name;
-        base = null;
         await pool.query("update repo set lookup_sites = $2 where id = $1", [
           ...[REPO_ID, lookupSites ?? repo.lookupSites ?? []],
         ]);
+        // Again each time, because a new month may have begun.
+        await limitMonth(plane);
         const runId = randomUUID();
+        await options.before?.(name, runId);
         say(`\n${name}: ${issue.title} (at most ${dollars(limitMicroUsd)})`);
         const limits = { microUsd: limitMicroUsd, minutes, sandboxes: 8 };
         const inputs = [{ kind: "text" as const, text: `${issue.title}\n\n${issue.text}` }];
@@ -156,7 +153,7 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
         const result = await saveResult({ pool, runner, runId, name, folder, title: issue.title });
         report(result, model, say);
         results.push(result);
-        if (options.after && !(await options.after({ name, runId, result, base, pool }))) break;
+        if (options.after && !(await options.after(name, runId))) break;
       }
       return results;
     } finally {
@@ -168,6 +165,12 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
     await rm(copies, { recursive: true, force: true, maxRetries: 5 });
   }
 }
+
+/** An agent or a check that goes on with earlier work names its own commit, which stays. */
+const startingFrom = (commit: string, code: CodeTransfer): CodeTransfer => ({
+  load: (sandbox, work) => code.load(sandbox, { commit, ...work }),
+  save: (sandbox, work) => code.save(sandbox, work),
+});
 
 /** The control plane limits only a calendar month, so this takes off what earlier ones cost. */
 async function leftInAll(pool: Pool, totalMicroUsd: number): Promise<number> {
