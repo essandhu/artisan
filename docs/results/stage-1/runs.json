@@ -1,0 +1,212 @@
+[
+  {
+    "runId": "4071da44-3a98-4d56-9989-8a822c324482",
+    "issue": 2,
+    "limitMicroUsd": 1500000,
+    "status": "pull_request_open",
+    "attempts": [
+      {
+        "outcome": "completed",
+        "requests": 4,
+        "microUsd": 91656,
+        "tokens": {
+          "input": 8,
+          "output": 3030,
+          "cacheRead": 37166,
+          "cacheWrite": 23049
+        }
+      }
+    ],
+    "keySearches": [
+      {
+        "attemptId": "attempt-1",
+        "isComplete": false,
+        "found": [],
+        "megabytes": 2314
+      }
+    ],
+    "events": [
+      ["2027-01-02T06:05:29.700Z", "run.created"],
+      ["2027-01-02T06:05:29.752Z", "attempt.started"],
+      ["2027-01-02T06:05:38.071Z", "spend.recorded"],
+      ["2027-01-02T06:05:38.078Z", "attempt.finished"],
+      ["2027-01-02T06:05:38.118Z", "run.brief_ready"],
+      ["2027-01-02T06:05:59.401Z", "run.approved"],
+      ["2027-01-02T06:05:59.409Z", "task.created"],
+      ["2027-01-02T06:05:59.440Z", "attempt.started"],
+      ["2027-01-02T06:06:01.163Z", "sandbox.created"],
+      ["2027-01-02T06:06:06.655Z", "agent.action_started"],
+      ["2027-01-02T06:06:06.666Z", "spend.recorded"],
+      ["2027-01-02T06:06:06.747Z", "agent.action_finished"],
+      ["2027-01-02T06:06:08.376Z", "agent.action_started"],
+      ["2027-01-02T06:06:08.387Z", "spend.recorded"],
+      ["2027-01-02T06:06:08.667Z", "agent.action_finished"],
+      ["2027-01-02T06:06:21.961Z", "agent.action_started"],
+      ["2027-01-02T06:06:21.997Z", "spend.recorded"],
+      ["2027-01-02T06:06:49.743Z", "agent.action_finished"],
+      ["2027-01-02T06:06:53.417Z", "spend.recorded"],
+      ["2027-01-02T06:06:56.395Z", "file.changed"],
+      ["2027-01-02T06:06:56.407Z", "file.changed"],
+      ["2027-01-02T06:06:56.414Z", "file.changed"],
+      ["2027-01-02T06:06:56.420Z", "file.changed"],
+      ["2027-01-02T06:06:56.426Z", "file.changed"],
+      ["2027-01-02T06:06:56.431Z", "file.changed"],
+      ["2027-01-02T06:06:56.439Z", "attempt.finished"],
+      ["2027-01-02T06:06:56.445Z", "sandbox.ended"],
+      ["2027-01-02T06:06:56.462Z", "run.checks_started"],
+      ["2027-01-02T06:06:56.476Z", "check.started"],
+      ["2027-01-02T06:06:57.371Z", "sandbox.created"],
+      ["2027-01-02T06:07:20.957Z", "check.finished"],
+      ["2027-01-02T06:07:20.963Z", "sandbox.ended"],
+      ["2027-01-02T06:07:24.073Z", "branch.pushed"],
+      ["2027-01-02T06:07:25.910Z", "run.pull_request_opened"]
+    ]
+  },
+  {
+    "runId": "5ae7b939-a931-4177-8e9b-83ba9ab37dcf",
+    "issue": 4,
+    "limitMicroUsd": 300000,
+    "status": "stopped",
+    "why": "run_limit: The agent's next request could cost up to $0.26, and the run's limit has $0.19 left. Raise the limit to continue.",
+    "attempts": [
+      {
+        "outcome": "limit_reached",
+        "requests": 3,
+        "microUsd": 101077,
+        "tokens": {
+          "input": 6,
+          "output": 6774,
+          "cacheRead": 24466,
+          "cacheWrite": 12351
+        }
+      }
+    ],
+    "keySearches": [
+      {
+        "attemptId": "attempt-1",
+        "isComplete": false,
+        "found": [],
+        "megabytes": 2326
+      }
+    ],
+    "events": [
+      ["2027-01-02T06:08:25.782Z", "run.created"],
+      ["2027-01-02T06:08:25.823Z", "attempt.started"],
+      ["2027-01-02T06:08:32.719Z", "spend.recorded"],
+      ["2027-01-02T06:08:32.727Z", "attempt.finished"],
+      ["2027-01-02T06:08:32.764Z", "run.brief_ready"],
+      ["2027-01-02T06:09:32.651Z", "run.approved"],
+      ["2027-01-02T06:09:32.661Z", "task.created"],
+      ["2027-01-02T06:09:32.704Z", "attempt.started"],
+      ["2027-01-02T06:09:33.668Z", "sandbox.created"],
+      ["2027-01-02T06:09:37.363Z", "agent.action_started"],
+      ["2027-01-02T06:09:37.370Z", "agent.action_finished"],
+      ["2027-01-02T06:09:37.379Z", "spend.recorded"],
+      ["2027-01-02T06:09:39.040Z", "agent.action_started"],
+      ["2027-01-02T06:09:39.053Z", "agent.action_finished"],
+      ["2027-01-02T06:09:39.065Z", "spend.recorded"],
+      ["2027-01-02T06:09:39.289Z", "agent.action_started"],
+      ["2027-01-02T06:09:39.305Z", "agent.action_finished"],
+      ["2027-01-02T06:10:14.389Z", "agent.action_started"],
+      ["2027-01-02T06:10:14.402Z", "spend.recorded"],
+      ["2027-01-02T06:10:45.252Z", "agent.action_finished"],
+      ["2027-01-02T06:10:49.452Z", "file.changed"],
+      ["2027-01-02T06:10:49.458Z", "file.changed"],
+      ["2027-01-02T06:10:49.464Z", "file.changed"],
+      ["2027-01-02T06:10:49.471Z", "file.changed"],
+      ["2027-01-02T06:10:49.477Z", "file.changed"],
+      ["2027-01-02T06:10:49.484Z", "file.changed"],
+      ["2027-01-02T06:10:49.491Z", "file.changed"],
+      ["2027-01-02T06:10:49.498Z", "file.changed"],
+      ["2027-01-02T06:10:49.505Z", "file.changed"],
+      ["2027-01-02T06:10:49.511Z", "file.changed"],
+      ["2027-01-02T06:10:49.517Z", "file.changed"],
+      ["2027-01-02T06:10:49.525Z", "attempt.finished"],
+      ["2027-01-02T06:10:49.531Z", "sandbox.ended"],
+      ["2027-01-02T06:10:49.543Z", "run.paused"],
+      ["2027-01-02T06:11:26.002Z", "run.stopped"]
+    ]
+  },
+  {
+    "runId": "658ece9e-3325-4e78-bdfb-4df08d4ac2b8",
+    "issue": 4,
+    "limitMicroUsd": 1000000,
+    "status": "pull_request_open",
+    "attempts": [
+      {
+        "outcome": "completed",
+        "requests": 7,
+        "microUsd": 178493,
+        "tokens": {
+          "input": 14,
+          "output": 8650,
+          "cacheRead": 91822,
+          "cacheWrite": 33112
+        }
+      }
+    ],
+    "keySearches": [
+      {
+        "attemptId": "attempt-1",
+        "isComplete": true,
+        "found": [],
+        "megabytes": 2943
+      }
+    ],
+    "events": [
+      ["2027-01-02T07:24:15.794Z", "run.created"],
+      ["2027-01-02T07:24:15.854Z", "attempt.started"],
+      ["2027-01-02T07:24:24.292Z", "spend.recorded"],
+      ["2027-01-02T07:24:24.299Z", "attempt.finished"],
+      ["2027-01-02T07:24:24.326Z", "run.brief_ready"],
+      ["2027-01-02T07:24:50.736Z", "brief.edited"],
+      ["2027-01-02T07:25:30.418Z", "run.approved"],
+      ["2027-01-02T07:25:30.428Z", "task.created"],
+      ["2027-01-02T07:25:30.473Z", "attempt.started"],
+      ["2027-01-02T07:25:32.041Z", "sandbox.created"],
+      ["2027-01-02T07:25:37.526Z", "agent.action_started"],
+      ["2027-01-02T07:25:37.536Z", "agent.action_finished"],
+      ["2027-01-02T07:25:37.553Z", "spend.recorded"],
+      ["2027-01-02T07:25:39.508Z", "agent.action_started"],
+      ["2027-01-02T07:25:39.521Z", "spend.recorded"],
+      ["2027-01-02T07:25:50.120Z", "agent.action_finished"],
+      ["2027-01-02T07:25:53.383Z", "agent.action_started"],
+      ["2027-01-02T07:25:53.492Z", "spend.recorded"],
+      ["2027-01-02T07:26:10.303Z", "steer.sent"],
+      ["2027-01-02T07:27:31.955Z", "agent.action_finished"],
+      ["2027-01-02T07:27:31.961Z", "steer.delivered"],
+      ["2027-01-02T07:27:34.317Z", "agent.action_started"],
+      ["2027-01-02T07:27:34.325Z", "agent.action_finished"],
+      ["2027-01-02T07:27:34.541Z", "agent.action_started"],
+      ["2027-01-02T07:27:34.549Z", "agent.action_finished"],
+      ["2027-01-02T07:27:34.556Z", "spend.recorded"],
+      ["2027-01-02T07:28:13.509Z", "agent.action_started"],
+      ["2027-01-02T07:28:13.522Z", "spend.recorded"],
+      ["2027-01-02T07:28:30.127Z", "agent.action_finished"],
+      ["2027-01-02T07:28:34.191Z", "agent.action_started"],
+      ["2027-01-02T07:28:34.200Z", "spend.recorded"],
+      ["2027-01-02T07:28:49.666Z", "agent.action_finished"],
+      ["2027-01-02T07:28:54.220Z", "spend.recorded"],
+      ["2027-01-02T07:28:55.993Z", "file.changed"],
+      ["2027-01-02T07:28:55.999Z", "file.changed"],
+      ["2027-01-02T07:28:56.006Z", "file.changed"],
+      ["2027-01-02T07:28:56.012Z", "file.changed"],
+      ["2027-01-02T07:28:56.018Z", "file.changed"],
+      ["2027-01-02T07:28:56.024Z", "file.changed"],
+      ["2027-01-02T07:28:56.029Z", "file.changed"],
+      ["2027-01-02T07:28:56.035Z", "file.changed"],
+      ["2027-01-02T07:28:56.041Z", "file.changed"],
+      ["2027-01-02T07:28:56.047Z", "file.changed"],
+      ["2027-01-02T07:28:56.052Z", "file.changed"],
+      ["2027-01-02T07:28:56.060Z", "attempt.finished"],
+      ["2027-01-02T07:28:56.066Z", "sandbox.ended"],
+      ["2027-01-02T07:28:56.083Z", "run.checks_started"],
+      ["2027-01-02T07:28:56.104Z", "check.started"],
+      ["2027-01-02T07:28:56.964Z", "sandbox.created"],
+      ["2027-01-02T07:29:21.080Z", "check.finished"],
+      ["2027-01-02T07:29:21.086Z", "sandbox.ended"],
+      ["2027-01-02T07:29:23.988Z", "branch.pushed"],
+      ["2027-01-02T07:29:25.905Z", "run.pull_request_opened"]
+    ]
+  }
+]

@@ -1,0 +1,115 @@
+diff --git a/src/styles.css b/src/styles.css
+index 4a81ac8..0ab8ed6 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -8,12 +8,27 @@
+   --on-accent: #ffffff;
+   --warning: #9b2c1f;
+ 
++  /* Lets the browser draw its own controls (scrollbars, progress tracks) to match. */
++  color-scheme: light dark;
+   font-family: system-ui, sans-serif;
+   line-height: 1.5;
+   color: var(--text);
+   background: var(--page);
+ }
+ 
++@media (prefers-color-scheme: dark) {
++  :root {
++    --page: #1c1b19;
++    --surface: #2a2825;
++    --text: #ebe7df;
++    --muted: #b5ae9f;
++    --line: #55504a;
++    --accent: #8fc9b5;
++    --on-accent: #0f1f1a;
++    --warning: #ffa394;
++  }
++}
++
+ body {
+   margin: 0;
+ }
+diff --git a/test/contrast.test.ts b/test/contrast.test.ts
+new file mode 100644
+index 0000000..c101bc6
+--- /dev/null
++++ b/test/contrast.test.ts
+@@ -0,0 +1,66 @@
++import { expect, it } from "vitest";
++import css from "../src/styles.css?raw";
++
++const darkQuery = "@media (prefers-color-scheme: dark)";
++
++/** The custom properties set in a block of CSS. */
++function variables(block: string): Record<string, string> {
++  const found: Record<string, string> = {};
++  for (const [, name, value] of block.matchAll(/(--[\w-]+):\s*(#[0-9a-fA-F]{6})\s*;/g)) {
++    if (name !== undefined && value !== undefined) found[name] = value;
++  }
++  return found;
++}
++
++const lightPart = css.slice(0, css.indexOf(darkQuery));
++const darkPart = css.slice(css.indexOf(darkQuery));
++const light = variables(lightPart);
++const dark = { ...light, ...variables(darkPart) };
++
++/** A color from the stylesheet, or a failure naming the missing variable. */
++function color(colors: Record<string, string>, name: string): string {
++  const value = colors[name];
++  if (value === undefined) throw new Error(`${name} is not set in src/styles.css`);
++  return value;
++}
++
++function luminance(hex: string): number {
++  const [r = 0, g = 0, b = 0] = [1, 3, 5].map((i) => {
++    const channel = parseInt(hex.slice(i, i + 2), 16) / 255;
++    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
++  });
++  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
++}
++
++function contrast(a: string, b: string): number {
++  const [lighter = 0, darker = 0] = [luminance(a), luminance(b)].sort((x, y) => y - x);
++  return (lighter + 0.05) / (darker + 0.05);
++}
++
++it("declares both color schemes so the browser's own controls follow the device", () => {
++  expect(css).toMatch(/color-scheme:\s*light dark;/);
++});
++
++it.each([
++  ["light", light],
++  ["dark", dark],
++])("keeps text readable in %s mode", (_, colors) => {
++  const pairs: [string, string][] = [
++    ["--text", "--page"],
++    ["--text", "--surface"],
++    ["--muted", "--page"],
++    ["--muted", "--surface"],
++    ["--warning", "--page"],
++    ["--on-accent", "--accent"],
++  ];
++  for (const [text, background] of pairs) {
++    const ratio = contrast(color(colors, text), color(colors, background));
++    expect(ratio, `${text} on ${background}`).toBeGreaterThanOrEqual(4.5);
++  }
++});
++
++it("only changes colors in dark mode, not the light palette", () => {
++  expect(Object.keys(variables(darkPart)).length).toBeGreaterThan(0);
++  expect(color(light, "--page")).toBe("#f6f4ef");
++  expect(color(light, "--surface")).toBe("#ffffff");
++});
+diff --git a/vite.config.ts b/vite.config.ts
+index e4da13e..94af695 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -7,5 +7,6 @@ export default defineConfig({
+     environment: "jsdom",
+     include: ["test/**/*.test.{ts,tsx}"],
+     setupFiles: ["test/setup.ts"],
++    css: { include: [/styles\.css/] },
+   },
+ });

@@ -1,0 +1,185 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index cf66bf5..48356ad 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -10,6 +10,7 @@ import {
+   type Book,
+   type Filter,
+ } from "./books.ts";
++import { downloadCsv } from "./download.ts";
+ import { toDay } from "./dates.ts";
+ import { FilterBar } from "./FilterBar.tsx";
+ import { loadBooks, onSavedElsewhere, saveBooks } from "./storage.ts";
+@@ -39,6 +40,15 @@ export function App() {
+       <header>
+         <h1>Reading list</h1>
+         <p role="status">{summarize(books)}</p>
++        <button
++          type="button"
++          disabled={books.length === 0}
++          onClick={() => {
++            downloadCsv(books);
++          }}
++        >
++          Export CSV
++        </button>
+       </header>
+       {!saved && <p role="alert">Your browser did not save the last change.</p>}
+       <AddBookForm
+diff --git a/src/books.ts b/src/books.ts
+index ae6dcb2..8bbe22d 100644
+--- a/src/books.ts
++++ b/src/books.ts
+@@ -51,6 +51,24 @@ export function summarize(books: Book[]): string {
+   return `${count(books.length, "book")}, ${finished} finished, ${count(pagesRead, "page")} read`;
+ }
+ 
++/** Every book as CSV with a header row. Cells that a spreadsheet would run as a formula get a leading apostrophe. */
++export function toCsv(books: Book[]): string {
++  const header = ["title", "author", "pages", "pages read", "finished on"];
++  const rows = books.map((book) => [
++    book.title,
++    book.author,
++    String(book.pages),
++    String(book.pagesRead),
++    book.finishedOn ?? "",
++  ]);
++  return [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
++}
++
++function csvCell(value: string): string {
++  const safe = /^[=+\-@]/.test(value) ? `'${value}` : value;
++  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
++}
++
+ function count(amount: number, noun: string): string {
+   return `${amount.toLocaleString("en")} ${noun}${amount === 1 ? "" : "s"}`;
+ }
+diff --git a/src/download.ts b/src/download.ts
+new file mode 100644
+index 0000000..503d991
+--- /dev/null
++++ b/src/download.ts
+@@ -0,0 +1,16 @@
++import { toCsv, type Book } from "./books.ts";
++
++/** Downloads the given books as reading-list.csv. A leading byte order Excel needs to read accented letters. */
++export function downloadCsv(books: Book[]): void {
++  const file = new Blob(["\uFEFF", toCsv(books)], { type: "text/csv;charset=utf-8" });
++  const url = URL.createObjectURL(file);
++  const link = document.createElement("a");
++  link.href = url;
++  link.download = "reading-list.csv";
++  document.body.append(link);
++  link.click();
++  link.remove();
++  setTimeout(() => {
++    URL.revokeObjectURL(url);
++  }, 0);
++}
+diff --git a/test/App.test.tsx b/test/App.test.tsx
+index 6f7afca..8523ebf 100644
+--- a/test/App.test.tsx
++++ b/test/App.test.tsx
+@@ -146,3 +146,41 @@ it("says when a change was not saved", async () => {
+   await add("Emma", "Jane Austen", "474");
+   expect(screen.getByRole("alert").textContent).toBe("Your browser did not save the last change.");
+ });
++
++it("disables export until there is a book", async () => {
++  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Export CSV" }).disabled).toBe(true);
++  await add("Emma", "Jane Austen", "474");
++  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Export CSV" }).disabled).toBe(
++    false,
++  );
++});
++
++it("downloads every book as reading-list.csv, whatever filter is on", async () => {
++  await add("Emma", "Jane Austen", "474");
++  await add("Dune", "Frank Herbert", "612");
++  await setPagesRead("Dune", "20");
++  await user.click(screen.getByRole("button", { name: "Finished" }));
++
++  const files: Blob[] = [];
++  const names: string[] = [];
++  vi.spyOn(URL, "createObjectURL").mockImplementation((file) => {
++    files.push(file as Blob);
++    return "blob:reading-list";
++  });
++  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
++  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
++    this: HTMLAnchorElement,
++  ) {
++    names.push(this.download);
++  });
++
++  await user.click(screen.getByRole("button", { name: "Export CSV" }));
++
++  expect(names).toEqual(["reading-list.csv"]);
++  expect(files).toHaveLength(1);
++  // Keep the byte order mark in the decoded text so the test sees the bytes the file holds.
++  const bytes = await files[0]?.arrayBuffer();
++  expect(new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes)).toBe(
++    "\uFEFFtitle,author,pages,pages read,finished on\r\nEmma,Jane Austen,474,0,\r\nDune,Frank Herbert,612,20,\r\n",
++  );
++});
+diff --git a/test/books.test.ts b/test/books.test.ts
+index 4f4cd8f..c910beb 100644
+--- a/test/books.test.ts
++++ b/test/books.test.ts
+@@ -5,6 +5,7 @@ import {
+   setPagesRead,
+   statusOf,
+   summarize,
++  toCsv,
+   visibleBooks,
+   type Book,
+ } from "../src/books.ts";
+@@ -110,3 +111,47 @@ describe("summarize", () => {
+     expect(summarize([book({ pagesRead: 1 })])).toBe("1 book, 0 finished, 1 page read");
+   });
+ });
++
++describe("toCsv", () => {
++  it("writes a header row and one line per book", () => {
++    const books = [
++      book({ pagesRead: 100 }),
++      book({
++        id: 2,
++        title: "Dune",
++        author: "Frank Herbert",
++        pages: 612,
++        pagesRead: 612,
++        finishedOn: today,
++      }),
++    ];
++    expect(toCsv(books)).toBe(
++      [
++        "title,author,pages,pages read,finished on",
++        "Emma,Jane Austen,474,100,",
++        `Dune,Frank Herbert,612,612,${today}`,
++        "",
++      ].join("\r\n"),
++    );
++  });
++
++  it("quotes titles with commas, quotes and line breaks", () => {
++    const csv = toCsv([book({ title: 'Say "Hi", then\nleave\r\nnow' })]);
++    const header = "title,author,pages,pages read,finished on\r\n";
++    expect(csv.slice(header.length)).toBe(
++      '"Say ""Hi"", then\nleave\r\nnow",Jane Austen,474,0,\r\n',
++    );
++  });
++
++  it.each(["=", "+", "-", "@"])(
++    "stops a title that starts with %s running as a formula",
++    (start) => {
++      const csv = toCsv([book({ title: `${start}2+3`, author: `${start}cmd` })]);
++      expect(csv.split("\r\n")[1]).toBe(`'${start}2+3,'${start}cmd,474,0,`);
++    },
++  );
++
++  it("writes only the header for an empty list", () => {
++    expect(toCsv([])).toBe("title,author,pages,pages read,finished on\r\n");
++  });
++});

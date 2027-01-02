@@ -1,0 +1,299 @@
+diff --git a/src/App.tsx b/src/App.tsx
+index cf66bf5..8b3ade1 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -5,20 +5,24 @@ import {
+   addBook,
+   removeBook,
+   setPagesRead,
++  sortBooks,
+   summarize,
+   visibleBooks,
+   type Book,
+   type Filter,
++  type SortKey,
+ } from "./books.ts";
+ import { toDay } from "./dates.ts";
+ import { FilterBar } from "./FilterBar.tsx";
+-import { loadBooks, onSavedElsewhere, saveBooks } from "./storage.ts";
++import { SortSelect } from "./SortSelect.tsx";
++import { loadBooks, loadSortKey, onSavedElsewhere, saveBooks, saveSortKey } from "./storage.ts";
+ 
+ export function App() {
+   const [books, setBooks] = useState(loadBooks);
+   const [filter, setFilter] = useState<Filter>("all");
++  const [order, setOrder] = useState<SortKey>(loadSortKey);
+   const [saved, setSaved] = useState(true);
+-  const visible = visibleBooks(books, filter);
++  const visible = sortBooks(visibleBooks(books, filter), order);
+ 
+   // Every save writes the whole list, so an old copy here would erase another tab's changes.
+   useEffect(
+@@ -47,6 +51,13 @@ export function App() {
+         }}
+       />
+       <FilterBar filter={filter} onChange={setFilter} />
++      <SortSelect
++        order={order}
++        onChange={(next) => {
++          setOrder(next);
++          saveSortKey(next);
++        }}
++      />
+       {visible.length === 0 ? (
+         <p className="empty">{books.length === 0 ? "Add your first book." : "No books here."}</p>
+       ) : (
+diff --git a/src/SortSelect.tsx b/src/SortSelect.tsx
+new file mode 100644
+index 0000000..70d48c4
+--- /dev/null
++++ b/src/SortSelect.tsx
+@@ -0,0 +1,33 @@
++import type { SortKey } from "./books.ts";
++
++const orders: { value: SortKey; label: string }[] = [
++  { value: "added", label: "Date added" },
++  { value: "title", label: "Title" },
++  { value: "author", label: "Author" },
++  { value: "progress", label: "Progress" },
++];
++
++interface Props {
++  order: SortKey;
++  onChange: (order: SortKey) => void;
++}
++
++export function SortSelect({ order, onChange }: Props) {
++  return (
++    <label className="sort">
++      Order
++      <select
++        value={order}
++        onChange={(event) => {
++          onChange(event.target.value as SortKey);
++        }}
++      >
++        {orders.map(({ value, label }) => (
++          <option key={value} value={value}>
++            {label}
++          </option>
++        ))}
++      </select>
++    </label>
++  );
++}
+diff --git a/src/books.ts b/src/books.ts
+index ae6dcb2..d1e8862 100644
+--- a/src/books.ts
++++ b/src/books.ts
+@@ -41,6 +41,23 @@ export function setPagesRead(books: Book[], id: number, pagesRead: number, today
+   });
+ }
+ 
++export const sortKeys = ["added", "title", "author", "progress"] as const;
++export type SortKey = (typeof sortKeys)[number];
++
++/** Returns a new list in the chosen order. Books that tie keep the order they were added. */
++export function sortBooks(books: Book[], key: SortKey): Book[] {
++  const compare = comparers[key];
++  return [...books].sort(compare);
++}
++
++const comparers: Record<SortKey, (a: Book, b: Book) => number> = {
++  added: () => 0,
++  title: (a, b) => a.title.localeCompare(b.title, "en", { sensitivity: "base" }),
++  author: (a, b) => a.author.localeCompare(b.author, "en", { sensitivity: "base" }),
++  // Compares a.pagesRead / a.pages with b.pagesRead / b.pages without division, so ties are exact.
++  progress: (a, b) => b.pagesRead * a.pages - a.pagesRead * b.pages,
++};
++
+ export function visibleBooks(books: Book[], filter: Filter): Book[] {
+   return filter === "all" ? books : books.filter((book) => statusOf(book) === filter);
+ }
+diff --git a/src/storage.ts b/src/storage.ts
+index 7a41440..52f584c 100644
+--- a/src/storage.ts
++++ b/src/storage.ts
+@@ -1,6 +1,27 @@
+-import type { Book } from "./books.ts";
++import { sortKeys, type Book, type SortKey } from "./books.ts";
+ 
+ const key = "reading-list";
++const sortKey = "reading-list-sort";
++
++/** Returns the saved order, or date added when nothing valid is saved. */
++export function loadSortKey(): SortKey {
++  try {
++    const saved: unknown = JSON.parse(localStorage.getItem(sortKey) ?? '"added"');
++    return sortKeys.find((option) => option === saved) ?? "added";
++  } catch {
++    return "added";
++  }
++}
++
++/** Returns false when the browser refuses to save the order. */
++export function saveSortKey(order: SortKey): boolean {
++  try {
++    localStorage.setItem(sortKey, JSON.stringify(order));
++    return true;
++  } catch {
++    return false;
++  }
++}
+ 
+ /** Returns the saved books, leaving out anything that is not a valid book. */
+ export function loadBooks(): Book[] {
+diff --git a/test/App.test.tsx b/test/App.test.tsx
+index 6f7afca..e4b731a 100644
+--- a/test/App.test.tsx
++++ b/test/App.test.tsx
+@@ -92,6 +92,54 @@ it("filters by status", async () => {
+   expect(screen.getByText("No books here.")).toBeDefined();
+ });
+ 
++async function chooseOrder(order: string) {
++  await user.selectOptions(screen.getByRole("combobox", { name: "Order" }), order);
++}
++
++it("orders the list by title, author, progress or date added", async () => {
++  await add("Emma", "Jane Austen", "474");
++  await add("Dune", "Frank Herbert", "612");
++  await add("Carrie", "Stephen King", "199");
++  await setPagesRead("Dune", "300");
++  await setPagesRead("Carrie", "20");
++
++  expect(shownBooks()).toEqual(["Emma", "Dune", "Carrie"]);
++
++  await chooseOrder("Title");
++  expect(shownBooks()).toEqual(["Carrie", "Dune", "Emma"]);
++
++  await chooseOrder("Author");
++  expect(shownBooks()).toEqual(["Dune", "Emma", "Carrie"]);
++
++  await chooseOrder("Progress");
++  expect(shownBooks()).toEqual(["Dune", "Carrie", "Emma"]);
++
++  await chooseOrder("Date added");
++  expect(shownBooks()).toEqual(["Emma", "Dune", "Carrie"]);
++});
++
++it("applies the order together with the status filter", async () => {
++  await add("Emma", "Jane Austen", "474");
++  await add("Dune", "Frank Herbert", "612");
++  await add("Carrie", "Stephen King", "199");
++  await setPagesRead("Emma", "10");
++  await setPagesRead("Carrie", "20");
++
++  await user.click(screen.getByRole("button", { name: "Reading" }));
++  await chooseOrder("Title");
++  expect(shownBooks()).toEqual(["Carrie", "Emma"]);
++});
++
++it("keeps the chosen order after a reload", async () => {
++  await add("Emma", "Jane Austen", "474");
++  await add("Dune", "Frank Herbert", "612");
++  await chooseOrder("Title");
++  cleanup();
++  render(<App />);
++  expect(shownBooks()).toEqual(["Dune", "Emma"]);
++  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Order" }).value).toBe("title");
++});
++
+ it("removes a book", async () => {
+   await add("Emma", "Jane Austen", "474");
+   await add("Dune", "Frank Herbert", "612");
+diff --git a/test/books.test.ts b/test/books.test.ts
+index 4f4cd8f..c73f131 100644
+--- a/test/books.test.ts
++++ b/test/books.test.ts
+@@ -3,6 +3,7 @@ import {
+   addBook,
+   removeBook,
+   setPagesRead,
++  sortBooks,
+   statusOf,
+   summarize,
+   visibleBooks,
+@@ -97,6 +98,47 @@ describe("visibleBooks", () => {
+   });
+ });
+ 
++describe("sortBooks", () => {
++  const emma = book({ id: 1, title: "emma", author: "Jane Austen", pages: 100, pagesRead: 10 });
++  const dune = book({ id: 2, title: "Dune", author: "frank Herbert", pages: 400, pagesRead: 300 });
++  const abc = book({ id: 3, title: "Abc", author: "Zadie Smith", pages: 50, pagesRead: 25 });
++  const books = [emma, dune, abc];
++
++  it("keeps the order the books were added for date added", () => {
++    expect(sortBooks(books, "added")).toEqual([emma, dune, abc]);
++  });
++
++  it("sorts titles from A to Z, ignoring capitals", () => {
++    expect(sortBooks(books, "title")).toEqual([abc, dune, emma]);
++  });
++
++  it("sorts authors from A to Z, ignoring capitals", () => {
++    // "frank Herbert" < "Jane Austen" < "Zadie Smith" when capitals are ignored.
++    expect(sortBooks(books, "author")).toEqual([dune, emma, abc]);
++  });
++
++  it("puts the largest share of pages read first", () => {
++    // Shares: emma 10%, dune 75%, abc 50%.
++    expect(sortBooks(books, "progress")).toEqual([dune, abc, emma]);
++  });
++
++  it("keeps books that tie in the order they were added", () => {
++    const first = book({ id: 1, title: "Same", author: "A", pages: 10, pagesRead: 5 });
++    const second = book({ id: 2, title: "same", author: "a", pages: 20, pagesRead: 10 });
++    const third = book({ id: 3, title: "Same", author: "A", pages: 4, pagesRead: 2 });
++    const tied = [first, second, third];
++    expect(sortBooks(tied, "title")).toEqual(tied);
++    expect(sortBooks(tied, "author")).toEqual(tied);
++    expect(sortBooks(tied, "progress")).toEqual(tied);
++  });
++
++  it("returns a new list and leaves the original alone", () => {
++    const copy = [...books];
++    sortBooks(books, "title");
++    expect(books).toEqual(copy);
++  });
++});
++
+ describe("summarize", () => {
+   it("counts books, finished books and pages", () => {
+     const books = [
+diff --git a/test/storage.test.ts b/test/storage.test.ts
+index 08f0dd0..621a71c 100644
+--- a/test/storage.test.ts
++++ b/test/storage.test.ts
+@@ -1,6 +1,6 @@
+ import { afterEach, describe, expect, it, vi } from "vitest";
+ import type { Book } from "../src/books.ts";
+-import { loadBooks, saveBooks } from "../src/storage.ts";
++import { loadBooks, loadSortKey, saveBooks, saveSortKey } from "../src/storage.ts";
+ 
+ const emma: Book = {
+   id: 1,
+@@ -46,6 +46,22 @@ describe("loadBooks", () => {
+   });
+ });
+ 
++describe("loadSortKey", () => {
++  it("starts with date added", () => {
++    expect(loadSortKey()).toBe("added");
++  });
++
++  it("returns what was saved", () => {
++    expect(saveSortKey("progress")).toBe(true);
++    expect(loadSortKey()).toBe("progress");
++  });
++
++  it.each(["by-magic", "", "null", '"TITLE"'])("falls back to date added for %j", (data) => {
++    localStorage.setItem("reading-list-sort", data);
++    expect(loadSortKey()).toBe("added");
++  });
++});
++
+ describe("saveBooks", () => {
+   it("reports when the browser refuses", () => {
+     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {

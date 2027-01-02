@@ -1,0 +1,291 @@
+diff --git a/package.json b/package.json
+index c2866ed..3b951c9 100644
+--- a/package.json
++++ b/package.json
+@@ -17,6 +17,7 @@
+     "format:check": "prettier --check ."
+   },
+   "dependencies": {
++    "@tanstack/react-hotkeys": "^1.1.0",
+     "react": "^19.3.1",
+     "react-dom": "^19.3.1"
+   },
+diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml
+index a19fd49..a1a7ede 100644
+--- a/pnpm-lock.yaml
++++ b/pnpm-lock.yaml
+@@ -185,6 +185,9 @@ importers:
+ 
+   .:
+     dependencies:
++      '@tanstack/react-hotkeys':
++        specifier: ^1.1.0
++        version: 1.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+       react:
+         specifier: ^19.3.1
+         version: 19.3.1
+@@ -523,6 +526,17 @@ packages:
+   '@rolldown/pluginutils@1.1.2':
+     resolution: {integrity: sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA==}
+ 
++  '@tanstack/hotkeys@1.1.0':
++    resolution: {integrity: sha512-p3/D+XIgHS3x3JVD6zD14z13INQsBoPAzIMkB8byrp1uLKxg5PIy2dLthC2foq6ZXTWHv3gRI6TTfVewJQA9Gw==}
++    engines: {node: '>=20'}
++
++  '@tanstack/react-hotkeys@1.1.0':
++    resolution: {integrity: sha512-jG1hB+4OCkh/um9PKasiJH2YxCX/nSSKeN7LXISSNzcLQ/D2dFzcDsKaUGhZdSBRAxOUrAbTKiMXRlN4lcBUvQ==}
++    engines: {node: '>=20'}
++    peerDependencies:
++      react: '>=18.0.0'
++      react-dom: '>=18.0.0'
++
+   '@testing-library/dom@10.4.2':
+     resolution: {integrity: sha512-yzr2S9HyAIdhz2/6qHgbs665Q7PKVcDF05vsOlHPxG1mo36gKVesdYVeDLnXgfjJ03CrKRk08knc6+E/9m8v2Q==}
+     engines: {node: '>=18'}
+@@ -1671,6 +1685,14 @@ snapshots:
+ 
+   '@rolldown/pluginutils@1.1.2': {}
+ 
++  '@tanstack/hotkeys@1.1.0': {}
++
++  '@tanstack/react-hotkeys@1.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
++    dependencies:
++      '@tanstack/hotkeys': 1.1.0
++      react: 19.3.1
++      react-dom: 19.3.1(react@19.3.1)
++
+   '@testing-library/dom@10.4.2':
+     dependencies:
+       '@babel/code-frame': 7.29.20
+diff --git a/src/AddBookForm.tsx b/src/AddBookForm.tsx
+index ad4ca9e..9a0423d 100644
+--- a/src/AddBookForm.tsx
++++ b/src/AddBookForm.tsx
+@@ -1,10 +1,22 @@
+-import { useState, type SubmitEvent } from "react";
++import { useRef, useState, type SubmitEvent } from "react";
++import { useHotkey } from "@tanstack/react-hotkeys";
+ import type { NewBook } from "./books.ts";
+ 
++export const addBookHotkey = "Alt+N";
++
+ const empty = { title: "", author: "", pages: "" };
+ 
+ export function AddBookForm({ onAdd }: { onAdd: (book: NewBook) => void }) {
+   const [fields, setFields] = useState(empty);
++  const titleInput = useRef<HTMLInputElement>(null);
++  // Typing in another field must not stop this shortcut, so it does not yield to inputs.
++  useHotkey(
++    addBookHotkey,
++    () => {
++      titleInput.current?.focus();
++    },
++    { ignoreInputs: false },
++  );
+   const title = fields.title.trim();
+   const author = fields.author.trim();
+ 
+@@ -20,6 +32,7 @@ export function AddBookForm({ onAdd }: { onAdd: (book: NewBook) => void }) {
+       <label>
+         Title
+         <input
++          ref={titleInput}
+           required
+           value={fields.title}
+           onChange={(event) => {
+diff --git a/src/App.tsx b/src/App.tsx
+index cf66bf5..9bc0195 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -12,6 +12,7 @@ import {
+ } from "./books.ts";
+ import { toDay } from "./dates.ts";
+ import { FilterBar } from "./FilterBar.tsx";
++import { KeyboardShortcuts } from "./KeyboardShortcuts.tsx";
+ import { loadBooks, onSavedElsewhere, saveBooks } from "./storage.ts";
+ 
+ export function App() {
+@@ -40,6 +41,7 @@ export function App() {
+         <h1>Reading list</h1>
+         <p role="status">{summarize(books)}</p>
+       </header>
++      <KeyboardShortcuts />
+       {!saved && <p role="alert">Your browser did not save the last change.</p>}
+       <AddBookForm
+         onAdd={(book) => {
+diff --git a/src/FilterBar.tsx b/src/FilterBar.tsx
+index 2166a9d..dee1082 100644
+--- a/src/FilterBar.tsx
++++ b/src/FilterBar.tsx
+@@ -1,10 +1,13 @@
++import { useHotkeys } from "@tanstack/react-hotkeys";
+ import type { Filter } from "./books.ts";
+ 
+-const filters: { value: Filter; label: string }[] = [
+-  { value: "all", label: "All" },
+-  { value: "to-read", label: "To read" },
+-  { value: "reading", label: "Reading" },
+-  { value: "finished", label: "Finished" },
++export type FilterHotkey = "Alt+1" | "Alt+2" | "Alt+3" | "Alt+4";
++
++export const filters: { value: Filter; label: string; hotkey: FilterHotkey }[] = [
++  { value: "all", label: "All", hotkey: "Alt+1" },
++  { value: "to-read", label: "To read", hotkey: "Alt+2" },
++  { value: "reading", label: "Reading", hotkey: "Alt+3" },
++  { value: "finished", label: "Finished", hotkey: "Alt+4" },
+ ];
+ 
+ interface Props {
+@@ -13,6 +16,15 @@ interface Props {
+ }
+ 
+ export function FilterBar({ filter, onChange }: Props) {
++  useHotkeys(
++    filters.map(({ value, hotkey }) => ({
++      hotkey,
++      callback: () => {
++        onChange(value);
++      },
++    })),
++  );
++
+   return (
+     <div className="filters" role="group" aria-label="Show">
+       {filters.map(({ value, label }) => (
+diff --git a/src/KeyboardShortcuts.tsx b/src/KeyboardShortcuts.tsx
+new file mode 100644
+index 0000000..0ce2dae
+--- /dev/null
++++ b/src/KeyboardShortcuts.tsx
+@@ -0,0 +1,29 @@
++import { useFormatForDisplay } from "@tanstack/react-hotkeys";
++import { addBookHotkey } from "./AddBookForm.tsx";
++import { filters, type FilterHotkey } from "./FilterBar.tsx";
++
++/** Lists the shortcuts with the key names this system uses, such as Option on a Mac. */
++export function KeyboardShortcuts() {
++  const formatForDisplay = useFormatForDisplay();
++  const format = (hotkey: typeof addBookHotkey | FilterHotkey) =>
++    formatForDisplay(hotkey, { useSymbols: false });
++
++  return (
++    <section className="shortcuts" aria-label="Keyboard shortcuts">
++      <dl>
++        <dt>
++          <kbd>{format(addBookHotkey)}</kbd>
++        </dt>
++        <dd>Move to the title field to add a book</dd>
++        {filters.map(({ label, hotkey }) => (
++          <div key={hotkey}>
++            <dt>
++              <kbd>{format(hotkey)}</kbd>
++            </dt>
++            <dd>Show {label.toLowerCase()} books</dd>
++          </div>
++        ))}
++      </dl>
++    </section>
++  );
++}
+diff --git a/test/shortcuts.test.tsx b/test/shortcuts.test.tsx
+new file mode 100644
+index 0000000..a1b4e5b
+--- /dev/null
++++ b/test/shortcuts.test.tsx
+@@ -0,0 +1,96 @@
++import { cleanup, render, screen, within } from "@testing-library/react";
++import userEvent, { type UserEvent } from "@testing-library/user-event";
++import { afterEach, beforeEach, expect, it } from "vitest";
++import { App } from "../src/App.tsx";
++
++let user: UserEvent;
++
++beforeEach(() => {
++  user = userEvent.setup();
++  render(<App />);
++});
++
++afterEach(() => {
++  Reflect.deleteProperty(navigator, "platform");
++});
++
++async function add(title: string, author: string, pages: string) {
++  const form = within(screen.getByRole("form", { name: "Add a book" }));
++  await user.type(form.getByLabelText("Title"), title);
++  await user.type(form.getByLabelText("Author"), author);
++  await user.type(form.getByLabelText("Pages"), pages);
++  await user.click(form.getByRole("button", { name: "Add book" }));
++}
++
++function shownBooks() {
++  return screen.queryAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
++}
++
++it("moves the focus to the title field with Alt+N", async () => {
++  await user.click(document.body);
++  await user.keyboard("{Alt>}n{/Alt}");
++  expect(document.activeElement).toBe(screen.getByLabelText("Title"));
++});
++
++it("moves the focus to the title field with Alt+N while typing in another field", async () => {
++  await user.type(screen.getByLabelText("Author"), "Jane");
++  await user.keyboard("{Alt>}n{/Alt}");
++  expect(document.activeElement).toBe(screen.getByLabelText("Title"));
++});
++
++it("adds a book after moving there with Alt+N", async () => {
++  await user.keyboard("{Alt>}n{/Alt}");
++  await user.keyboard("Emma");
++  await user.tab();
++  await user.keyboard("Jane Austen");
++  await user.tab();
++  await user.keyboard("474");
++  await user.keyboard("{Enter}");
++  expect(shownBooks()).toEqual(["Emma"]);
++});
++
++it.each([
++  ["Alt+1", "All"],
++  ["Alt+2", "To read"],
++  ["Alt+3", "Reading"],
++  ["Alt+4", "Finished"],
++])("%s chooses the %s filter", async (key, label) => {
++  await add("Emma", "Jane Austen", "474");
++  await add("Dune", "Frank Herbert", "612");
++  await user.click(
++    screen.getByRole("listitem", { name: "Dune" }).querySelector("button") as HTMLElement,
++  );
++  await user.keyboard(`{Alt>}${key.slice(-1)}{/Alt}`);
++  expect(screen.getByRole("button", { name: label, pressed: true })).toBeDefined();
++});
++
++it("shows the list at once when Alt+1 to Alt+4 change the filter", async () => {
++  await add("Emma", "Jane Austen", "474");
++  await add("Dune", "Frank Herbert", "612");
++
++  await user.keyboard("{Alt>}3{/Alt}");
++  expect(screen.getByText("No books here.")).toBeDefined();
++  await user.keyboard("{Alt>}2{/Alt}");
++  expect(shownBooks()).toEqual(["Emma", "Dune"]);
++  await user.keyboard("{Alt>}4{/Alt}");
++  expect(screen.getByText("No books here.")).toBeDefined();
++  await user.keyboard("{Alt>}1{/Alt}");
++  expect(shownBooks()).toEqual(["Emma", "Dune"]);
++});
++
++it("lists the shortcuts with Alt on this system", () => {
++  const list = within(screen.getByRole("region", { name: "Keyboard shortcuts" }));
++  expect(list.getByText("Alt+N")).toBeDefined();
++  expect(list.getByText("Alt+1")).toBeDefined();
++  expect(list.getByText("Alt+4")).toBeDefined();
++  expect(list.queryByText(/Option/)).toBeNull();
++});
++
++it("lists the shortcuts with Option on a Mac", () => {
++  cleanup();
++  Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
++  render(<App />);
++  const list = within(screen.getByRole("region", { name: "Keyboard shortcuts" }));
++  expect(list.getByText("Option+N")).toBeDefined();
++  expect(list.getByText("Option+1")).toBeDefined();
++});
