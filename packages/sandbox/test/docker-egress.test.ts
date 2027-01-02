@@ -193,6 +193,22 @@ it("reaches the model with a key that is nowhere in the sandbox", async () => {
   expect(await docker("top", ref.id, "-eo", "pid,args")).not.toContain(KEY);
 });
 
+it("cuts a sandbox off for good, also for what already runs in it", async () => {
+  const ref = await create();
+  const again = `for (;;) { try { await (async () => { ${ASK_MODEL} })(); } catch {} }`;
+  const argv = ["node", "-e", `(async () => { ${again} })()`];
+  const working = { idempotencyKey: randomUUID(), argv, maxSeconds: 60 };
+  await provider.exec(ref, working);
+  await expect.poll(() => keys.length, { timeout: 20_000 }).toBeGreaterThan(0);
+
+  provider.cutOff(ref);
+  await expect.poll(() => node(ref, ASK_MODEL), { timeout: 20_000 }).toContain("ECONNREFUSED");
+  const sent = keys.length;
+  // Another call would join it to the proxy again, if that were still allowed.
+  expect(await run(ref, ["sh", "-c", "sleep 2; echo still here"])).toBe("still here");
+  expect(keys.length).toBe(sent);
+});
+
 it("gives a sandbox only what its own spec lists, whatever its snapshot came from", async () => {
   const first = await create();
   const source = await provider.snapshot(first);

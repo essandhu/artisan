@@ -150,6 +150,8 @@ type Network = SandboxSpec["network"];
 export class DockerSandboxProvider implements SandboxProvider {
   readonly #proxy: EgressProxy;
   readonly #wires = new Map<string, Wire>();
+  /** The ids of sandboxes that may not use the proxy any more. */
+  readonly #cutOff = new Set<string>();
   /** By the sandbox's id. These never change. */
   readonly #facts = new Map<string, Facts>();
   /** Where Node is in each sandbox, by its id. */
@@ -310,6 +312,15 @@ export class DockerSandboxProvider implements SandboxProvider {
     };
   }
 
+  /**
+   * Closes a sandbox's only way out, until it is gone. What runs in it goes on, but can reach
+   * nothing and so spend nothing. Only this provider knows of it, and not one made after a restart.
+   */
+  cutOff(ref: SandboxRef): void {
+    this.#cutOff.add(ref.id);
+    this.#wires.get(ref.id)?.close();
+  }
+
   async destroy(ref: SandboxRef): Promise<void> {
     for (const preview of this.#previews) if (preview.sandboxId === ref.id) preview.close();
     this.#wires.get(ref.id)?.close();
@@ -468,6 +479,7 @@ export class DockerSandboxProvider implements SandboxProvider {
   async #joinProxy(ref: SandboxRef): Promise<Network | undefined> {
     const { network } = await this.#requireAlive(ref);
     if (!network) return undefined;
+    if (this.#cutOff.has(ref.id)) return network;
     let wire = this.#wires.get(ref.id);
     if (!wire) {
       wire = this.#layWire(ref, network);

@@ -13,7 +13,7 @@ import { useEmptyDatabase } from "../../../packages/db/test/test-database.ts";
 import { PretendApi, runs, says } from "../../../packages/runner/test/pretend-api.ts";
 import { docker, TEST_IMAGE } from "../../../packages/sandbox/test/docker.ts";
 import { searchForKeys } from "../dev/key-search.ts";
-import { setUp, startReal, type RealOptions } from "../dev/real-program.ts";
+import { endingAfter, setUp, startReal, type RealOptions } from "../dev/real-program.ts";
 import { pretendGitHub } from "./github.ts";
 import { createOrigin } from "./origin.ts";
 import { useRuns } from "./runs.ts";
@@ -160,6 +160,34 @@ it("turns an issue into a pull request, and finds no key where the agent works",
     for (const server of [api, github, served]) server.close();
     await origin.remove();
     await rm(folder, { recursive: true });
+  }
+});
+
+it("lets nothing in a sandbox out while it is searched, and then ends it", async () => {
+  const provider = new DockerSandboxProvider();
+  const ref = await provider.create({
+    source: { kind: "image", name: TEST_IMAGE },
+    resources: { cpus: 1, memoryGb: 1 },
+    network: { allowedHosts: ["example.com"], injectedCredentials: [] },
+    ...{ maxMinutes: 5, idempotencyKey: randomUUID() },
+  });
+  // As an agent would that goes on after it was told to stop. The proxy refuses this address.
+  const ask = `require("http").request({ port: 3128, method: "CONNECT", path: "other.example:443" })
+    .on("connect", ({ statusCode }) => { console.log(statusCode); process.exit(); })
+    .on("error", ({ code }) => console.log(code)).end()`;
+  const answer = () => docker("exec", "--user=1000", ref.id, "timeout", "5", "node", "-e", ask);
+  let isSearched = false;
+  try {
+    expect(await answer()).toBe("403");
+    const sandboxes = endingAfter(provider, async () => {
+      await expect.poll(answer, { timeout: 20_000 }).toBe("ECONNREFUSED");
+      isSearched = true;
+    });
+    await sandboxes.destroy(ref);
+    expect(isSearched).toBe(true);
+    await expect(docker("inspect", ref.id)).rejects.toThrow();
+  } finally {
+    await provider.destroy(ref);
   }
 });
 

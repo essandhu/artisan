@@ -16,6 +16,7 @@ import {
   ClaudeBriefWriter,
   secretOf,
   type Credential,
+  type DockerSandboxProvider,
   type EgressProxyOptions,
 } from "@artisan/sandbox";
 import { Pool } from "pg";
@@ -164,15 +165,19 @@ export async function setUp(
   await plane.addRepo("first-start", repo);
 }
 
-/** The same sandboxes, but each ends only after `work`. */
-function endingAfter(
-  sandboxes: SandboxProvider,
+/**
+ * The same sandboxes, but each ends only after `work`. Until then it is cut off, because an agent
+ * that did not stop when it was told to could go on spending.
+ */
+export function endingAfter(
+  sandboxes: DockerSandboxProvider,
   work: (ref: SandboxRef) => Promise<void>,
 ): SandboxProvider {
   return new Proxy(sandboxes, {
     get(target, name: keyof SandboxProvider) {
       if (name === "destroy") {
         return async (ref: SandboxRef) => {
+          target.cutOff(ref);
           await work(ref);
           await target.destroy(ref);
         };
