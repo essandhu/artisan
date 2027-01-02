@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "pnpm --filter @artisan/web dev",
     "dev:fake": "node apps/control-plane/dev/start-fake.ts",
+    "dev:real": "node apps/control-plane/dev/start-real.ts",
     "try:model": "node packages/sandbox/dev/try-model.ts",
     "try:lookup": "node packages/sandbox/dev/try-lookup.ts",
     "try:brief": "node packages/sandbox/dev/try-brief.ts",

@@ -1,39 +1,27 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir, userInfo } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import {
-  GitCode,
-  RunLookups,
-  RunTranscripts,
-  startControlPlane,
-  type ControlPlane,
-} from "@artisan/control-plane";
-import type { Integrator, TokenCounts } from "@artisan/core";
+import { startControlPlane, type ControlPlane } from "@artisan/control-plane";
+import type { Integrator } from "@artisan/core";
 import {
   inTransaction,
   migrate,
-  modelLedger,
   readRun,
   readRunEvents,
   recordRunEvent,
   type RepoView,
 } from "@artisan/db";
-import { ClaudeAgentRunner, findPrivate, RecordingRunner } from "@artisan/runner";
-import {
-  ClaudeWebReader,
-  DockerSandboxProvider,
-  EgressProxy,
-  type Credential,
-  type EgressProxyOptions,
-} from "@artisan/sandbox";
+import type { Credential, EgressProxyOptions } from "@artisan/sandbox";
 import { Pool } from "pg";
 
 import { git } from "../src/code/git.ts";
 import { hash } from "../src/code/repo-copies.ts";
 import { noIssues, PlainBriefWriter } from "./plain-brief-writer.ts";
+import { realParts } from "./real-parts.ts";
+import { dollars, report, saveResult, type RunResult } from "./run-results.ts";
 
 export interface Trial {
   /** Names its files. */
@@ -67,32 +55,13 @@ export interface TrialOptions {
   signal?: AbortSignal;
 }
 
-export interface TrialResult {
-  name: string;
-  status: string;
-  /** Why the run paused, if it did. */
-  why?: string;
-  attempts: {
-    outcome: string;
-    requests: number;
-    microUsd: number;
-    tokens: TokenCounts;
-  }[];
-  /** What may be private in the recording, if there is one. */
-  private: string[] | null;
-}
-
 const userId = "you";
 const REPO_ID = "trial";
-/** From "Models and cost" in docs/design.md, for a task of 40 steps with Claude Haiku 5.5. */
-const ESTIMATE = { microUsd: 50_000, steps: 40 };
-const dollars = (microUsd: number) => `$${(microUsd / 1_000_000).toFixed(4)}`;
-
 /**
  * Sends real agents to work on a repo, one run after the other, in Docker sandboxes that reach the
  * model through the egress proxy. Opens no pull request: it writes the changes to a file instead.
  */
-export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<TrialResult[]> {
+export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<RunResult[]> {
   const { databaseUrl, repo, url, credential, outside, model, image, folder, say, signal } =
     options;
   await mkdir(folder, { recursive: true });
@@ -107,23 +76,15 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
     },
     openPullRequest: () => Promise.resolve({ number: 1, url: "https://example.com/pull/1" }),
   };
-  const ledger = modelLedger(pool);
-  const reader = new ClaudeWebReader({ credential, ...(outside && { outside }) });
-  const sandboxes = new DockerSandboxProvider(
-    new EgressProxy({
-      credentials: { model: credential },
-      ledger,
-      lookups: new RunLookups({ database: pool, ledger, reader }),
-      ...(outside && { outside }),
-    }),
-  );
-  const code = new GitCode({
-    ...{ sandboxes, database: pool, folder: copies },
-    ...(url !== undefined && { url: () => url }),
+  const { runner, code, ...parts } = realParts({
+    ...{
+      pool,
+      credential,
+      image,
+      code: { folder: copies, ...(url !== undefined && { url: () => url }) },
+    },
+    ...(outside && { outside }),
   });
-  const runner = new RecordingRunner(
-    new ClaudeAgentRunner({ sandboxes, transcripts: new RunTranscripts(pool) }),
-  );
   try {
     await migrate(pool);
     await pool.query(
@@ -139,19 +100,10 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
     const total = await leftInAll(pool, options.totalMicroUsd);
     const leftovers = await stopLeftovers(pool);
     const plane = await startControlPlane({
-      ...{ databaseUrl, runner, sandboxes, code, integrator, model },
+      ...{ databaseUrl, runner, code, integrator, model, ...parts },
       // The issue is the brief, so that only the agent is tried here.
       briefWriter: new PlainBriefWriter(),
       issues: noIssues,
-      sandbox: {
-        source: { kind: "image", name: image },
-        resources: { cpus: 2, memoryGb: 4 },
-      },
-      agentNetwork: {
-        allowedHosts: [],
-        injectedCredentials: [{ name: "model", host: "api.anthropic.com" }],
-        canLookUp: true,
-      },
       checkNetwork: { allowedHosts: repo.allowedHosts },
     });
     try {
@@ -160,7 +112,7 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
         say("\nStopping a run that was not finished last time.");
         await follow(pool, runId, say, () => Promise.resolve());
       }
-      const results: TrialResult[] = [];
+      const results: RunResult[] = [];
       for (const { name, issue, limitMicroUsd, minutes = 30 } of trials) {
         if (signal?.aborted) break;
         current = name;
@@ -175,21 +127,8 @@ export async function tryAgent(trials: Trial[], options: TrialOptions): Promise<
           if (signal?.aborted) await plane.stopRun(`${runId}/stop`, { runId, userId });
         });
 
-        const events = await readRunEvents(pool, runId);
-        // There is none if no agent ever started, and why the run paused says more then.
-        const recording = runner.recordingOf(issue.title, events);
-        if (recording) {
-          await writeFile(join(folder, `${name}.json`), `${JSON.stringify(recording, null, 2)}\n`);
-        }
-        const paused = events.findLast((event) => event.type === "run.paused");
-        const result: TrialResult = {
-          name,
-          status: (await readRun(pool, runId)).status,
-          ...(paused && { why: `${paused.payload.reason}: ${paused.payload.explanation}` }),
-          attempts: await readCosts(pool, runId),
-          private: recording ? findPrivate(recording, [userInfo().username, homedir()]) : null,
-        };
-        report(result, say);
+        const result = await saveResult({ pool, runner, runId, name, folder, title: issue.title });
+        report(result, model, say);
         results.push(result);
       }
       return results;
@@ -266,43 +205,4 @@ async function follow(
     await check();
     await delay(200);
   }
-}
-
-async function readCosts(pool: Pool, runId: string): Promise<TrialResult["attempts"]> {
-  const { rows } = await pool.query<TrialResult["attempts"][number]>(
-    `select attempt.outcome, count(request.id)::int as requests,
-       coalesce(sum(coalesce(micro_usd, max_micro_usd)), 0)::float8 as "microUsd",
-       json_build_object(
-         'input', coalesce(sum((request.tokens->>'input')::int), 0),
-         'output', coalesce(sum((request.tokens->>'output')::int), 0),
-         'cacheRead', coalesce(sum((request.tokens->>'cacheRead')::int), 0),
-         'cacheWrite', coalesce(sum((request.tokens->>'cacheWrite')::int), 0)) as tokens
-     from attempt
-     left join model_request request
-       on request.run_id = attempt.run_id and request.attempt_id = attempt.id
-     where attempt.run_id = $1 and attempt.task_id is not null
-     group by attempt.id, attempt.outcome, attempt.started_at order by attempt.started_at`,
-    [runId],
-  );
-  return rows;
-}
-
-function report(
-  { name, status, why, attempts, private: found }: TrialResult,
-  say: (line: string) => void,
-): void {
-  say(`  Ended as ${status}${why === undefined ? "" : ` (${why})`}`);
-  for (const { outcome, requests, microUsd, tokens } of attempts) {
-    const estimate = (ESTIMATE.microUsd * requests) / ESTIMATE.steps;
-    say(
-      `  Agent: ${outcome}, ${dollars(microUsd)} for ${String(requests)} requests. ` +
-        `The design's estimate for as many is ${dollars(estimate)}.`,
-    );
-    const counts = Object.entries(tokens).map(([kind, count]) => `${kind} ${String(count)}`);
-    say(`  Tokens: ${counts.join(", ")}`);
-  }
-  if (!found) return;
-  const isClean = found.length === 0;
-  say(isClean ? `  Nothing private was found in ${name}.json.` : `  LOOK at ${name}.json first:`);
-  for (const what of found) say(`    It has ${what}`);
 }

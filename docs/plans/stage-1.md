@@ -166,7 +166,6 @@ Task 12 was split into four parts on January 1, 2027, which are done in order. H
   - Built, and tested with a pretend API, a pretend GitHub and a writer that obeys a hidden instruction ([decision 29](../decisions/0029-images-files-and-issues.md)).
   - For private repos, the GitHub App needs read access to issues. The user has to add that to the app on GitHub, and accept it where the app is installed. Public repos work without it.
   - Also fixed three small findings from the review of 12a: characters that start a new line in some programs are now written as codes in the draft's request, a key given as plain text is now removed from whatever is stored, and the recorded time of a draft is no longer less than it can take.
-  - Nothing outside the tests makes a `GitHubIssues` yet. The program that task 15 uses needs one.
   - The review left two findings, which were fixed in a pull request of their own. They only happened when a real agent opened an image or a PDF that its run was given, and cost time or money but no stored data:
     - A transcript was lost after the agent opened a large PDF, so the next agent started afresh. The SDK keeps each file twice as base64, which could pass the limit of 10 MB or look like a secret by chance. Images and PDFs are now searched only for the harness's own keys, and a transcript may have 64 MB ([details](https://github.com/essandhu/artisan/pull/27#discussion_r5118333756)).
     - The egress proxy gave up after 30 seconds when a request was counted, also while it was still being sent. On a slow connection, an agent that opened large files could get stuck. The 30 seconds now begin once the request is sent. Sending has a limit that grows with its size, and ends when the agent stops waiting ([details](https://github.com/essandhu/artisan/pull/27#discussion_r5118333812)).
@@ -196,7 +195,7 @@ Task 12 was split into four parts on January 1, 2027, which are done in order. H
   - Needs: 13a
   - Done when: failing checks block the pull request, a retry finds the existing one instead of opening another, and a push to main is refused.
   - At the end, the user creates the app, adds a rule on the sample app's `main`, and runs `pnpm try:github`, which opens a small real pull request, tries again, and confirms the rule. It uses no model. Tried on January 1, 2027 (UTC), on Windows: it opened one pull request, found the same one again, and found the rule on main.
-  - Nothing outside the tests and that command makes a `GitHubApp` or a `GitHubIntegrator` yet. The program that task 15 uses needs both. `pnpm try:agent` from task 11c opens no pull request.
+  - `pnpm dev:real` from task 15a opens pull requests too. `pnpm try:agent` from task 11c opens none.
 
 - [x] **14. App preview.** Show the sandbox's running app inside the live view, in a sandboxed frame on a separate origin.
   - Needs: 7a, 8
@@ -212,14 +211,24 @@ Task 12 was split into four parts on January 1, 2027, which are done in order. H
 
 ### Finish
 
-- [ ] **15. Full run.** Turn a real issue in the sample app into a pull request and check all three "done when" items for the stage. Also run the same few issues with and without web lookup, to see how much it helps.
+Task 15 is split into two pull requests. The user agreed the plan for both on January 1, 2027, with limits of $4 in all: $2 for each program.
+
+- [x] **15a. The real program.** Start everything real behind the web app with `pnpm dev:real`, and search the sandbox of an agent at work for the real keys ([decision 33](../decisions/0033-real-program.md)).
   - Needs: 11c, 11d, 12d, 13b, 14, 14b, and fixes for the two findings listed under 12b
+  - Done when: a test with a pretend model and a pretend GitHub takes an issue to a pull request with the same program, and the search finds a key in each place where one is put.
+  - The preview command for the sample app was tried in a Docker sandbox. No real model has used this program yet.
+
+- [ ] **15b. Full run, and with and without web lookup.** Turn a real issue in the sample app into a pull request and check all three "done when" items for the stage. Also run the same few issues with and without web lookup, to see how much it helps.
+  - Needs: 15a
   - Done when: the evidence is saved in the repo with private content removed, and measured costs replace the estimates in the design, and the results with and without web lookup are compared.
+  - With `pnpm dev:real` and Claude Sonnet 5.6, the user takes issue 2 to a pull request, with one comment on the preview. Then issue 4 gets a limit of $0.30, to see a real model stopped. Issue 1 stays open, because later stages need its bug. Estimated at $0.55.
+  - `pnpm try:compare` runs issues 3, 5, 6 and 9 with Claude Haiku 5.5, each twice with lookup and twice without. Issue 9 needs a library that is recent and little known. The brief, the code and the limit of $0.40 a run stay the same. It opens no pull requests, so the one for issue 2 is not merged before this is done. Estimated at $0.85.
+  - It stops after a lookup that goes over its limit, or whose cost is not known. So all of task 15 can cost about $9.50 at worst ([decision 27](../decisions/0027-web-reader.md)).
   - See how often agents look things up. Only then decide whether a person should be able to approve each lookup first ([decision 27](../decisions/0027-web-reader.md)).
-  - Spends tokens.
+  - Spends tokens: agreed as above. Ask again before each paid run.
 
 - [ ] **16. Provider trial.** Run the same small job on Vercel Sandbox and E2B, comparing the points listed in the [design](../design.md#stages).
-  - Needs: 15
+  - Needs: 15b
   - Done when: a new decision file names the choice, with the measurements behind it.
   - May cost money: agree an amount first.
 
@@ -233,7 +242,7 @@ Work through tasks 1 to 4 one at a time, because everything else depends on them
 | 8, then 9a, then 9b | 7b, then 7c |
 | 11a, 11b, 11c, 11d, with 13a, then 13b | 14, then 14b |
 
-Tasks 12a to 12d, 15 and 16 are best done alone.
+Tasks 12a to 12d, 15a, 15b and 16 are best done alone.
 
 ## First after stage 1
 
