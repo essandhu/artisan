@@ -1,0 +1,71 @@
+import type { Notebook } from "./notebook.ts";
+
+/** What the report reads of a round. */
+interface Round {
+  secondsToFirstCommand: number;
+  secondsToInstall: number;
+  secondsToCheck: number;
+  cpuSeconds: number;
+  jobSeconds: number;
+  listPrice: number;
+  snapshots: { kind: string; secondsToTake: number; secondsToFirstCommand: number }[];
+}
+
+/** One line for each thing measured, as a Markdown table. */
+export function report(title: string, notes: Notebook["notes"]): string[] {
+  const rounds = Object.entries(notes.parts).flatMap(([name, part]) =>
+    name.startsWith("round ") && "result" in part ? [part.result as Round] : [],
+  );
+  const kinds = new Set(rounds.flatMap(({ snapshots }) => snapshots.map(({ kind }) => kind)));
+  const rows: [string, string][] = [
+    ["Rounds that passed", String(rounds.length)],
+    ["Seconds to a first command", spread(rounds.map((round) => round.secondsToFirstCommand))],
+    ["Seconds to install", spread(rounds.map((round) => round.secondsToInstall))],
+    ["Seconds to check", spread(rounds.map((round) => round.secondsToCheck))],
+    ["Seconds for the whole job", spread(rounds.map((round) => round.jobSeconds))],
+    ["CPU seconds for the whole job", spread(rounds.map((round) => round.cpuSeconds))],
+    [
+      "List price of the whole job, in dollars",
+      spread(
+        rounds.map((round) => round.listPrice),
+        5,
+      ),
+    ],
+    ...[...kinds].flatMap((kind): [string, string][] => {
+      const of = rounds.flatMap(({ snapshots }) => snapshots.filter((one) => one.kind === kind));
+      return [
+        [`Seconds to take a snapshot (${kind})`, spread(of.map((one) => one.secondsToTake))],
+        [
+          `Seconds from a snapshot to a first command (${kind})`,
+          spread(of.map((one) => one.secondsToFirstCommand)),
+        ],
+      ];
+    }),
+    ...Object.entries(notes.parts).flatMap(([name, part]): [string, string][] => {
+      if ("error" in part) return [[name, `FAILED: ${part.error.replace(/\s+/g, " ")}`]];
+      return name.startsWith("round ") ? [] : [[name, JSON.stringify(part.result)]];
+    }),
+    [
+      "Sandbox hours in all",
+      (notes.sandboxes.reduce((sum, { seconds }) => sum + seconds, 0) / 3600).toFixed(2),
+    ],
+  ];
+  return [
+    `| ${title} | Measured |`,
+    "| --- | --- |",
+    ...rows.map(([name, value]) => `| ${name} | ${value.replaceAll("|", "\\|")} |`),
+  ];
+}
+
+/** The median, and the lowest and highest. */
+function spread(values: number[], digits = 1): string {
+  const sorted = values.toSorted((a, b) => a - b);
+  const low = sorted[Math.floor((sorted.length - 1) / 2)];
+  const high = sorted[Math.ceil((sorted.length - 1) / 2)];
+  const [first, last] = [sorted[0], sorted.at(-1)];
+  if (low === undefined || high === undefined || first === undefined || last === undefined) {
+    return "nothing measured";
+  }
+  const say = (value: number) => value.toFixed(digits);
+  return `${say((low + high) / 2)} (${say(first)} to ${say(last)})`;
+}
