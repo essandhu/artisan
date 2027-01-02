@@ -11,7 +11,14 @@ import {
   type SandboxNetworkOpts,
 } from "e2b";
 
-import { CPUS, MEMORY_GB, type TrialHost, type TrialNetwork, type TrialSandbox } from "./host.ts";
+import {
+  CPUS,
+  MEMORY_GB,
+  SnapshotRefused,
+  type TrialHost,
+  type TrialNetwork,
+  type TrialSandbox,
+} from "./host.ts";
 import { secondsSince } from "./notebook.ts";
 import { required } from "./required.ts";
 
@@ -192,14 +199,22 @@ function asTrialSandbox(sandbox: Sandbox, afterwards: () => Promise<void>): Tria
     async write(path, content) {
       await sandbox.files.write(path, new Blob([Uint8Array.from(content)]));
     },
-    snapshot: async (kind) =>
-      (
-        await sandbox.createSnapshot({
+    async snapshot(kind) {
+      try {
+        const { snapshotId } = await sandbox.createSnapshot({
           name: `${SNAPSHOT_PREFIX}${randomBytes(8).toString("hex")}`,
           mode: kind === "files" ? "filesystem" : "full",
           requestTimeoutMs: SNAPSHOT_MS,
-        })
-      ).snapshotId,
+        });
+        return snapshotId;
+      } catch (error) {
+        // How the library passes on a 400, as for a kind that is not turned on for the account.
+        if (error instanceof Error && error.message.startsWith("400:")) {
+          throw new SnapshotRefused(error.message, { cause: error });
+        }
+        throw error;
+      }
+    },
     async destroy() {
       await sandbox.kill();
       await afterwards();

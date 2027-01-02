@@ -4,8 +4,14 @@ import { fileURLToPath } from "node:url";
 import { removeSecrets } from "@artisan/core";
 
 import { startApart } from "./apart.ts";
-import type { Finished, TrialHost, TrialNetwork, TrialSandbox } from "./host.ts";
-import { secondsSince, SnapshotRefused, type Notebook } from "./notebook.ts";
+import {
+  SnapshotRefused,
+  type Finished,
+  type TrialHost,
+  type TrialNetwork,
+  type TrialSandbox,
+} from "./host.ts";
+import { secondsSince, type Notebook } from "./notebook.ts";
 import type { StandIn } from "./stand-in.ts";
 
 /** The small job: a repo with a change in it, which is installed and checked. */
@@ -40,6 +46,13 @@ export interface TrialOptions {
 
 const APP = "/workspace/app";
 const ROUND_SECONDS = 15 * 60;
+
+/** All parts that a host can have, in order. */
+export const partNames = (rounds: number): string[] => [
+  "images",
+  ...Array.from({ length: rounds }, (_, index) => `round ${String(index + 1)}`),
+  ...["reattach", "key", "forward", "docker", "ends by itself"],
+];
 
 /** Does every part that is not done yet. Returns the names of those that failed. */
 export async function tryHost(options: TrialOptions): Promise<string[]> {
@@ -231,24 +244,33 @@ function reattach({ host, hostModule, notebook }: TrialOptions): Promise<unknown
       if (!result.commandWentOn) {
         throw new Error(`${host.name} ended the command when its connection was cut`);
       }
-      const { linesBeforeTheCut, whileRunning, afterEnd } = result;
-      if ("error" in whileRunning) {
-        throw new Error(`The command could not be picked up again: ${whileRunning.error}`);
-      }
-      if (whileRunning.exitCode !== STRANGE_CODE) {
+      const problems = [
+        ["While it ran", problemOf(result.whileRunning)],
+        ["After it had ended", problemOf(result.afterEnd)],
+      ].flatMap(([when, problem]) => (problem === undefined ? [] : [`${when ?? ""}: ${problem}.`]));
+      if (problems.length > 0) {
+        // The file does not make up for it here, but it counts when the host is chosen.
         throw new Error(
-          `The command was picked up with exit code ${String(whileRunning.exitCode)} ` +
-            `and not ${String(STRANGE_CODE)}`,
+          `Not all of a command's output came through to the process that picked it up. ` +
+            `${problems.join(" ")} A file that the command wrote in the sandbox was complete.`,
         );
       }
-      // Artisan can read such a file by itself, so this does not rule a host out.
-      const outcome =
-        whileRunning.missing === 0
-          ? "No line was lost"
-          : `LINES WERE LOST: ${String(whileRunning.missing)} of ${String(LINES)}. ` +
-            "The file in the sandbox was complete";
-      return { outcome, linesBeforeTheCut, whileRunning, afterEnd };
+      return result;
     });
+}
+
+function problemOf(heard: Heard | { error: string }): string | undefined {
+  if ("error" in heard) return `it could not be picked up (${heard.error})`;
+  if (heard.missing > 0) {
+    return (
+      `${String(heard.missing)} of ${String(LINES)} lines were lost, ` +
+      `and the first to arrive was ${heard.firstLine === null ? "none" : String(heard.firstLine)}`
+    );
+  }
+  if (heard.exitCode !== STRANGE_CODE) {
+    return `it gave exit code ${String(heard.exitCode)} and not ${String(STRANGE_CODE)}`;
+  }
+  return undefined;
 }
 
 const linesIn = (text: string) => [...text.matchAll(/^line (\d+)$/gm)].map(([, n]) => Number(n));

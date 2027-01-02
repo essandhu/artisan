@@ -18,10 +18,16 @@ interface Snapshot {
   kind: string;
   secondsToTake: number;
   secondsToFirstCommand: number;
+  secondsForNames?: number;
 }
 
 /** One line for each thing measured, as a Markdown table. */
-export function report(title: string, notes: Notebook["notes"]): string[] {
+export function report(
+  title: string,
+  notes: Notebook["notes"],
+  /** Those that are missing from the notes get a line too. */
+  partNames: string[] = [],
+): string[] {
   const rounds = Object.entries(notes.parts).flatMap(([name, part]) =>
     name.startsWith("round ") && "result" in part ? [part.result as Round] : [],
   );
@@ -69,12 +75,22 @@ export function report(title: string, notes: Notebook["notes"]): string[] {
           `Seconds from a snapshot to a first command (${kind})`,
           spread(of.map((one) => one.secondsToFirstCommand)),
         ],
+        [
+          `Of those seconds, for writing host names (${kind})`,
+          spread(
+            of.flatMap((one) => one.secondsForNames ?? []),
+            { none: "not needed" },
+          ),
+        ],
       ];
     }),
     ...Object.entries(notes.parts).flatMap(([name, part]): [string, string][] => {
       if ("error" in part) return [[name, `FAILED: ${part.error.replace(/\s+/g, " ")}`]];
       return name.startsWith("round ") ? [] : [[name, JSON.stringify(part.result)]];
     }),
+    ...partNames.flatMap((name): [string, string][] =>
+      name in notes.parts ? [] : [[name, "not tried"]],
+    ),
     [
       "Sandbox hours in all",
       (notes.sandboxes.reduce((sum, { seconds }) => sum + seconds, 0) / 3600).toFixed(2),

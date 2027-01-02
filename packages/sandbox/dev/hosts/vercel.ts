@@ -1,11 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import { APIError, Sandbox, Snapshot, type NetworkPolicy } from "@vercel/sandbox";
 
-import { runApart } from "./apart.ts";
+import { runApart, withFolder } from "./apart.ts";
 import { CPUS, MEMORY_GB, type TrialHost, type TrialNetwork, type TrialSandbox } from "./host.ts";
 import { required } from "./required.ts";
 
@@ -57,17 +54,14 @@ export function openHost(): TrialHost {
       const team = required("VERCEL_TEAM_SLUG");
       const image = `${registry}/${team}/${required("VERCEL_PROJECT_NAME")}/${IMAGE}`;
       // So that the token is not kept in Docker's own settings.
-      const settings = await mkdtemp(join(tmpdir(), "artisan-trial-docker-"));
-      const docker = ["--config", settings];
-      try {
+      await withFolder(async (settings) => {
+        const docker = ["--config", settings];
         const login = ["login", registry, "--username", account.teamId, "--password-stdin"];
         await runApart("docker", [...docker, ...login], account.token);
         await runApart("docker", ["tag", "artisan-agent", image]);
         say("Sending the agent's image to Vercel. This takes a few minutes.");
         await runApart("docker", [...docker, "push", "--quiet", image]);
-      } finally {
-        await rm(settings, { recursive: true, force: true });
-      }
+      });
       // Vercel still works on it after the push, and says so only when a sandbox is asked for.
       for (let minute = 0; ; minute += 0.5) {
         try {

@@ -1,18 +1,26 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { holdSecrets } from "@artisan/core";
 import { APIError, Sandbox as Vercel } from "@vercel/sandbox";
-import { Sandbox as E2b, Secret } from "e2b";
+import { Sandbox as E2b, SandboxError, Secret, TimeoutError } from "e2b";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { runApart } from "../dev/hosts/apart.ts";
 import { E2B_VARIABLES, e2bNetwork, openHost as openE2b } from "../dev/hosts/e2b.ts";
-import type { TrialHost, TrialSandbox, TrialSpec } from "../dev/hosts/host.ts";
+import {
+  SnapshotRefused,
+  type TrialHost,
+  type TrialSandbox,
+  type TrialSpec,
+} from "../dev/hosts/host.ts";
 import { Notebook } from "../dev/hosts/notebook.ts";
 import { report } from "../dev/hosts/report.ts";
+import { StandIn } from "../dev/hosts/stand-in.ts";
+import { partNames, tryHost } from "../dev/hosts/trial.ts";
 import { openHost as openVercel, VERCEL_VARIABLES, vercelPolicy } from "../dev/hosts/vercel.ts";
 
 // The limit and the clean-up keep the trial free. The trial itself is tested in
@@ -133,16 +141,21 @@ describe("the adapters of the real services, with their libraries replaced", () 
     ]);
   });
 
-  it("reads what Vercel counted also after a snapshot, which ends the sandbox", async () => {
+  it("deletes a sandbox on Vercel and reads what it counted, also after a snapshot has ended it", async () => {
     const one = {
       name: "one",
+      snapshot: vi.fn(() => Promise.resolve({ snapshotId: "snapshot-1" })),
       stop: () => Promise.reject(new Error("It has ended")),
-      delete: () => Promise.resolve(),
+      delete: vi.fn(() => Promise.resolve()),
     };
     vi.spyOn(Vercel, "create").mockResolvedValue(one as never);
     vi.spyOn(Vercel, "get").mockResolvedValue({ totalActiveCpuDurationMs: 8000 } as never);
     const made = await openVercel().create(spec(60));
+    await made.snapshot("files");
+    // In case nothing deletes it.
+    expect(one.snapshot).toHaveBeenCalledWith({ expiration: 24 * 3600_000 });
     expect(await made.destroy()).toEqual({ cpuSeconds: 8 });
+    expect(one.delete).toHaveBeenCalledOnce();
   });
 
   it("has E2B end a sandbox in time", async () => {
@@ -162,6 +175,31 @@ describe("the adapters of the real services, with their libraries replaced", () 
     vi.spyOn(Secret, "list").mockReturnValue(pages([]) as never);
     await openE2b().cleanUp();
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ query: { metadata } }));
+  });
+
+  it("ends a sandbox on E2B, and deletes the key that was made for it", async () => {
+    const kill = vi.fn(() => Promise.resolve(true));
+    const commands = { run: () => Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) };
+    vi.spyOn(E2b, "create").mockResolvedValue({ sandboxId: "one", kill, commands } as never);
+    const add = vi.spyOn(Secret, "create").mockResolvedValue({} as never);
+    const destroy = vi.spyOn(Secret, "destroy").mockResolvedValue(true);
+    const key = { host: "localhost", header: "x-api-key", value: "made-up" };
+    const made = await openE2b().create({ ...spec(60), network: { allow: [], inject: key } });
+    await made.destroy();
+    expect(kill).toHaveBeenCalledOnce();
+    expect(destroy.mock.calls.map(([name]) => name)).toEqual(add.mock.calls.map(([name]) => name));
+    expect(add).toHaveBeenCalledOnce();
+  });
+
+  it("takes only an answer of E2B for a refusal of a snapshot", async () => {
+    const createSnapshot = vi
+      .fn()
+      .mockRejectedValueOnce(new SandboxError("400: snapshot_filesystem_only_disabled"))
+      .mockRejectedValueOnce(new TimeoutError("The operation was aborted due to timeout"));
+    vi.spyOn(E2b, "create").mockResolvedValue({ sandboxId: "one", createSnapshot } as never);
+    const made = await openE2b().create(spec(60));
+    await expect(made.snapshot("files")).rejects.toBeInstanceOf(SnapshotRefused);
+    await expect(made.snapshot("files")).rejects.toBeInstanceOf(TimeoutError);
   });
 
   it("removes only what the trial made on Vercel, also when some of it has gone already", async () => {
@@ -252,19 +290,22 @@ it.concurrent.each<[how: string, signals: NodeJS.Signals[]]>([
   const program = `
     import { writeFileSync } from "node:fs";
     import { setTimeout } from "node:timers/promises";
-    import { startApart } from ${JSON.stringify(file("apart"))};
+    import { startApart, withFolder } from ${JSON.stringify(file("apart"))};
     import { endOnSignals } from ${JSON.stringify(file("signals"))};
     endOnSignals(new AbortController(), async () => {
       await setTimeout(200);
       writeFileSync("closed", "");
     });
     startApart("sh", ["-c", "sleep 2; echo late > late"]);
-    console.log("ready");`;
+    await withFolder(async (folder) => {
+      console.log(folder);
+      await setTimeout(60_000);
+    });`;
   const trial = spawn(process.execPath, ["--input-type=module-typescript", "-e", program], {
     cwd: own,
   });
   const closed = new Promise((resolve) => trial.on("close", resolve));
-  await new Promise((resolve) => trial.stdout.once("data", resolve));
+  const inFolder = await new Promise<Buffer>((resolve) => trial.stdout.once("data", resolve));
   for (const signal of signals) {
     trial.kill(signal);
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -272,6 +313,8 @@ it.concurrent.each<[how: string, signals: NodeJS.Signals[]]>([
   expect(await closed).toBe(1);
   await new Promise((resolve) => setTimeout(resolve, 2200));
   expect(await readdir(own)).toEqual(["closed"]);
+  // It can hold a token.
+  await expect(readdir(inFolder.toString().trim())).rejects.toThrow(/ENOENT/);
   await rm(own, { recursive: true });
 });
 
@@ -283,6 +326,58 @@ it("removes a secret that is cut in two from what a failed command said", async 
   const said = await runApart("sh", ["-c", script]).catch(String);
   expect(said).toContain("exit code 1");
   expect(said).not.toContain(secret.slice(-10));
+});
+
+it("makes the port private again however the program is ended", async () => {
+  const gh = `#!/bin/sh\necho "$4" >> ${join(folder, "ports")}\n`;
+  await writeFile(join(folder, "gh"), gh, { mode: 0o755 });
+  const ports = () => readFile(join(folder, "ports"), "utf8").catch(() => "");
+  const program = fileURLToPath(new URL("../dev/try-hosts.ts", import.meta.url));
+  const env = {
+    ...{ PATH: `${folder}:${process.env["PATH"] ?? ""}`, E2B_API_KEY: "made-up-".repeat(3) },
+    // It never gets further than the port, because this address does not exist.
+    ...{ CODESPACE_NAME: "none", GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: "invalid" },
+  };
+  for (const signals of [["SIGHUP"], ["SIGTERM"], ["SIGINT", "SIGINT"]] as const) {
+    await rm(join(folder, "ports"), { force: true });
+    const trial = spawn(process.execPath, [program, "--only", "e2b", "--port", "0"], {
+      ...{ cwd: folder, env },
+    });
+    const closed = new Promise((resolve) => trial.on("close", resolve));
+    await vi.waitFor(async () => {
+      expect(await ports()).toMatch(/^[1-9]\d*:public\n$/);
+    }, 10_000);
+    for (const signal of signals) trial.kill(signal);
+    await closed;
+    expect(await ports()).toMatch(/^(\d+):public\n(\1:private\n)+$/);
+  }
+}, 30_000);
+
+it("counts only the processor time of the job, not what the machine did before", async () => {
+  let reading = 0;
+  const run = (script: string) => {
+    // User time in hundredths of a second, before and after the job.
+    const stat = () => `cpu ${["50000", "50800"][reading++] ?? ""} 0 0 1 1 0 0 0\n100`;
+    const stdout = script.includes("/proc/stat") ? stat() : "";
+    return Promise.resolve({ code: 0, stdout, stderr: "" });
+  };
+  create.mockResolvedValue({ ...sandbox, run, write: () => Promise.resolve() });
+  try {
+    const notebook = await Notebook.open(host, join(folder, "notes.json"), 3600);
+    for (const name of partNames(1)) {
+      if (name !== "round 1") await notebook.part(name, () => Promise.resolve("done before"));
+    }
+    const nothing = new Uint8Array();
+    await tryHost({
+      host: { ...host, snapshotKinds: ["files"], price: () => 1 },
+      job: { code: nothing, change: nothing, installCommand: "", checkCommand: "", registry: "" },
+      ...{ notebook, rounds: 1, key: "", hostModule: "", standIn: new StandIn("", 1) },
+      ...{ standInUrl: "", say: () => undefined },
+    });
+    expect(notebook.notes.parts["round 1"]).toMatchObject({ result: { cpuSeconds: 8 } });
+  } finally {
+    create.mockResolvedValue(sandbox);
+  }
 });
 
 it("repeats only the parts that failed", async () => {
@@ -339,19 +434,22 @@ it("reports the median and the range of the rounds", () => {
   );
 });
 
-it("says which kind of snapshot was refused, and what the service itself counted", () => {
+it("says what was refused or not tried, and what the service itself counted", () => {
   const round = {
     ...{ secondsToFirstCommand: 1, secondsToInstall: 1, secondsToCheck: 1, secondsForNames: 0.5 },
     ...{ cpuSeconds: 7, countedCpuSeconds: 8, jobSeconds: 1, listPrice: 1 },
     snapshots: [
       { kind: "files", refused: "not turned on" },
-      { kind: "all", secondsToTake: 3, secondsToFirstCommand: 2 },
+      { kind: "all", secondsToTake: 3, secondsToFirstCommand: 2, secondsForNames: 0.7 },
     ],
   };
   const parts = { "round 1": { result: round } };
-  const lines = report("Any", { host: "Any", parts, sandboxes: [], snapshots: [] });
+  const notes = { host: "Any", parts, sandboxes: [], snapshots: [] };
+  const lines = report("Any", notes, ["round 1", "key"]);
   expect(lines).toContain("| Snapshot (files) | REFUSED in 1 of 1 rounds: not turned on |");
   expect(lines).toContain("| Seconds to take a snapshot (all) | 3.0 (3.0 to 3.0) |");
   expect(lines).toContain("| CPU seconds that the service counted | 8.0 (8.0 to 8.0) |");
+  expect(lines).toContain("| Of those seconds, for writing host names (all) | 0.7 (0.7 to 0.7) |");
+  expect(lines.filter((line) => line.includes("not tried"))).toEqual(["| key | not tried |"]);
   expect(lines).toContain("| Of the seconds to start, for writing host names | 0.5 (0.5 to 0.5) |");
 });

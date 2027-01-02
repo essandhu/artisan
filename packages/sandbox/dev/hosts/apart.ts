@@ -1,4 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { rmSync } from "node:fs";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { text } from "node:stream/consumers";
 
 import { removeSecrets } from "@artisan/core";
@@ -33,4 +37,19 @@ export async function runApart(command: string, args: string[], input = ""): Pro
     );
   }
   return stdout;
+}
+
+/** Gives `work` a folder that is removed in every case, also when `process.exit` ends the trial. */
+export async function withFolder<T>(work: (folder: string) => Promise<T>): Promise<T> {
+  const folder = await mkdtemp(join(tmpdir(), "artisan-trial-"));
+  const remove = () => {
+    rmSync(folder, { recursive: true, force: true });
+  };
+  process.once("exit", remove);
+  try {
+    return await work(folder);
+  } finally {
+    remove();
+    process.off("exit", remove);
+  }
 }

@@ -6,7 +6,13 @@ import { text } from "node:stream/consumers";
 import { setTimeout } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import type { Finished, TrialHost, TrialNetwork, TrialSandbox } from "../../dev/hosts/host.ts";
+import {
+  SnapshotRefused,
+  type Finished,
+  type TrialHost,
+  type TrialNetwork,
+  type TrialSandbox,
+} from "../../dev/hosts/host.ts";
 import { docker, TEST_IMAGE_WITH_GIT } from "../docker.ts";
 
 /** What can be wrong with a host. The trial has to notice each of them. */
@@ -22,6 +28,8 @@ export type Flaw =
   | "command ends early"
   | "output only from now on"
   | "cannot be picked up"
+  | "no output after the end"
+  | "gone after the end"
   | "another exit code"
   | "refusals get lost"
   | "answers get lost"
@@ -114,7 +122,11 @@ export function hostWith(settings: Settings): TrialHost {
     async follow(id, command, onOutput) {
       if (flaw === "cannot be picked up") throw new Error("No such command");
       const { stdout } = await execute(id, `wc -c < ${command}.out`);
-      const from = flaw === "output only from now on" ? Number(stdout) : 0;
+      const hasEnded = (await execute(id, `cat ${command}.code`)).code === 0;
+      if (hasEnded && flaw === "gone after the end") throw new Error("No such process");
+      const isSilent =
+        flaw === "output only from now on" || (hasEnded && flaw === "no output after the end");
+      const from = isSilent ? Number(stdout) : 0;
       const code = await followFiles(id, command, from, onOutput);
       return flaw === "another exit code" ? 0 : code;
     },
@@ -153,7 +165,7 @@ class PretendSandbox implements TrialSandbox {
 
   async snapshot(kind: string): Promise<string> {
     if (this.#settings.flaw === "no snapshot of files only" && kind === "files") {
-      throw new Error("400: snapshot_filesystem_only_disabled");
+      throw new SnapshotRefused("400: snapshot_filesystem_only_disabled");
     }
     if (this.#settings.flaw === "snapshot without a file") {
       await execute(this.id, "rm /workspace/app/number.txt", "root");

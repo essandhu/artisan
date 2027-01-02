@@ -8,7 +8,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { Notebook } from "../dev/hosts/notebook.ts";
 import { StandIn } from "../dev/hosts/stand-in.ts";
-import { tryHost, type Job } from "../dev/hosts/trial.ts";
+import { partNames, tryHost, type Job } from "../dev/hosts/trial.ts";
 import { docker, TEST_IMAGE_WITH_GIT } from "./docker.ts";
 import { hostWith, moduleFor, STAND_IN, type Flaw, type Settings } from "./hosts/pretend-host.ts";
 
@@ -39,7 +39,7 @@ afterAll(async () => {
   await rm(folder, { recursive: true, force: true });
 });
 
-const PARTS = ["images", "round 1", "reattach", "key", "forward", "docker", "ends by itself"];
+const PARTS = partNames(1);
 
 /** Does all parts, or only one on a host with a flaw. */
 async function run({ only, flaw, checkCommand }: RunOptions = {}) {
@@ -81,19 +81,20 @@ it.concurrent("does every part on a host that works, and leaves nothing behind",
     "round 1": { result: { user: "node", snapshots: [{ kind: "files" }] } },
     reattach: {
       result: {
-        outcome: "No line was lost",
         whileRunning: { firstLine: 1, missing: 0, repeated: 0, exitCode: 7 },
         afterEnd: { firstLine: 1, missing: 0, repeated: 0, exitCode: 7 },
       },
     },
     key: { result: { nodeWorks: true } },
   });
+  expect(Object.keys(notes.parts)).toEqual(PARTS);
   expect(failed).toEqual([]);
   expect(left).toBe(0);
   expect(notes.snapshots).toEqual([]);
   expect(JSON.stringify(notes)).not.toContain(KEY);
 });
 
+const LOST = /While it ran: \d+ of 200 lines were lost.* After it had .* file that .* was complete/;
 it.concurrent.each<[part: string, flaw: Flaw, says: RegExp]>([
   ["key", "key in a file", /key was found/],
   ["key", "key in shared memory", /key was found/],
@@ -106,6 +107,9 @@ it.concurrent.each<[part: string, flaw: Flaw, says: RegExp]>([
   ["forward", "answers get lost", /did not get the answer.*Bad gateway/s],
   ["reattach", "command ends early", /ended the command/],
   ["reattach", "cannot be picked up", /No such command/],
+  ["reattach", "output only from now on", LOST],
+  ["reattach", "no output after the end", /up\. After it had ended: 200 of 200 lines were lost/],
+  ["reattach", "gone after the end", /up\. After it had ended: .*No such process/],
   ["reattach", "another exit code", /exit code 0 and not 7/],
   ["ends by itself", "never ends", /Still running/],
 ])("fails %s on a host with this flaw: %s", async (only, flaw, says) => {
@@ -113,16 +117,6 @@ it.concurrent.each<[part: string, flaw: Flaw, says: RegExp]>([
   expect(failed).toEqual([only]);
   expect(notes.parts[only]).toEqual({ error: expect.stringMatching(says) as string });
   expect(left).toBe(0);
-});
-
-it.concurrent("counts the lines that a host does not repeat to the next process", async () => {
-  const { notes } = await run({ only: "reattach", flaw: "output only from now on" });
-  const { result } = notes.parts["reattach"] as {
-    result: { whileRunning: { firstLine: number; missing: number }; outcome: string };
-  };
-  expect(result.outcome).toMatch(/^LINES WERE LOST.*file in the sandbox was complete/);
-  expect(result.whileRunning.firstLine).toBeGreaterThan(1);
-  expect(result.whileRunning.missing).toBe(result.whileRunning.firstLine - 1);
 });
 
 it.concurrent("keeps a round when the host refuses only one kind of snapshot", async () => {

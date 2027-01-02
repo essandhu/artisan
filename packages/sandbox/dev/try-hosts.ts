@@ -14,14 +14,16 @@ import { Notebook } from "./hosts/notebook.ts";
 import { report } from "./hosts/report.ts";
 import { endOnSignals } from "./hosts/signals.ts";
 import { StandIn } from "./hosts/stand-in.ts";
-import { tryHost, type Job } from "./hosts/trial.ts";
+import { partNames, tryHost, type Job } from "./hosts/trial.ts";
 import { VERCEL_VARIABLES } from "./hosts/vercel.ts";
 
 const FOLDER = "trial-results/hosts";
-/** What was agreed: both free plans allow more than this. */
+/**
+ * What was agreed. At full load this would be 6 CPU hours, and Vercel's free plan has 5. Vercel then
+ * starts no more sandboxes, and charges nothing.
+ */
 const MAX_SECONDS = 3 * 3600;
 const ROUNDS = 5;
-const PORT = 8787;
 /** The commit and one of the changes of the runs in task 15. */
 const COMMIT = "da19dbba54e8509f0936e4183e8c27a18491fc48";
 const CHANGE = "../../../docs/results/stage-1/changes/issue-3-a.diff";
@@ -32,12 +34,15 @@ const HOSTS = {
 };
 
 const stop = new AbortController();
-let portMayBeOpen = false;
+/** The one that may be open to the internet. */
+let openedPort: number | undefined;
 let lastChange: Promise<unknown> = Promise.resolve();
 endOnSignals(stop, closePort);
 
 try {
-  const { values } = parseArgs({ options: { only: { type: "string" } } });
+  const { values } = parseArgs({
+    options: { only: { type: "string" }, port: { type: "string", default: "8787" } },
+  });
   const { only } = values;
   const names = (["vercel", "e2b"] as const).filter((name) => !only || name === only);
   if (names.length === 0) throw new Error("--only takes vercel or e2b");
@@ -55,12 +60,12 @@ try {
   const { CODESPACE_NAME: codespace, GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN: domain } =
     process.env;
   if (!codespace || !domain) throw new Error("Start this in a GitHub codespace");
-  const standInUrl = `https://${codespace}-${String(PORT)}.${domain}`;
   const key = `made-up-${randomBytes(24).toString("hex")}`;
   const standIn = new StandIn(key, 2);
-  await standIn.listen(PORT);
+  const port = await standIn.listen(Number(values.port));
+  const standInUrl = `https://${codespace}-${String(port)}.${domain}`;
   try {
-    await openPort(standInUrl);
+    await openPort(port, standInUrl);
     const job = await readJob();
     let failures = 0;
     for (const name of names) {
@@ -79,7 +84,7 @@ try {
       } finally {
         if (!(await notebook.tryCleanUp(console.log))) failures += 1;
       }
-      console.log(`\n${report(host.name, notebook.notes).join("\n")}\n`);
+      console.log(`\n${report(host.name, notebook.notes, partNames(ROUNDS)).join("\n")}\n`);
       console.log(
         `All of it is in ${file}. It holds no keys, but read it before others can see it.\n`,
       );
@@ -109,14 +114,20 @@ async function readJob(): Promise<Job> {
   };
 }
 
-async function setPort(visibility: "public" | "private"): Promise<void> {
+async function setPort(port: number, visibility: "public" | "private"): Promise<void> {
   const codespace = process.env["CODESPACE_NAME"] ?? "";
-  const port = `${String(PORT)}:${visibility}`;
   // One after the other, so that closing the port always has the last word.
   const change = lastChange.then(() =>
     promisify(execFile)(
       "gh",
-      ["codespace", "ports", "visibility", port, "--codespace", codespace],
+      [
+        "codespace",
+        "ports",
+        "visibility",
+        `${String(port)}:${visibility}`,
+        "--codespace",
+        codespace,
+      ],
       { timeout: 20_000 },
     ),
   );
@@ -125,19 +136,20 @@ async function setPort(visibility: "public" | "private"): Promise<void> {
 }
 
 async function closePort(): Promise<void> {
-  if (!portMayBeOpen) return;
-  await setPort("private").catch(() => {
-    console.log(`Close port ${String(PORT)} yourself, in the Ports tab.`);
+  const port = openedPort;
+  if (port === undefined) return;
+  await setPort(port, "private").catch(() => {
+    console.log(`Close port ${String(port)} yourself, in the Ports tab.`);
   });
-  portMayBeOpen = false;
+  openedPort = undefined;
 }
 
 /** Makes the stand-in reachable from the internet, and waits until it is. */
-async function openPort(url: string): Promise<void> {
-  portMayBeOpen = true;
-  await setPort("public").catch(() => {
+async function openPort(port: number, url: string): Promise<void> {
+  openedPort = port;
+  await setPort(port, "public").catch(() => {
     console.log(
-      `Open the Ports tab, right-click port ${String(PORT)}, and set Port Visibility to Public.`,
+      `Open the Ports tab, right-click port ${String(port)}, and set Port Visibility to Public.`,
     );
   });
   for (let second = 0; second < 300 && !stop.signal.aborted; second += 3) {
@@ -147,5 +159,5 @@ async function openPort(url: string): Promise<void> {
     if (text === "ready") return;
     await new Promise((resolve) => setTimeout(resolve, 3000));
   }
-  throw new Error(`Port ${String(PORT)} did not become public`);
+  throw new Error(`Port ${String(port)} did not become public`);
 }

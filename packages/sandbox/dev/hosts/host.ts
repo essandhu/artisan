@@ -43,6 +43,9 @@ export type TrialNetwork =
       forward?: { host: string; to: string };
     };
 
+/** The service answered that it does not take this kind of snapshot. A lost connection is not that. */
+export class SnapshotRefused extends Error {}
+
 export interface TrialSandbox {
   readonly id: string;
   /** How much of its start went into writing host names into it, on a host that needs that. */
@@ -50,6 +53,7 @@ export interface TrialSandbox {
   /** Runs a shell script to its end, also if it fails. */
   run(script: string, options?: { root?: boolean }): Promise<Finished>;
   write(path: string, content: Uint8Array): Promise<void>;
+  /** Throws `SnapshotRefused` if another kind may still work. */
   snapshot(kind: string): Promise<string>;
   /** Returns the CPU time that the service counted, if it says so. */
   destroy(): Promise<{ cpuSeconds?: number }>;

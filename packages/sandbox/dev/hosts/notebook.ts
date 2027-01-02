@@ -16,9 +16,6 @@ interface Notes {
   snapshots: string[];
 }
 
-/** The host gave no snapshot. That is a result, unlike an error in what comes after it. */
-export class SnapshotRefused extends Error {}
-
 /**
  * What one host's trial came to, saved after every step. Starting again skips the parts that are
  * done and tries the others once more. It also counts the time of all sandboxes, and lets none
@@ -109,10 +106,7 @@ export class Notebook {
     work: (id: string, secondsToTake: number) => Promise<T>,
   ): Promise<T> {
     const start = performance.now();
-    const id = await sandbox.snapshot(kind).catch((error: unknown) => {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new SnapshotRefused(removeSecrets(reason), { cause: error });
-    });
+    const id = await sandbox.snapshot(kind);
     const secondsToTake = secondsSince(start);
     this.notes.snapshots.push(id);
     await this.#save();
