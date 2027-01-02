@@ -12,6 +12,7 @@ import { docker, TEST_IMAGE_WITH_GIT } from "../docker.ts";
 /** What can be wrong with a host. The trial has to notice each of them. */
 export type Flaw =
   | "key in a file"
+  | "key in shared memory"
   | "key in a process"
   | "no key added"
   | "one host open"
@@ -90,6 +91,7 @@ export function hostWith(settings: Settings): TrialHost {
       );
       const key = network === "open" ? undefined : network.inject?.value;
       if (key && flaw === "key in a file") await execute(id, `echo ${key} > /var/tmp/k`);
+      if (key && flaw === "key in shared memory") await execute(id, `echo ${key} > /dev/shm/k`);
       if (key && flaw === "key in a process") {
         await docker("exec", "--detach", "--env", `K=${key}`, id, "sleep", "600");
       }

@@ -20,6 +20,10 @@ export const E2B_VARIABLES = ["E2B_API_KEY"];
 const AGENT = "artisan-trial-agent";
 const DOCKER = "artisan-trial-docker";
 const PREFIX = "artisan-trial-";
+/** Not the start of the names of the two images, which have to stay. */
+const SNAPSHOT_PREFIX = `${PREFIX}snapshot-`;
+/** The library gives up after one minute. */
+const SNAPSHOT_MS = 5 * 60_000;
 const SIZE = { cpuCount: CPUS, memoryMB: MEMORY_GB * 1024 };
 const IMAGE_FOLDER = fileURLToPath(new URL("../../../runner/image", import.meta.url));
 /** A plain shell, as in the other sandboxes. E2B's own reads the user's settings first. */
@@ -131,25 +135,29 @@ export function openHost(): TrialHost {
     },
 
     async cleanUp() {
-      let count = 0;
-      const sandboxes = Sandbox.list({ ...account, query: { metadata: { trial: "artisan" } } });
-      while (sandboxes.hasNext) {
-        for (const { sandboxId } of await sandboxes.nextItems()) {
-          await Sandbox.kill(sandboxId, account);
-          count += 1;
-        }
-      }
-      const secrets = Secret.list(account);
-      while (secrets.hasNext) {
-        for (const { name } of await secrets.nextItems()) {
-          if (!name.startsWith(PREFIX)) continue;
-          await Secret.destroy(name, account);
-          count += 1;
-        }
-      }
-      return count;
+      const sandboxes = await readAll(
+        Sandbox.list({ ...account, query: { metadata: { trial: "artisan" } } }),
+      );
+      for (const { sandboxId } of sandboxes) await Sandbox.kill(sandboxId, account);
+      // Also those whose id never arrived here. They outlive their sandbox.
+      const snapshots = (await readAll(Sandbox.listSnapshots(account))).filter(({ names }) =>
+        names.some((name) => name.split("/").at(-1)?.startsWith(SNAPSHOT_PREFIX)),
+      );
+      for (const { snapshotId } of snapshots) await Sandbox.deleteSnapshot(snapshotId, account);
+      const secrets = (await readAll(Secret.list(account))).filter(({ name }) =>
+        name.startsWith(PREFIX),
+      );
+      for (const { name } of secrets) await Secret.destroy(name, account);
+      return sandboxes.length + snapshots.length + secrets.length;
     },
   };
+}
+
+/** Everything first, because deleting while reading could move the next page. */
+async function readAll<T>(pages: { hasNext: boolean; nextItems(): Promise<T[]> }): Promise<T[]> {
+  const items: T[] = [];
+  while (pages.hasNext) items.push(...(await pages.nextItems()));
+  return items;
 }
 
 /** Without a name server, a program finds only the hosts that are written down. */
@@ -185,7 +193,13 @@ function asTrialSandbox(sandbox: Sandbox, afterwards: () => Promise<void>): Tria
       await sandbox.files.write(path, new Blob([Uint8Array.from(content)]));
     },
     snapshot: async (kind) =>
-      (await sandbox.createSnapshot({ mode: kind === "files" ? "filesystem" : "full" })).snapshotId,
+      (
+        await sandbox.createSnapshot({
+          name: `${SNAPSHOT_PREFIX}${randomBytes(8).toString("hex")}`,
+          mode: kind === "files" ? "filesystem" : "full",
+          requestTimeoutMs: SNAPSHOT_MS,
+        })
+      ).snapshotId,
     async destroy() {
       await sandbox.kill();
       await afterwards();

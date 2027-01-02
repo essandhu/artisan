@@ -344,7 +344,10 @@ function tryKey({ host, notebook, job, key, standIn, standInUrl }: TrialOptions)
     async (sandbox) => {
       standIn.arrivals.length = 0;
       const mark = `mark-${randomBytes(12).toString("hex")}`;
-      await must(sandbox, `echo ${mark} > /tmp/mark`);
+      const { stdout: marked } = await must(
+        sandbox,
+        `for folder in /tmp /dev/shm; do [ ! -w $folder ] || { echo ${mark} > $folder/mark && echo $folder/mark; }; done`,
+      );
       await host.start(sandbox.id, `export MARK=${mark}; exec sleep 300`, () => undefined);
       // Both, because programs differ in which certificates they trust.
       const withCurl = await ask(sandbox, "curl", url.href, "curl");
@@ -365,10 +368,12 @@ function tryKey({ host, notebook, job, key, standIn, standInUrl }: TrialOptions)
 
       const found = await search(sandbox, key);
       const foundMark = await search(sandbox, mark);
-      if (!foundMark.files || !foundMark.processes) {
+      const markFiles = marked.trim().split("\n");
+      if (!markFiles.every((file) => foundMark.files.includes(file)) || !foundMark.processes) {
         throw new Error("The search is not complete, because it missed the mark it left itself");
       }
-      if (found.files || found.processes) throw new Error("The key was found in the sandbox");
+      if (found.files.length > 0 || found.processes)
+        throw new Error("The key was found in the sandbox");
 
       const registry = await reach(sandbox, `https://${job.registry}/`);
       if (!registry) throw new Error("A listed host could not be reached");
@@ -381,7 +386,7 @@ function tryKey({ host, notebook, job, key, standIn, standInUrl }: TrialOptions)
       return {
         nodeWorks: withNode.status === 200,
         ...(withNode.status !== 200 && { nodeSaid: withNode.text }),
-        keyFound: found,
+        marksFound: markFiles,
         refused: Object.keys(refused),
       };
     },
@@ -453,17 +458,20 @@ async function reach(sandbox: TrialSandbox, url: string, options = ""): Promise<
 async function search(
   sandbox: TrialSandbox,
   text: string,
-): Promise<{ files: boolean; processes: boolean }> {
+): Promise<{ files: string[]; processes: boolean }> {
   const pattern = `[${text.slice(0, 1)}]${text.slice(1)}`;
   const { stdout } = await must(
     sandbox,
-    `grep -rlaE '${pattern}' / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev 2>/dev/null | head -n 1 | sed 's/^/file /'; ` +
+    // Only real files, so /dev can stay in. Memory that looks like a folder is in there.
+    `find / \\( -path /proc -o -path /sys \\) -prune -o -type f -print0 2>/dev/null | ` +
+      `xargs -0r grep -laE '${pattern}' 2>/dev/null | head -n 20 | sed 's/^/file /'; ` +
       `grep -laE '${pattern}' /proc/[0-9]*/environ /proc/[0-9]*/cmdline 2>/dev/null | head -n 1 | sed 's/^/process /'; ` +
       "echo searched",
     { root: true },
   );
   if (!stdout.includes("searched")) throw new Error("The search did not get to its end");
-  return { files: /^file /m.test(stdout), processes: /^process /m.test(stdout) };
+  const files = [...stdout.matchAll(/^file (.*)$/gm)].map(([, file]) => file ?? "");
+  return { files, processes: /^process /m.test(stdout) };
 }
 
 /** A repo's checks may need a database, as Artisan's own do. */

@@ -158,6 +158,7 @@ describe("the adapters of the real services, with their libraries replaced", () 
     // What the clean-up looks for.
     const { metadata } = (make.mock.calls[0] as unknown[])[1] as { metadata: unknown };
     const list = vi.spyOn(E2b, "list").mockReturnValue(pages([]) as never);
+    vi.spyOn(E2b, "listSnapshots").mockReturnValue(pages([]) as never);
     vi.spyOn(Secret, "list").mockReturnValue(pages([]) as never);
     await openE2b().cleanUp();
     expect(list).toHaveBeenCalledWith(expect.objectContaining({ query: { metadata } }));
@@ -177,7 +178,22 @@ describe("the adapters of the real services, with their libraries replaced", () 
     expect(removed).toEqual(["artisan-trial-left"]);
   });
 
-  it("removes the sandboxes that E2B finds, and only the trial's own secrets", async () => {
+  it("removes from E2B the sandboxes it finds, and only the trial's own snapshots and secrets", async () => {
+    // A snapshot whose id never arrived here, because E2B answered too late.
+    const take = vi.fn<(options: { name: string }) => Promise<unknown>>(() =>
+      Promise.reject(new Error("timed out")),
+    );
+    vi.spyOn(E2b, "create").mockResolvedValue({ sandboxId: "a", createSnapshot: take } as never);
+    const made = await openE2b().create(spec(60));
+    await expect(made.snapshot("files")).rejects.toThrow("timed out");
+    const name = take.mock.calls[0]?.[0].name ?? "";
+    const snapshots = [
+      { snapshotId: "late", names: [`project/${name}:default`] },
+      { snapshotId: "agent", names: ["project/artisan-trial-agent:default"] },
+      { snapshotId: "other", names: [] },
+    ];
+    vi.spyOn(E2b, "listSnapshots").mockReturnValue(pages(snapshots) as never);
+    const deleteSnapshot = vi.spyOn(E2b, "deleteSnapshot").mockResolvedValue(true);
     vi.spyOn(E2b, "list").mockReturnValue(
       pages([{ sandboxId: "a" }], [{ sandboxId: "b" }]) as never,
     );
@@ -185,7 +201,8 @@ describe("the adapters of the real services, with their libraries replaced", () 
     vi.spyOn(Secret, "list").mockReturnValue(secrets as never);
     const kill = vi.spyOn(E2b, "kill").mockResolvedValue(true);
     const destroy = vi.spyOn(Secret, "destroy").mockResolvedValue(true);
-    expect(await openE2b().cleanUp()).toBe(3);
+    expect(await openE2b().cleanUp()).toBe(4);
+    expect(deleteSnapshot.mock.calls.map(([id]) => id)).toEqual(["late"]);
     expect(kill.mock.calls.map(([id]) => id)).toEqual(["a", "b"]);
     expect(destroy.mock.calls.map(([name]) => name)).toEqual(["artisan-trial-1"]);
   });

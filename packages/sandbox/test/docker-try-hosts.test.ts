@@ -96,6 +96,7 @@ it.concurrent("does every part on a host that works, and leaves nothing behind",
 
 it.concurrent.each<[part: string, flaw: Flaw, says: RegExp]>([
   ["key", "key in a file", /key was found/],
+  ["key", "key in shared memory", /key was found/],
   ["key", "key in a process", /key was found/],
   ["key", "no key added", /did not arrive/],
   ["key", "one host open", /Reached without being listed: https:\/\/8\.8\.8\.8/],
