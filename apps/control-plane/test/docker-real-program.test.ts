@@ -10,7 +10,7 @@ import { anthropicKey, DockerSandboxProvider } from "@artisan/sandbox";
 import { beforeAll, expect, it, vi } from "vitest";
 
 import { useEmptyDatabase } from "../../../packages/db/test/test-database.ts";
-import { PretendApi, runs, says, type Part } from "../../../packages/runner/test/pretend-api.ts";
+import { PretendApi, runs, says } from "../../../packages/runner/test/pretend-api.ts";
 import { docker, TEST_IMAGE } from "../../../packages/sandbox/test/docker.ts";
 import { searchForKeys } from "../dev/key-search.ts";
 import { setUp, startReal, type RealOptions } from "../dev/real-program.ts";
@@ -80,18 +80,11 @@ it("turns an issue into a pull request, and finds no key where the agent works",
   try {
     // Else a search before the first request would not find it, and say that it is not there.
     expect(await hasHeldSecretInLong(KEY)).toBe(true);
-    const isSearched = new Promise<Part[]>((resolve) => {
-      const looking = setInterval(() => {
-        if (!said.some((line) => line.includes("sandbox"))) return;
-        clearInterval(looking);
-        resolve([says("The total is right now.")]);
-      }, 20);
-    });
     api.answers = [
       [says(JSON.stringify(DRAFT))],
       [runs("t1", "echo right > total.txt")],
-      // So the agent is still at work while its sandbox is searched.
-      isSearched,
+      // It is done long before its sandbox is searched, as real ones can be.
+      [says("The total is right now.")],
     ];
     const post = async (path: string, body: object) => {
       const headers = { "content-type": "application/json", "idempotency-key": randomUUID() };

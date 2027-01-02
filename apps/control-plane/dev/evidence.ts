@@ -52,6 +52,8 @@ export class Evidence {
   readonly #options: EvidenceOptions;
   /** By run and attempt. */
   readonly #tries = new Map<string, number>();
+  /** By run. The last search to start, which the next one waits for. */
+  readonly #searches = new Map<string, Promise<void>>();
   /** The last event that each run had when it was saved. */
   readonly #saved = new Map<string, number>();
   /** The last event that each run had when it was last looked at for agents that have finished. */
@@ -76,6 +78,26 @@ export class Evidence {
     for (const run of others) {
       if (signal?.aborted) return;
       await this.#try(run, () => this.#search(run.id, signal));
+    }
+  }
+
+  /**
+   * Waits until a sandbox is searched to its end, or cannot be. An agent can be done long before
+   * that. What goes wrong here must not keep a sandbox from ending.
+   */
+  async finishSearch(sandboxId: string, signal?: AbortSignal): Promise<void> {
+    try {
+      const { rows } = await this.#options.pool.query<{ runId: string }>(
+        `select run_id as "runId" from event
+         where type = 'sandbox.created' and payload->>'sandboxId' = $1`,
+        [sandboxId],
+      );
+      const [run] = rows;
+      for (let tries = 0; run && tries < MAX_TRIES && !signal?.aborted; tries++) {
+        await this.#search(run.runId, signal);
+      }
+    } catch (error) {
+      console.error(`Could not search the sandbox ${sandboxId} before it ended:`, error);
     }
   }
 
@@ -139,8 +161,19 @@ export class Evidence {
     this.#saved.set(runId, lastSeq);
   }
 
+  /** One after the other, so that whoever waits for a search does not start the same one again. */
+  #search(runId: string, signal?: AbortSignal): Promise<void> {
+    const before = this.#searches.get(runId) ?? Promise.resolve();
+    const now = before.then(() => this.#searchNext(runId, signal));
+    this.#searches.set(
+      runId,
+      now.catch(() => undefined),
+    );
+    return now;
+  }
+
   /** Once for each agent, after Claude has answered it, and so after the real key was used. */
-  async #search(runId: string, signal?: AbortSignal): Promise<void> {
+  async #searchNext(runId: string, signal?: AbortSignal): Promise<void> {
     const { pool, since, say, search = searchForKeys } = this.#options;
     for (const { id, sandbox, taskId } of (await readUnfinishedWork(pool, runId)).attempts) {
       const key = `${runId}/${id}`;
@@ -209,6 +242,6 @@ function wordsFor({ attemptId, isComplete, found, megabytes }: Searches[number])
   const where = `the sandbox of ${attemptId}`;
   if (found.length > 0) return `LOOK: a real key is in ${where}, in: ${found.join(", ")}`;
   return isComplete
-    ? `None of the real keys is in ${where}. Searched ${String(megabytes)} MB, while its agent was at work.`
+    ? `None of the real keys is in ${where}. Searched ${String(megabytes)} MB before it ended.`
     : `Could not search all of ${where}. It may have ended meanwhile, hold too much, or be from before this program started, which does not know the tokens of that time.`;
 }
