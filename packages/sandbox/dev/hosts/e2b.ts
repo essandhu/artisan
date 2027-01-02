@@ -12,6 +12,7 @@ import {
 } from "e2b";
 
 import { CPUS, MEMORY_GB, type TrialHost, type TrialNetwork, type TrialSandbox } from "./host.ts";
+import { secondsSince } from "./notebook.ts";
 import { required } from "./required.ts";
 
 export const E2B_VARIABLES = ["E2B_API_KEY"];
@@ -88,15 +89,15 @@ export function openHost(): TrialHost {
       const trialSandbox = asTrialSandbox(sandbox, async () => {
         if (secret !== undefined) await Secret.destroy(secret, account);
       });
-      if (network !== "open") {
-        try {
-          await writeHosts(trialSandbox, [...network.allow, ...(inject ? [inject.host] : [])]);
-        } catch (error) {
-          await trialSandbox.destroy();
-          throw error;
-        }
+      if (network === "open") return trialSandbox;
+      const start = performance.now();
+      try {
+        await writeHosts(trialSandbox, [...network.allow, ...(inject ? [inject.host] : [])]);
+      } catch (error) {
+        await trialSandbox.destroy();
+        throw error;
       }
-      return trialSandbox;
+      return { ...trialSandbox, secondsForNames: secondsSince(start) };
     },
 
     async isRunning(id) {

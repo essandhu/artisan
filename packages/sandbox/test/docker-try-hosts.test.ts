@@ -81,6 +81,7 @@ it.concurrent("does every part on a host that works, and leaves nothing behind",
     "round 1": { result: { user: "node", snapshots: [{ kind: "files" }] } },
     reattach: {
       result: {
+        outcome: "No line was lost",
         whileRunning: { firstLine: 1, missing: 0, repeated: 0, exitCode: 7 },
         afterEnd: { firstLine: 1, missing: 0, repeated: 0, exitCode: 7 },
       },
@@ -98,6 +99,7 @@ it.concurrent.each<[part: string, flaw: Flaw, says: RegExp]>([
   ["key", "key in a process", /key was found/],
   ["key", "no key added", /did not arrive/],
   ["key", "one host open", /Reached without being listed: https:\/\/8\.8\.8\.8/],
+  ["key", "open by address", /Reached without being listed: https:\/\/one\.one\.one\.one/],
   ["round 1", "snapshot without a file", /Files are missing or different/],
   ["key", "refusals get lost", /never refused/],
   ["forward", "answers get lost", /did not get the answer.*Bad gateway/s],
@@ -115,11 +117,25 @@ it.concurrent.each<[part: string, flaw: Flaw, says: RegExp]>([
 it.concurrent("counts the lines that a host does not repeat to the next process", async () => {
   const { notes } = await run({ only: "reattach", flaw: "output only from now on" });
   const { result } = notes.parts["reattach"] as {
-    result: { whileRunning: { firstLine: number; missing: number }; commandWentOn: boolean };
+    result: { whileRunning: { firstLine: number; missing: number }; outcome: string };
   };
-  expect(result.commandWentOn).toBe(true);
+  expect(result.outcome).toMatch(/^LINES WERE LOST.*file in the sandbox was complete/);
   expect(result.whileRunning.firstLine).toBeGreaterThan(1);
   expect(result.whileRunning.missing).toBe(result.whileRunning.firstLine - 1);
+});
+
+it.concurrent("keeps a round when the host refuses only one kind of snapshot", async () => {
+  const { failed, notes } = await run({ only: "round 1", flaw: "no snapshot of files only" });
+  expect(failed).toEqual([]);
+  expect(notes.parts["round 1"]).toMatchObject({
+    result: {
+      secondsToCheck: expect.any(Number) as number,
+      snapshots: [
+        { kind: "files", refused: "400: snapshot_filesystem_only_disabled" },
+        { kind: "all", secondsToFirstCommand: expect.any(Number) as number },
+      ],
+    },
+  });
 });
 
 it.concurrent("fails a round whose check fails, with what the check said", async () => {

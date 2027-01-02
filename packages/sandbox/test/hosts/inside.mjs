@@ -30,6 +30,7 @@ if (process.argv[2] === "curl") {
     const { status, text } = await send({
       url: args.at(-1),
       method: body === undefined ? "GET" : "POST",
+      resolvedTo: after("--resolve")?.split(":").at(-1),
       headers: name ? { [name]: value } : {},
       body,
     });

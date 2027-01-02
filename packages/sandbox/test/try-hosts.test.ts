@@ -3,14 +3,15 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { APIError, Sandbox } from "@vercel/sandbox";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { APIError, Sandbox as Vercel } from "@vercel/sandbox";
+import { Sandbox as E2b, Secret } from "e2b";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { e2bNetwork } from "../dev/hosts/e2b.ts";
+import { E2B_VARIABLES, e2bNetwork, openHost as openE2b } from "../dev/hosts/e2b.ts";
 import type { TrialHost, TrialSandbox, TrialSpec } from "../dev/hosts/host.ts";
 import { Notebook } from "../dev/hosts/notebook.ts";
 import { report } from "../dev/hosts/report.ts";
-import { openHost as openVercel, vercelPolicy } from "../dev/hosts/vercel.ts";
+import { openHost as openVercel, VERCEL_VARIABLES, vercelPolicy } from "../dev/hosts/vercel.ts";
 
 // The limit and the clean-up keep the trial free. The trial itself is tested in
 // docker-try-hosts.test.ts.
@@ -110,26 +111,90 @@ it("counts a sandbox in full when it can have run that long before the clean-up"
   }
 });
 
-it("goes on with the clean-up when a sandbox on Vercel has gone already", async () => {
-  for (const name of ["VERCEL_TOKEN", "VERCEL_TEAM_ID", "VERCEL_PROJECT_ID"]) {
-    vi.stubEnv(name, "made-up");
-  }
-  const gone = new APIError(new Response(null, { status: 404 }));
-  const remove = vi.fn(() => Promise.resolve());
-  const names = ["artisan-trial-gone", "artisan-trial-left", "of-someone-else"];
-  vi.spyOn(Sandbox, "list").mockResolvedValue(names.map((name) => ({ name })) as never);
-  const get = vi
-    .spyOn(Sandbox, "get")
-    .mockRejectedValueOnce(gone)
-    .mockResolvedValue({ delete: remove } as never);
-  try {
-    expect(await openVercel().cleanUp()).toBe(1);
-    expect(remove).toHaveBeenCalledOnce();
-    expect(get).toHaveBeenLastCalledWith(expect.objectContaining({ name: "artisan-trial-left" }));
-  } finally {
+describe("the adapters of the real services, with their libraries replaced", () => {
+  beforeEach(() => {
+    for (const name of [...VERCEL_VARIABLES, ...E2B_VARIABLES]) vi.stubEnv(name, "made-up");
+  });
+  afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
-  }
+  });
+
+  it("has Vercel end a sandbox in time and keep nothing of it", async () => {
+    const make = vi.spyOn(Vercel, "create").mockResolvedValue({ name: "one" } as never);
+    await openVercel().create(spec(60));
+    await openVercel().create({ ...spec(90), from: { snapshot: "snapshot-1" } });
+    const closed = { persistent: false, networkPolicy: { allow: {} } };
+    expect(make.mock.calls).toEqual([
+      [expect.objectContaining({ ...closed, timeout: 60_000 })],
+      [expect.objectContaining({ ...closed, timeout: 90_000 })],
+    ]);
+  });
+
+  it("reads what Vercel counted also after a snapshot, which ends the sandbox", async () => {
+    const one = {
+      name: "one",
+      stop: () => Promise.reject(new Error("It has ended")),
+      delete: () => Promise.resolve(),
+    };
+    vi.spyOn(Vercel, "create").mockResolvedValue(one as never);
+    vi.spyOn(Vercel, "get").mockResolvedValue({ totalActiveCpuDurationMs: 8000 } as never);
+    const made = await openVercel().create(spec(60));
+    expect(await made.destroy()).toEqual({ cpuSeconds: 8 });
+  });
+
+  it("has E2B end a sandbox in time", async () => {
+    const make = vi.spyOn(E2b, "create").mockResolvedValue({ sandboxId: "one" } as never);
+    await openE2b().create(spec(60));
+    expect(make).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        timeoutMs: 60_000,
+        network: expect.objectContaining({ denyOut: ["0.0.0.0/0"] }) as unknown,
+      }),
+    );
+    // What the clean-up looks for.
+    const { metadata } = (make.mock.calls[0] as unknown[])[1] as { metadata: unknown };
+    const list = vi.spyOn(E2b, "list").mockReturnValue(pages([]) as never);
+    vi.spyOn(Secret, "list").mockReturnValue(pages([]) as never);
+    await openE2b().cleanUp();
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ query: { metadata } }));
+  });
+
+  it("removes only what the trial made on Vercel, also when some of it has gone already", async () => {
+    const names = ["artisan-trial-gone", "artisan-trial-left", "of-someone-else"];
+    vi.spyOn(Vercel, "list").mockResolvedValue(names.map((name) => ({ name })) as never);
+    const removed: string[] = [];
+    vi.spyOn(Vercel, "get").mockImplementation(({ name }) => {
+      if (name === "artisan-trial-gone") {
+        return Promise.reject(new APIError(new Response(null, { status: 404 })));
+      }
+      return Promise.resolve({ delete: () => Promise.resolve(removed.push(name)) } as never);
+    });
+    expect(await openVercel().cleanUp()).toBe(1);
+    expect(removed).toEqual(["artisan-trial-left"]);
+  });
+
+  it("removes the sandboxes that E2B finds, and only the trial's own secrets", async () => {
+    vi.spyOn(E2b, "list").mockReturnValue(
+      pages([{ sandboxId: "a" }], [{ sandboxId: "b" }]) as never,
+    );
+    const secrets = pages([{ name: "artisan-trial-1" }, { name: "of-someone-else" }]);
+    vi.spyOn(Secret, "list").mockReturnValue(secrets as never);
+    const kill = vi.spyOn(E2b, "kill").mockResolvedValue(true);
+    const destroy = vi.spyOn(Secret, "destroy").mockResolvedValue(true);
+    expect(await openE2b().cleanUp()).toBe(3);
+    expect(kill.mock.calls.map(([id]) => id)).toEqual(["a", "b"]);
+    expect(destroy.mock.calls.map(([name]) => name)).toEqual(["artisan-trial-1"]);
+  });
+});
+
+/** A list as E2B's library gives it, one page after another. */
+const pages = (...all: object[][]) => ({
+  get hasNext() {
+    return all.length > 0;
+  },
+  nextItems: () => Promise.resolve(all.shift()),
 });
 
 it("lets the part that is running end after Ctrl+C, and ends it when the trial ends", async () => {
@@ -210,4 +275,21 @@ it("reports the median and the range of the rounds", () => {
   expect(report("Any", { host: "Any", parts, sandboxes: [], snapshots: [] })).toContain(
     "| Seconds to a first command | 4.0 (2.0 to 9.0) |",
   );
+});
+
+it("says which kind of snapshot was refused, and what the service itself counted", () => {
+  const round = {
+    ...{ secondsToFirstCommand: 1, secondsToInstall: 1, secondsToCheck: 1, secondsForNames: 0.5 },
+    ...{ cpuSeconds: 7, countedCpuSeconds: 8, jobSeconds: 1, listPrice: 1 },
+    snapshots: [
+      { kind: "files", refused: "not turned on" },
+      { kind: "all", secondsToTake: 3, secondsToFirstCommand: 2 },
+    ],
+  };
+  const parts = { "round 1": { result: round } };
+  const lines = report("Any", { host: "Any", parts, sandboxes: [], snapshots: [] });
+  expect(lines).toContain("| Snapshot (files) | REFUSED in 1 of 1 rounds: not turned on |");
+  expect(lines).toContain("| Seconds to take a snapshot (all) | 3.0 (3.0 to 3.0) |");
+  expect(lines).toContain("| CPU seconds that the service counted | 8.0 (8.0 to 8.0) |");
+  expect(lines).toContain("| Of the seconds to start, for writing host names | 0.5 (0.5 to 0.5) |");
 });

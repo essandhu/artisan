@@ -45,6 +45,8 @@ export type TrialNetwork =
 
 export interface TrialSandbox {
   readonly id: string;
+  /** How much of its start went into writing host names into it, on a host that needs that. */
+  readonly secondsForNames?: number;
   /** Runs a shell script to its end, also if it fails. */
   run(script: string, options?: { root?: boolean }): Promise<Finished>;
   write(path: string, content: Uint8Array): Promise<void>;

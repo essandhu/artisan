@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
 
-import { holdSecrets } from "@artisan/core";
+import { holdSecrets, removeSecrets } from "@artisan/core";
 
 import { E2B_VARIABLES } from "./hosts/e2b.ts";
 import type { TrialHost } from "./hosts/host.ts";
@@ -85,7 +85,9 @@ try {
         if (!(await notebook.tryCleanUp(console.log))) failures += 1;
       }
       console.log(`\n${report(host.name, notebook.notes).join("\n")}\n`);
-      console.log(`All of it is in ${file}. It holds no keys.\n`);
+      console.log(
+        `All of it is in ${file}. It holds no keys, but read it before others can see it.\n`,
+      );
       if (stop.signal.aborted) break;
     }
     if (failures > 0) console.log("Start it again to repeat only what failed.");
@@ -95,7 +97,7 @@ try {
     standIn.close();
   }
 } catch (error) {
-  console.error(error instanceof Error ? error.message : error);
+  console.error(removeSecrets(error instanceof Error ? error.message : String(error)));
   process.exitCode = 1;
 }
 

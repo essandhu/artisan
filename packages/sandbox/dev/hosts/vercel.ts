@@ -97,11 +97,12 @@ export function openHost(): TrialHost {
       try {
         if (typeof from === "object") {
           const source = { type: "snapshot" as const, snapshotId: from.snapshot };
-          return asTrialSandbox(await Sandbox.create({ ...options, source }));
+          return asTrialSandbox(await Sandbox.create({ ...options, source }), find);
         }
         // For Docker, the image that Vercel starts by default.
         return asTrialSandbox(
           await Sandbox.create({ ...options, ...(from === "agent" && { image: IMAGE }) }),
+          find,
         );
       } catch (error) {
         throw readable(error);
@@ -158,7 +159,7 @@ export function openHost(): TrialHost {
   };
 }
 
-function asTrialSandbox(sandbox: Sandbox): TrialSandbox {
+function asTrialSandbox(sandbox: Sandbox, find: (name: string) => Promise<Sandbox>): TrialSandbox {
   /** An image without a user of its own runs everything as root, and may not have `sudo`. */
   let isRoot: Promise<boolean> | undefined;
   const execute = async (script: string, sudo: boolean) => {
@@ -184,6 +185,10 @@ function asTrialSandbox(sandbox: Sandbox): TrialSandbox {
         cpuMs = (await sandbox.stop()).activeCpuDurationMs;
       } catch {
         // It has ended already, by itself or for a snapshot. Deleting it is what counts.
+        cpuMs = await find(sandbox.name).then(
+          (ended) => ended.totalActiveCpuDurationMs,
+          () => undefined,
+        );
       }
       try {
         await sandbox.delete();

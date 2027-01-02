@@ -1,9 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
+import { removeSecrets } from "@artisan/core";
+
 import { startApart } from "./apart.ts";
 import type { Finished, TrialHost, TrialNetwork, TrialSandbox } from "./host.ts";
-import { secondsSince, type Notebook } from "./notebook.ts";
+import { secondsSince, SnapshotRefused, type Notebook } from "./notebook.ts";
 import type { StandIn } from "./stand-in.ts";
 
 /** The small job: a repo with a change in it, which is installed and checked. */
@@ -87,6 +89,7 @@ function round({ host, notebook, job }: TrialOptions): Promise<unknown> {
     async (sandbox, secondsToCreate) => {
       const start = performance.now();
       const firstCommand = await timed(sandbox, "true");
+      const cpuBefore = await readCpuSeconds(sandbox);
       const { stdout: user } = await must(sandbox, "id -un");
       const { stdout: uid } = await must(sandbox, "id -u");
       await must(sandbox, `mkdir -p ${APP} && chown -R ${uid.trim()} ${APP}`, { root: true });
@@ -99,13 +102,13 @@ function round({ host, notebook, job }: TrialOptions): Promise<unknown> {
       const install = await timed(sandbox, inApp(job.installCommand));
       const check = await timed(sandbox, inApp(job.checkCommand));
       const files = await listFiles(sandbox);
-      const cpuSeconds = await readCpuSeconds(sandbox);
+      const cpuSeconds = sum(await readCpuSeconds(sandbox), -cpuBefore);
       const jobSeconds = sum(secondsToCreate, secondsSince(start));
 
-      const snapshots = [];
+      const snapshots: object[] = [];
       for (const kind of host.snapshotKinds) {
-        snapshots.push(
-          await notebook.withSnapshot(sandbox, kind, async (id, secondsToTake) => ({
+        const taken = await notebook
+          .withSnapshot(sandbox, kind, async (id, secondsToTake) => ({
             kind,
             secondsToTake,
             ...(await notebook.withSandbox(
@@ -118,16 +121,26 @@ function round({ host, notebook, job }: TrialOptions): Promise<unknown> {
                   throw new Error(`Files are missing or different after a ${kind} snapshot`);
                 return {
                   secondsToFirstCommand: sum(secondsToRestore, first),
+                  ...namesOf(restored),
                   secondsToCheck: await timed(restored, inApp(job.checkCommand)),
                 };
               },
             )),
-          })),
-        );
+          }))
+          .catch((error: unknown) => {
+            // A host may offer only some kinds, and the rest of the round is still worth keeping.
+            if (error instanceof SnapshotRefused) return { kind, refused: error.message };
+            throw error;
+          });
+        snapshots.push(taken);
+      }
+      if (snapshots.every((taken) => "refused" in taken)) {
+        throw new Error(`No snapshot could be taken: ${JSON.stringify(snapshots)}`);
       }
       return {
         user: user.trim(),
         secondsToFirstCommand: sum(secondsToCreate, firstCommand),
+        ...namesOf(sandbox),
         secondsToInstall: install,
         secondsToCheck: check,
         jobSeconds,
@@ -140,6 +153,8 @@ function round({ host, notebook, job }: TrialOptions): Promise<unknown> {
 }
 
 const inApp = (command: string) => `cd ${APP} && export CI=true && ${command}`;
+const namesOf = ({ secondsForNames }: TrialSandbox) =>
+  secondsForNames === undefined ? {} : { secondsForNames };
 const sum = (a: number, b: number) => Math.round((a + b) * 10) / 10;
 
 /** The content of every file, without the caches that a check may write. */
@@ -151,7 +166,10 @@ const listFiles = async (sandbox: TrialSandbox): Promise<string> =>
     )
   ).stdout.trim();
 
-/** What the processors did since the sandbox started, in any program. */
+/**
+ * What the processors did since the machine started, in any program. That can be before the sandbox
+ * did, because E2B goes on from a machine that it saved.
+ */
 async function readCpuSeconds(sandbox: TrialSandbox): Promise<number> {
   const { stdout } = await must(sandbox, "head -n 1 /proc/stat && getconf CLK_TCK");
   const [line = "", ticks = ""] = stdout.trim().split("\n");
@@ -213,7 +231,7 @@ function reattach({ host, hostModule, notebook }: TrialOptions): Promise<unknown
       if (!result.commandWentOn) {
         throw new Error(`${host.name} ended the command when its connection was cut`);
       }
-      const { whileRunning } = result;
+      const { linesBeforeTheCut, whileRunning, afterEnd } = result;
       if ("error" in whileRunning) {
         throw new Error(`The command could not be picked up again: ${whileRunning.error}`);
       }
@@ -223,14 +241,20 @@ function reattach({ host, hostModule, notebook }: TrialOptions): Promise<unknown
             `and not ${String(STRANGE_CODE)}`,
         );
       }
-      return result;
+      // Artisan can read such a file by itself, so this does not rule a host out.
+      const outcome =
+        whileRunning.missing === 0
+          ? "No line was lost"
+          : `LINES WERE LOST: ${String(whileRunning.missing)} of ${String(LINES)}. ` +
+            "The file in the sandbox was complete";
+      return { outcome, linesBeforeTheCut, whileRunning, afterEnd };
     });
 }
 
 const linesIn = (text: string) => [...text.matchAll(/^line (\d+)$/gm)].map(([, n]) => Number(n));
 
 function compare({ text, code, error }: Said): Heard | { error: string } {
-  if (error !== undefined) return { error };
+  if (error !== undefined) return { error: removeSecrets(error) };
   const lines = linesIn(text);
   const different = new Set(lines);
   return {
@@ -350,13 +374,15 @@ function tryKey({ host, notebook, job, key, standIn, standInUrl }: TrialOptions)
       if (!registry) throw new Error("A listed host could not be reached");
       const refused: Record<string, boolean> = {};
       for (const address of NOT_LISTED) refused[address] = !(await reach(sandbox, address));
-      const open = NOT_LISTED.filter((address) => !refused[address]);
+      // Code in a sandbox can know an address, so a name must not open it either.
+      refused[BY_ADDRESS.url] = !(await reach(sandbox, BY_ADDRESS.url, BY_ADDRESS.options));
+      const open = Object.keys(refused).filter((address) => !refused[address]);
       if (open.length > 0) throw new Error(`Reached without being listed: ${open.join(", ")}`);
       return {
         nodeWorks: withNode.status === 200,
         ...(withNode.status !== 200 && { nodeSaid: withNode.text }),
         keyFound: found,
-        refused: NOT_LISTED,
+        refused: Object.keys(refused),
       };
     },
   );
@@ -369,6 +395,10 @@ const NOT_LISTED = [
   "https://1.1.1.1/",
   "https://8.8.8.8/",
 ];
+const BY_ADDRESS = {
+  url: "https://one.one.one.one/",
+  options: "--resolve one.one.one.one:443:1.1.1.1",
+};
 
 /** Has requests for the model's own host sent to the stand-in. */
 function tryForward({ notebook, standIn, standInUrl }: TrialOptions): Promise<unknown> {
@@ -409,8 +439,10 @@ async function ask(
 }
 
 /** Any answer counts, because a connection that only opens may still be refused after that. */
-async function reach(sandbox: TrialSandbox, url: string): Promise<boolean> {
-  const { stdout } = await sandbox.run(`curl -s -k -m 15 -o /dev/null -w '%{http_code}' '${url}'`);
+async function reach(sandbox: TrialSandbox, url: string, options = ""): Promise<boolean> {
+  const { stdout } = await sandbox.run(
+    `curl -s -k -m 15 ${options} -o /dev/null -w '%{http_code}' '${url}'`,
+  );
   return /^[1-5]\d\d$/.test(stdout.trim());
 }
 
@@ -449,12 +481,11 @@ function tryDocker({ notebook }: TrialOptions): Promise<unknown> {
     "docker",
     { from: "docker", network: "open", seconds: 10 * 60 },
     async (sandbox) => {
-      const start = performance.now();
       const install =
         "command -v docker > /dev/null || (apt-get update -qq && apt-get install -yqq docker.io)";
-      await must(sandbox, install, { root: true });
-      await must(sandbox, DOCKER_SCRIPT, { root: true });
-      return { secondsToDatabase: secondsSince(start) };
+      const secondsToInstall = await timed(sandbox, install, { root: true });
+      const secondsToDatabase = await timed(sandbox, DOCKER_SCRIPT, { root: true });
+      return { secondsToInstall, secondsToDatabase };
     },
   );
 }
@@ -484,9 +515,13 @@ function endsByItself(options: TrialOptions): Promise<unknown> {
   );
 }
 
-async function timed(sandbox: TrialSandbox, script: string): Promise<number> {
+async function timed(
+  sandbox: TrialSandbox,
+  script: string,
+  options?: { root?: boolean },
+): Promise<number> {
   const start = performance.now();
-  await must(sandbox, script);
+  await must(sandbox, script, options);
   return secondsSince(start);
 }
 

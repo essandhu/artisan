@@ -15,6 +15,8 @@ export type Flaw =
   | "key in a process"
   | "no key added"
   | "one host open"
+  | "open by address"
+  | "no snapshot of files only"
   | "snapshot without a file"
   | "command ends early"
   | "output only from now on"
@@ -47,7 +49,7 @@ export function hostWith(settings: Settings): TrialHost {
   return {
     name: "Pretend",
     price: ({ seconds }) => seconds,
-    snapshotKinds: ["files"],
+    snapshotKinds: ["files", ...(flaw === "no snapshot of files only" ? ["all"] : [])],
     canForward: true,
     prepare: () => Promise.resolve(),
 
@@ -147,7 +149,10 @@ class PretendSandbox implements TrialSandbox {
     if (code !== 0) throw new Error(stderr);
   }
 
-  async snapshot(): Promise<string> {
+  async snapshot(kind: string): Promise<string> {
+    if (this.#settings.flaw === "no snapshot of files only" && kind === "files") {
+      throw new Error("400: snapshot_filesystem_only_disabled");
+    }
     if (this.#settings.flaw === "snapshot without a file") {
       await execute(this.id, "rm /workspace/app/number.txt", "root");
     }
@@ -183,6 +188,7 @@ class PretendSandbox implements TrialSandbox {
     const { allow, inject, forward } =
       network === "open" ? { allow: [hostname] } : { inject: undefined, ...network };
     if (flaw === "one host open" && hostname === "8.8.8.8") return { status: 302, text: "" };
+    if (flaw === "open by address" && request.resolvedTo) return { status: 301, text: "" };
     const headers: Record<string, string> = { ...request.headers };
     if (hostname === inject?.host) {
       if (flaw !== "no key added") headers[inject.header] = inject.value;
@@ -204,6 +210,8 @@ class PretendSandbox implements TrialSandbox {
 interface Request {
   url: string;
   method: string;
+  /** Where curl was told that the host is. */
+  resolvedTo?: string;
   headers: Record<string, string>;
   body?: string;
 }
