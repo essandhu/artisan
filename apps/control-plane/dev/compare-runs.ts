@@ -241,17 +241,22 @@ export async function judge(
 
 /**
  * Whether the run shows what an agent can do. One that was stopped, or that met a fault or the limit
- * of all runs together, does not.
+ * of all runs together while its own had room, does not.
  */
 export function isAnswer(events: RunEvent[]): boolean {
   const last = events.findLast(({ type }) =>
     ["run.paused", "run.stopped", "run.pull_request_opened"].includes(type),
   );
   if (last?.type === "run.pull_request_opened") return true;
-  return (
-    last?.type === "run.paused" &&
-    ["run_limit", "check_keeps_failing", "no_progress", "question"].includes(last.payload.reason)
-  );
+  if (last?.type !== "run.paused") return false;
+  const { reason, usedMicroUsd = 0, neededMicroUsd = 0 } = last.payload;
+  if (reason !== "month_limit") {
+    return ["run_limit", "check_keeps_failing", "no_progress", "question"].includes(reason);
+  }
+  // The pause names only this limit, also when the run's own had no room either.
+  const approved = events.findLast((event) => event.type === "run.approved");
+  const limit = approved?.payload.limits.microUsd ?? Infinity;
+  return usedMicroUsd + neededMicroUsd > limit;
 }
 
 async function measure(pool: Pool, runId: string, events: RunEvent[]): Promise<Measured> {

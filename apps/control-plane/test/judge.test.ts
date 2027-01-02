@@ -28,7 +28,7 @@ const record = (type: RunEventType, payload = {}) =>
 async function endWith(
   result: LookupResult,
   counted: { microUsd: number; isKnown: boolean },
-  reason = "run_limit",
+  paused: object = { reason: "run_limit" },
 ) {
   await record("run.created", { repoId: "repo-1" });
   await inTransaction(database.pool, (tx) => saveBrief(tx, runId, briefOf("Work")));
@@ -48,7 +48,7 @@ async function endWith(
     ],
   );
   await record("attempt.finished", { outcome: "interrupted" });
-  await record("run.paused", { reason });
+  await record("run.paused", paused);
   return judge(database.pool, runId);
 }
 const MONEY = { totalMicroUsd: 1_000_000, limitMicroUsd: 400_000 };
@@ -87,9 +87,27 @@ it("does not count a run with a lookup that never reached the web", async () => 
 });
 
 it("does not count a run that met a fault", async () => {
-  const ended = await endWith(answered(1), { microUsd: 1, isKnown: true }, "internal_error");
+  const ended = await endWith(
+    answered(1),
+    { microUsd: 1, isKnown: true },
+    { reason: "internal_error" },
+  );
   expect(ended.result).toBeNull();
   expect(ended.whyNot).toContain("did not get to its end");
+});
+
+it("counts a run that reached its own limit together with that of all runs", async () => {
+  const { payload } = examples["run.approved"] as { payload: { limits: { microUsd: number } } };
+  const pausedWith = async (left: number, neededMicroUsd: number) => {
+    runId = `run-${String(++count)}`;
+    await database.pool.query("delete from model_request");
+    const usedMicroUsd = payload.limits.microUsd - left;
+    const paused = { reason: "month_limit", usedMicroUsd, neededMicroUsd };
+    return endWith(answered(1), { microUsd: 1, isKnown: true }, paused);
+  };
+  expect((await pausedWith(10_000, 10_001)).result?.why).toContain("month_limit");
+  // It had enough left itself, so only the limit of all runs was in the way.
+  expect((await pausedWith(10_000, 10_000)).whyNot).toContain("did not get to its end");
 });
 
 it("starts another run only if its whole limit is left", async () => {
