@@ -156,12 +156,11 @@ it("compares runs with and without lookup, goes on where it was, and stops after
     expect(await compare(options)).toEqual({ ...before, runs: done });
     expect(said.at(-1)).toContain("nothing more is spent");
 
-    // With all the money used up, what was paid for is still returned.
+    // Nor when too little is left, and what was paid for is still returned.
     await database.pool.query("delete from model_request where starts_with(id, 'lookup-')");
-    await database.pool.query("update attempt set started_at = started_at - interval '62 days'");
-    const { runs: kept } = await compare({ ...options, totalMicroUsd: 100 });
-    expect(kept.slice(0, 4)).toEqual(done.slice(0, 4));
-    expect(said.at(-1)).toContain("All trials together have cost");
+    const { runs: kept } = await compare({ ...options, totalMicroUsd: 400_000 });
+    expect(kept).toEqual(done);
+    expect(said.at(-1)).toContain("another run needs $0.4000");
     expect(api.requests).toHaveLength(11);
   } catch (error) {
     console.error(said.join("\n"));

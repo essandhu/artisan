@@ -112,15 +112,17 @@ async function doRuns(pool: Pool, options: CompareOptions): Promise<Comparison> 
   if (trials.length === 0) return comparison;
   say(`${String(trials.length)} of ${String(comparison.runs.length)} runs are left to do.`);
 
-  if (await hadRunawayLookup(pool, true)) {
-    say(`\n${RUNAWAY} No more runs start.`);
+  const money = { totalMicroUsd: options.totalMicroUsd, limitMicroUsd };
+  const whyNone = await whyNotStart(pool, money);
+  if (whyNone !== null) {
+    say(`\n${whyNone} No more runs start.`);
     return comparison;
   }
   const change = async (name: string, to: Partial<Comparison["runs"][number]>) => {
     Object.assign(comparison.runs.find((run) => run.name === name) ?? {}, to);
     await save(comparison);
   };
-  const working = tryAgent(trials, {
+  await tryAgent(trials, {
     ...{ ...more, folder, say, commit: comparison.commit },
     before: async (name, runId) => {
       // A try that did not count may have left these, and this one may not write all of them.
@@ -129,9 +131,10 @@ async function doRuns(pool: Pool, options: CompareOptions): Promise<Comparison> 
       await change(name, { runId });
     },
     after: async (name, runId) => {
-      const { result, whyStop } = await judge(pool, runId);
+      const { result, whyNot } = await judge(pool, runId);
       await change(name, { result });
-      if (whyStop !== null) say(`\n${name}: ${whyStop} Stopping here.`);
+      const whyStop = whyNot ?? (await whyNotStart(pool, money));
+      if (whyStop !== null) say(`\n${name} has ended. ${whyStop} Stopping here.`);
       return whyStop === null;
     },
     guard: (reader) => ({
@@ -144,10 +147,6 @@ async function doRuns(pool: Pool, options: CompareOptions): Promise<Comparison> 
             }
           : reader.read(...asked),
     }),
-  });
-  // Such as when the money is used up. What was paid for before is still worth showing.
-  await working.catch((error: unknown) => {
-    say(`\nNo more runs start. ${error instanceof Error ? error.message : String(error)}`);
   });
   return comparison;
 }
@@ -192,17 +191,31 @@ async function hadRunawayLookup(pool: Pool, isStarting = false): Promise<boolean
   return rowCount !== 0;
 }
 
-/** What a run that has ended came to, if it counts, and why no other should start after it. */
+/**
+ * Why no other run may start, if none may. Each needs its whole limit, because with less left its
+ * agent could be refused a lookup that others were allowed.
+ */
+export async function whyNotStart(
+  pool: Pool,
+  { totalMicroUsd, limitMicroUsd }: Pick<CompareOptions, "totalMicroUsd" | "limitMicroUsd">,
+): Promise<string | null> {
+  if (await hadRunawayLookup(pool, true)) return RUNAWAY;
+  const { rows } = await pool.query<{ spent: number }>(
+    "select coalesce(sum(coalesce(micro_usd, max_micro_usd)), 0)::float8 as spent from model_request",
+  );
+  const left = totalMicroUsd - (rows[0]?.spent ?? 0);
+  if (left >= limitMicroUsd) return null;
+  return `Of the ${dollars(totalMicroUsd)} for all runs, ${dollars(Math.max(0, left))} is left, and another run needs ${dollars(limitMicroUsd)}.`;
+}
+
+/** What a run that has ended came to, or why it does not count. */
 export async function judge(
   pool: Pool,
   runId: string,
-): Promise<{ result: Measured | null; whyStop: string | null }> {
+): Promise<{ result: Measured; whyNot: null } | { result: null; whyNot: string }> {
   const events = await readRunEvents(pool, runId);
   if (!isAnswer(events)) {
-    return { result: null, whyStop: "It did not get to its end, so it does not count." };
-  }
-  if (await hadRunawayLookup(pool)) {
-    return { result: await measure(pool, runId, events), whyStop: RUNAWAY };
+    return { result: null, whyNot: "It did not get to its end, so it does not count." };
   }
   const broken = events.flatMap(({ type, payload }) =>
     type === "lookup.finished" &&
@@ -211,11 +224,12 @@ export async function judge(
       ? [payload.result.reason]
       : [],
   )[0];
-  // Its agent could not look things up after all, so it would pass for one that could.
-  if (broken !== undefined) {
-    return { result: null, whyStop: `A lookup did not work, so it does not count. ${broken}` };
+  // Its agent could not look things up after all, so it would pass for one that could. After a lookup
+  // that cost too much, that is on purpose, and no other run is done anyway.
+  if (broken !== undefined && !(await hadRunawayLookup(pool))) {
+    return { result: null, whyNot: `A lookup did not work, so it does not count. ${broken}` };
   }
-  return { result: await measure(pool, runId, events), whyStop: null };
+  return { result: await measure(pool, runId, events), whyNot: null };
 }
 
 /**

@@ -5,7 +5,7 @@ import { beforeEach, expect, it } from "vitest";
 import { briefOf } from "../../../packages/core/test/brief-of.ts";
 import { examples } from "../../../packages/core/test/examples.ts";
 import { useDatabase } from "../../../packages/db/test/test-database.ts";
-import { judge } from "../dev/compare-runs.ts";
+import { judge, whyNotStart } from "../dev/compare-runs.ts";
 
 const database = useDatabase();
 let runId = "";
@@ -51,16 +51,19 @@ async function endWith(
   await record("run.paused", { reason });
   return judge(database.pool, runId);
 }
+const MONEY = { totalMicroUsd: 1_000_000, limitMicroUsd: 400_000 };
+const whyStop = () => whyNotStart(database.pool, MONEY);
 const pages = [{ url: "https://docs.example.com/csv" }];
 const answered = (microUsd: number): LookupResult => ({
   ...{ outcome: "answered", answer: "Doubled.", pages, microUsd },
 });
 
 it("goes on after a lookup that cost what was held for it", async () => {
-  const { result, whyStop } = await endWith(answered(150_000), {
+  const { result, whyNot } = await endWith(answered(150_000), {
     ...{ microUsd: 150_000, isKnown: true },
   });
-  expect(whyStop).toBeNull();
+  expect(whyNot).toBeNull();
+  expect(await whyStop()).toBeNull();
   expect(result?.lookups).toEqual([{ question: "How?", outcome: "answered", microUsd: 150_000 }]);
 });
 
@@ -69,22 +72,29 @@ it("stops after a lookup whose cost is not known, and keeps what the run came to
     ...{ outcome: "failed", reason: "The reader took too long.", pages: [] },
     ...{ microUsd: 150_000, isEstimate: true },
   };
-  const { result, whyStop } = await endWith(lost, { microUsd: 150_000, isKnown: false });
-  expect(whyStop).toContain("its cost is not known");
+  const { result } = await endWith(lost, { microUsd: 150_000, isKnown: false });
+  expect(await whyStop()).toContain("its cost is not known");
   expect(result?.hasPassed).toBe(false);
   expect(result?.why).toContain("run_limit");
 });
 
-it("stops after a lookup that never reached the web, and does not count the run", async () => {
+it("does not count a run with a lookup that never reached the web", async () => {
   const reason = "Web search may be off in the Claude Console.";
   const refused: LookupResult = { outcome: "failed", reason, pages: [], microUsd: 0 };
-  const { result, whyStop } = await endWith(refused, { microUsd: 0, isKnown: false });
+  const { result, whyNot } = await endWith(refused, { microUsd: 0, isKnown: false });
   expect(result).toBeNull();
-  expect(whyStop).toContain(reason);
+  expect(whyNot).toContain(reason);
 });
 
-it("stops after a run that met a fault, and does not count it", async () => {
+it("does not count a run that met a fault", async () => {
   const ended = await endWith(answered(1), { microUsd: 1, isKnown: true }, "internal_error");
   expect(ended.result).toBeNull();
-  expect(ended.whyStop).toContain("did not get to its end");
+  expect(ended.whyNot).toContain("did not get to its end");
+});
+
+it("starts another run only if its whole limit is left", async () => {
+  await endWith(answered(100_000), { microUsd: 100_000, isKnown: true });
+  const at = (totalMicroUsd: number) => whyNotStart(database.pool, { ...MONEY, totalMicroUsd });
+  expect(await at(500_000)).toBeNull();
+  expect(await at(499_999)).toContain("another run needs $0.4000");
 });

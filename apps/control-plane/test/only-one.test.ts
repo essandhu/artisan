@@ -6,13 +6,20 @@ import { beTheOnlyOne } from "../dev/only-one.ts";
 
 const database = useEmptyDatabase();
 
-/** Ends the connection that holds the lock, as a restart of Postgres does. */
-const loseIt = () =>
-  database.pool.query(
-    `select pg_terminate_backend(pid) from pg_locks
-     where locktype = 'advisory' and granted
+/** The connection that holds the lock. */
+const holder = async () => {
+  const { rows } = await database.pool.query<{ pid: number }>(
+    `select pid from pg_locks where locktype = 'advisory' and granted
        and database = (select oid from pg_database where datname = current_database())`,
   );
+  return rows[0]?.pid;
+};
+/** Ends that connection, as a restart of Postgres does. It may hold the lock for a moment longer. */
+const loseIt = async () => {
+  const pid = await holder();
+  await database.pool.query("select pg_terminate_backend($1)", [pid]);
+  return pid;
+};
 
 it("keeps a second program out, also after it lost its connection", async () => {
   const logged = vi.spyOn(console, "error").mockReturnValue();
@@ -21,13 +28,11 @@ it("keeps a second program out, also after it lost its connection", async () => 
   const startAnother = () => beTheOnlyOne(database.url, () => undefined, 10);
   await expect(startAnother()).rejects.toThrow("already running");
 
-  await loseIt();
+  const before = await loseIt();
   await vi.waitFor(async () => {
-    const { rows } = await database.pool.query(
-      `select from pg_locks where locktype = 'advisory' and granted
-         and database = (select oid from pg_database where datname = current_database())`,
-    );
-    expect(rows).toHaveLength(1);
+    const now = await holder();
+    expect(now).toBeDefined();
+    expect(now).not.toBe(before);
   });
   await expect(startAnother()).rejects.toThrow("already running");
   expect(onTaken).not.toHaveBeenCalled();
